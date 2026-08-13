@@ -466,7 +466,26 @@ def setup():
     if request.method == "POST":
         epost = request.form.get("epost", "").strip().lower()
         install_losen = request.form.get("install_losen", "")
-        if "@" not in epost:
+
+        # Nyckeln sparas INNAN länken mailas. Utan den ordningen uppstår ett
+        # moment 22: setup vill maila inloggningslänken, men nyckeln som krävs
+        # för att maila kunde bara anges efter inloggning.
+        resend_key = request.form.get("resend_key", "").strip()
+        if resend_key:
+            if not resend_key.startswith("re_"):
+                fel = "Resend-nycklar börjar med 're_'. Kontrollera att du kopierade hela nyckeln."
+            else:
+                k = las_konfig()
+                k["resend_key"] = resend_key
+                spara_konfig(k)
+                try:
+                    os.chmod(KONFIG_FIL, 0o600)
+                except OSError:
+                    pass
+
+        if fel:
+            pass
+        elif "@" not in epost:
             fel = "Ange en giltig mailadress."
         elif install_losen:
             # Bootstrap: skapa admin direkt med installationslösenord (ingen mejl behövs)
@@ -478,7 +497,7 @@ def setup():
         else:
             skicka_ny_lank(epost)
             return redirect(url_for("setup_verify"))
-    return render_template("setup.html", fel=fel)
+    return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad())
 
 
 @app.route("/setup/verify")
@@ -787,45 +806,46 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
     return c
 
 
-# --- Whisper tal-till-text (push-to-talk i terminalen) -------------------
-_whisper_modell = None
+# --- Tal-till-text (push-to-talk i terminalen) ---------------------------
+#
+# Transkriberingen sker i den delade whisper.cpp-tjänsten, inte i den här
+# processen. Tidigare laddade Tunnelo en egen faster-whisper-modell på CPU;
+# det innebar en andra kopia av modellen i minnet på en maskin som redan kör
+# whisper.cpp med Vulkan mot iGPU:n — långsammare och dyrare i RAM, till
+# ingen nytta.
+#
+# Endpointen talar inte OpenAI-protokollet utan whisper.cpp:s egen /inference.
+STT_URL = os.environ.get("TUNNELO_STT_URL", "http://127.0.0.1:8081")
+STT_SPRAK = os.environ.get("TUNNELO_STT_SPRAK", "sv")
 
 
-def _hamta_whisper():
-    """Ladda Whisper en gång (lat laddning). KB-Whisper (KBLab) är finetunad på
-    svenska → bäst svensk igenkänning. Fallback till 'base' om den inte kan laddas."""
-    global _whisper_modell
-    if _whisper_modell is None:
-        from faster_whisper import WhisperModel
-        tradar = max(4, (os.cpu_count() or 8) - 2)   # nästan alla kärnor
-        for namn in ("KBLab/kb-whisper-small", "base"):
-            try:
-                # local_files_only först (snabb laddning från cache), annars ladda ner
-                try:
-                    _whisper_modell = WhisperModel(namn, device="cpu", compute_type="int8",
-                                                   cpu_threads=tradar, local_files_only=True)
-                except Exception:
-                    _whisper_modell = WhisperModel(namn, device="cpu", compute_type="int8",
-                                                   cpu_threads=tradar)
-                break
-            except Exception as e:
-                print(f"[whisper] kunde inte ladda {namn}: {e}")
-    return _whisper_modell
+def _transkribera(sokvag):
+    """Skicka ljudfilen till whisper.cpp och returnera texten."""
+    import mimetypes
+    import uuid as _uuid
 
+    grans = f"----tunnelo{_uuid.uuid4().hex}"
+    with open(sokvag, "rb") as f:
+        ljud = f.read()
 
-def _forladda_whisper():
-    """Ladda OCH värm upp modellen (CTranslate2 optimerar på första inferensen,
-    annars tar första riktiga anropet ~13 s). Körs i bakgrundstråd vid start."""
-    m = _hamta_whisper()
-    if m:
-        try:
-            import numpy as np
-            list(m.transcribe(np.zeros(16000, dtype=np.float32),
-                              language="sv", beam_size=5)[0])
-            print("[whisper] uppvärmd och redo")
-        except Exception as e:
-            print(f"[whisper] uppvärmning misslyckades: {e}")
-    return _whisper_modell
+    delar = []
+    for namn, varde in (("language", STT_SPRAK), ("response_format", "json")):
+        delar.append(
+            f"--{grans}\r\nContent-Disposition: form-data; name=\"{namn}\"\r\n\r\n{varde}\r\n"
+            .encode()
+        )
+    mim = mimetypes.guess_type(sokvag)[0] or "application/octet-stream"
+    delar.append(
+        f"--{grans}\r\nContent-Disposition: form-data; name=\"file\"; "
+        f"filename=\"{os.path.basename(sokvag)}\"\r\n"
+        f"Content-Type: {mim}\r\n\r\n".encode()
+    )
+    kropp = b"".join(delar) + ljud + f"\r\n--{grans}--\r\n".encode()
+
+    req = urllib.request.Request(f"{STT_URL}/inference", data=kropp, method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={grans}")
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.loads(r.read()).get("text", "").strip()
 
 
 @app.route("/stt", methods=["POST"])
@@ -840,15 +860,9 @@ def stt():
     with tempfile.NamedTemporaryFile(suffix=".webm", delete=True) as tmp:
         fil.save(tmp.name)
         try:
-            modell = _hamta_whisper()
-            if modell is None:
-                return {"fel": "tal-till-text-modell kunde inte laddas"}, 500
-            # Svenska + beam_size=5 (noggrannare, klippen är korta), VAD klipper tystnad
-            segment, _ = modell.transcribe(tmp.name, language="sv",
-                                           beam_size=5, vad_filter=True)
-            text = " ".join(s.text.strip() for s in segment).strip()
+            text = _transkribera(tmp.name)
         except Exception as e:
-            return {"fel": str(e)}, 500
+            return {"fel": f"tal-till-text misslyckades: {e}"}, 500
     return {"text": text}
 
 
@@ -1276,8 +1290,9 @@ def sftp_upload():
 
 
 if __name__ == "__main__":
-    # Förladda Whisper i bakgrunden så första mik-tryckningen inte hänger
-    threading.Thread(target=_forladda_whisper, daemon=True).start()
+    # Ingen förladdning längre: modellen bor i whisper.cpp-tjänsten och är
+    # redan varm där. Tidigare startades en bakgrundstråd som laddade en egen
+    # kopia, vilket både tog minne och kraschade när paketet saknades.
     print(f"Tunnelo-portal på http://127.0.0.1:{WEBPORT}")
     # Bind till loopback. Åtkomst utifrån går via Caddy och Tailscale, så
     # porten behöver aldrig vara öppen mot LAN:et.
