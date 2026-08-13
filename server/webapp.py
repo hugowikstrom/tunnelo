@@ -1,28 +1,35 @@
 """
-Tunnelo — webbportal (hub-and-spoke VPN).
+Tunnelo — webbportal för fjärråtkomst: SSH-terminal, tmux, SFTP och VNC.
 
-Logga in på en websida → skapa en enhet → scanna QR-kod med officiella
-WireGuard-appen → uppkopplad mot servern.
+En HTTP-brygga in i maskiner du redan kan nå. Logga in i webbläsaren och få
+en riktig terminal, en filhanterare eller ett grafiskt skrivbord — utan
+SSH-klient, från vilken enhet som helst.
 
-Kör (kräver root för port 80 + wg):
-    sudo TUNNELO_ENDPOINT=<serverns-publika-ip> ./venv/bin/python webapp.py
+Nätverkslagret sköts av Tailscale. Tidigare byggde Tunnelo ett eget
+hub-and-spoke-VPN med WireGuard; det är borttaget eftersom Tailscale löser
+samma problem med ACL:er, MagicDNS och NAT-traversering. Med det försvann
+också enhetshanteringen, QR-koderna och curl-installationsskripten.
 
-Inloggning: email-baserad tvåstegsverifiering. Tillåtna adresser listas i
-server/allowed_emails.txt (en per rad). Vid inloggning matas en mailadress in;
-finns den i listan mailas en engångskod som anges i steg 2.
+Kör:
+    ./venv/bin/python webapp.py
+
+Exponera på tailnetet med:
+    tailscale serve --bg --http 80 http://127.0.0.1:8090
+
+Inloggning: e-postbaserad magisk länk, bunden till webbläsaren som begärde
+den. Första användaren skapas via setup-flödet och blir admin.
 
 Miljövariabler:
-    TUNNELO_ENDPOINT   serverns publika ip:port som enheter kopplar mot
-                     (default: maskinens IP + :51820)
-    TUNNELO_WEBPORT    port för webbsidan (default 80)
-    TUNNELO_ALLOWED    AllowedIPs i klient-config (default 10.44.0.0/24 =
-                     bara VPN-nätet. Sätt 0.0.0.0/0 för = full tunnel.)
-    TUNNELO_SMTP_HOST  SMTP-server för att maila koder. Utan denna skrivs
-                     koden i serverloggen (utvecklingsläge).
+    TUNNELO_WEBPORT        port för webbsidan (default 80)
+    TUNNELO_KNOWN_HOSTS    kända SSH-värdnycklar (default server/known_hosts)
+    TUNNELO_RESEND_KEY     Resend-nyckel för utskick av inloggningslänkar
+    TUNNELO_SMTP_HOST      SMTP-server som alternativ till Resend. Utan någon
+                           av dem skrivs länken i serverloggen (utvecklingsläge).
     TUNNELO_SMTP_PORT/USER/PASS/FROM  SMTP-inställningar.
 """
 import base64
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -47,13 +54,10 @@ if os.path.exists(_envfil):
                 _k, _v = _rad.split("=", 1)
                 os.environ.setdefault(_k.strip(), _v.strip())
 
-import qrcode
-import qrcode.image.svg
 from flask import (Flask, Response, g, redirect, render_template, request,
-                   session, url_for)
+                   send_file, session, url_for)
 from flask_sock import Sock
 
-import hub
 import sprak
 
 app = Flask(__name__)
@@ -81,10 +85,8 @@ sock = Sock(app)  # websockets för web-terminalen
 
 # --- Inställningar ------------------------------------------------------------
 WEBPORT = int(os.environ.get("TUNNELO_WEBPORT", "80"))
-ALLOWED_IPS = os.environ.get("TUNNELO_ALLOWED", hub.NET_CIDR)
 
 HAR = os.path.dirname(os.path.abspath(__file__))
-DEVICES_FIL = os.path.join(HAR, "devices.json")
 # Användare (mailadress + roll). Bara dessa får logga in. Första användaren
 # skapas via setup-flödet och blir admin.
 USERS_FIL = os.path.join(HAR, "users.json")
@@ -96,6 +98,9 @@ TRUSTED_FIL = os.path.join(HAR, "trusted.json")
 ANSLUTNINGAR_FIL = os.path.join(HAR, "anslutningar.json")
 # Host-konfiguration: API-nycklar + installationslösenord. Känsligt → gitignoreras.
 KONFIG_FIL = os.path.join(HAR, "konfig.json")
+# Kända SSH-värdnycklar. Lägg till en ny värd med:
+#   ssh-keyscan -H <värd> >> server/known_hosts
+KNOWN_HOSTS = os.environ.get("TUNNELO_KNOWN_HOSTS", os.path.join(HAR, "known_hosts"))
 
 # Utskick av inloggningskoder. Prioritet: Resend (enklast) → SMTP → serverlogg.
 # Resend: skaffa en API-nyckel på resend.com, sätt TUNNELO_RESEND_KEY.
@@ -323,81 +328,6 @@ def skicka_smtp(till, amne, text):
         s.send_message(msg)
 
 
-def endpoint():
-    """Serverns publika ip:port. Från env, annars maskinens IP + hub-porten."""
-    ep = os.environ.get("TUNNELO_ENDPOINT")
-    if ep:
-        return ep if ":" in ep else f"{ep}:{hub.HUB_PORT}"
-    # Gissa maskinens utåtriktade IP (ingen trafik skickas, bara för att välja IP).
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-    except OSError:
-        ip = "127.0.0.1"
-    finally:
-        s.close()
-    return f"{ip}:{hub.HUB_PORT}"
-
-
-# --- Lagring (enheter) --------------------------------------------------------
-def load_devices():
-    if not os.path.exists(DEVICES_FIL):
-        return []
-    with open(DEVICES_FIL) as f:
-        return json.load(f)
-
-
-def save_devices(devices):
-    with open(DEVICES_FIL, "w") as f:
-        json.dump(devices, f, indent=2)
-
-
-def next_ip(devices):
-    """Nästa lediga VPN-IP (.2 och uppåt; .1 är navet)."""
-    upptagna = {d["vpn_ip"] for d in devices}
-    for i in range(2, 255):
-        ip = f"10.44.0.{i}"
-        if ip not in upptagna:
-            return ip
-    raise RuntimeError("Slut på adresser")
-
-
-# --- WireGuard-config för en enhet -------------------------------------------
-def anvandar_allowed_ips(epost):
-    """Vilka nät/IP en användare når. Fallback: globala ALLOWED_IPS."""
-    u = las_anvandare().get(epost or "", {})
-    return u.get("allowed_ips") or ALLOWED_IPS
-
-
-def bygg_klientconfig(device):
-    """Bygg den .conf som enheten (WireGuard-appen) ska använda.
-    AllowedIPs styrs av ägarens tilldelade nät (olika användare → olika nät)."""
-    allowed = anvandar_allowed_ips(device.get("agare"))
-    return "\n".join([
-        "[Interface]",
-        f"PrivateKey = {device['priv']}",
-        f"Address = {device['vpn_ip']}/32",
-        "DNS = 1.1.1.1",
-        "",
-        "[Peer]",
-        f"PublicKey = {hub.server_pubkey()}",
-        f"Endpoint = {endpoint()}",
-        f"AllowedIPs = {allowed}",
-        "PersistentKeepalive = 25",
-        "",
-    ])
-
-
-def qr_svg(text):
-    """Gör en QR-kod som inbäddningsbar SVG-sträng (kräver ej Pillow)."""
-    factory = qrcode.image.svg.SvgPathImage
-    img = qrcode.make(text, image_factory=factory)
-    buf = io.BytesIO()
-    img.save(buf)
-    return buf.getvalue().decode()
-
-
 # --- Språk (i18n) ------------------------------------------------------------
 def tr(nyckel):
     """Översätt en nyckel i backend-kod (mallar använder t())."""
@@ -448,7 +378,10 @@ def skicka_ny_lank(epost):
 def hitta_magic(token):
     """Hitta vilken adress en magic-token hör till (om giltig)."""
     for epost, post in PENDING.items():
-        if post.get("token") == token and time.time() < post["utgang"]:
+        # compare_digest istället för == så jämförelsen inte läcker hur
+        # många tecken som stämde via svarstiden.
+        if (hmac.compare_digest(post.get("token", ""), token)
+                and time.time() < post["utgang"]):
             return epost
     return None
 
@@ -485,7 +418,7 @@ def krav_login():
         return
     # Normalt läge: inloggning/verifiering + magic + curl-installlänk är öppna.
     if request.endpoint in ("login", "verify", "setup", "setup_verify",
-                            "magic", "install_via_token"):
+                            "magic"):
         return
     if not inloggad():
         # Känd enhet? Logga in direkt utan mail.
@@ -523,7 +456,7 @@ def setup():
         elif install_losen:
             # Bootstrap: skapa admin direkt med installationslösenord (ingen mejl behövs)
             users = las_anvandare()
-            users[epost] = {"epost": epost, "admin": True, "allowed_ips": hub.NET_CIDR}
+            users[epost] = {"epost": epost, "admin": True}
             spara_anvandare(users)
             satt_install_losen(install_losen)
             return svara_inloggad(epost, True)
@@ -601,7 +534,7 @@ def magic(token):
     session.pop("pending_epost", None)
     if not finns_admin():
         users = las_anvandare()
-        users[epost] = {"epost": epost, "admin": True, "allowed_ips": hub.NET_CIDR}
+        users[epost] = {"epost": epost, "admin": True}
         spara_anvandare(users)
         return svara_inloggad(epost, True)
     if epost in las_anvandare():
@@ -670,7 +603,7 @@ def users_sida():
     if not ar_admin():
         return redirect(url_for("home"))
     return render_template("users.html", users=list(las_anvandare().values()),
-                           jag=session.get("epost"), default_ips=hub.NET_CIDR)
+                           jag=session.get("epost"))
 
 
 @app.route("/users", methods=["POST"])
@@ -678,29 +611,17 @@ def skapa_user():
     if not ar_admin():
         return redirect(url_for("home"))
     epost = request.form.get("epost", "").strip().lower()
-    # Vilka nät/IP användaren ska nå via VPN (kommaseparerat, CIDR).
-    allowed = request.form.get("allowed_ips", "").strip() or hub.NET_CIDR
     if "@" in epost:
         users = las_anvandare()
         if epost not in users:
-            users[epost] = {"epost": epost, "admin": False,
-                            "allowed_ips": allowed}
+            users[epost] = {"epost": epost, "admin": False}
             spara_anvandare(users)
     return redirect(url_for("users_sida"))
 
 
-@app.route("/users/allowed", methods=["POST"])
-def uppdatera_allowed():
-    """Admin ändrar vilka nät/IP en användare når."""
-    if not ar_admin():
-        return redirect(url_for("home"))
-    epost = request.form.get("epost", "").strip().lower()
-    allowed = request.form.get("allowed_ips", "").strip() or hub.NET_CIDR
-    users = las_anvandare()
-    if epost in users:
-        users[epost]["allowed_ips"] = allowed
-        spara_anvandare(users)
-    return redirect(url_for("users_sida"))
+# allowed_ips togs bort med WireGuard. Det var ett routningsdirektiv i
+# klientconfigen, inte en kontroll appen upprätthöll — vem som når vad
+# avgörs numera av Tailscales ACL:er.
 
 
 @app.route("/users/delete", methods=["POST"])
@@ -718,15 +639,8 @@ def ta_bort_user():
 
 @app.route("/")
 def home():
-    """Startsida: SSH-sessioner. VPN-enheter nås via meny (/enheter)."""
+    """Startsida: SSH-sessioner. Nätverkslagret sköts av Tailscale."""
     return render_template("home.html", is_admin=ar_admin())
-
-
-@app.route("/enheter")
-def enheter_sida():
-    """VPN-enheter: skapa och lista (QR/installation). Flyttad från startsidan."""
-    return render_template("enheter.html", devices=load_devices(),
-                           endpoint=endpoint(), allowed=ALLOWED_IPS)
 
 
 @app.route("/om")
@@ -739,170 +653,6 @@ def om_sida():
 def hjalp_sida():
     """Hjälp: terminallägen (SSH/tmux/screen) + viktigaste kommandon."""
     return render_template("hjalp.html")
-
-
-@app.route("/devices", methods=["POST"])
-def skapa_device():
-    """Skapa ny enhet: nyckelpar, IP, lägg till i navet, spara."""
-    hub.ensure_hub()
-    namn = request.form.get("namn", "").strip() or "enhet"
-    priv, pub = hub.gen_klientnycklar()
-
-    devices = load_devices()
-    vpn_ip = next_ip(devices)
-    device = {
-        "id": secrets.token_hex(4),
-        "namn": namn,
-        "priv": priv,
-        "pub": pub,
-        "vpn_ip": vpn_ip,
-        "agare": session.get("epost"),  # vem enheten tillhör
-        "install_token": secrets.token_urlsafe(48),  # lång hemlig token för curl
-    }
-    hub.add_peer(pub, vpn_ip)
-    devices.append(device)
-    save_devices(devices)
-    return redirect(url_for("visa_device", device_id=device["id"]))
-
-
-@app.route("/devices/<device_id>")
-def visa_device(device_id):
-    devices = load_devices()
-    device = next((d for d in devices if d["id"] == device_id), None)
-    if not device:
-        return "Enhet saknas", 404
-    # Färsk install-token (15 min) varje gång sidan visas → curl-raden är alltid giltig.
-    fornya_install_token(device, devices)
-    conf = bygg_klientconfig(device)
-    curl_url = f"{request.host_url.rstrip('/')}/i/{device['install_token']}"
-    return render_template("device.html", device=device, conf=conf,
-                           qr=qr_svg(conf), curl_url=curl_url)
-
-
-@app.route("/devices/<device_id>/config")
-def ladda_config(device_id):
-    device = next((d for d in load_devices() if d["id"] == device_id), None)
-    if not device:
-        return "Enhet saknas", 404
-    conf = bygg_klientconfig(device)
-    return Response(conf, mimetype="text/plain", headers={
-        "Content-Disposition": f'attachment; filename="tunnelo-{device["namn"]}.conf"'
-    })
-
-
-def bygg_install_skript(device):
-    """Bash-skript som installerar WireGuard, skriver configen och startar tunneln."""
-    conf = bygg_klientconfig(device)
-    return f"""#!/usr/bin/env bash
-# Tunnelo — installerar WireGuard och kopplar upp enheten "{device['namn']}".
-set -e
-IFACE=tunnelo
-CONF=$(cat <<'TUNNELO_EOF'
-{conf}
-TUNNELO_EOF
-)
-
-echo "Installerar WireGuard..."
-if command -v apt >/dev/null 2>&1; then
-    sudo apt update && sudo apt install -y wireguard
-elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y wireguard-tools
-elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --noconfirm wireguard-tools
-elif command -v brew >/dev/null 2>&1; then
-    brew install wireguard-tools
-else
-    echo "Hittade ingen pakethanterare — installera WireGuard manuellt."; exit 1
-fi
-
-echo "Skriver config och startar tunneln..."
-echo "$CONF" | sudo tee /etc/wireguard/$IFACE.conf >/dev/null
-sudo chmod 600 /etc/wireguard/$IFACE.conf
-sudo wg-quick down $IFACE 2>/dev/null || true
-sudo wg-quick up $IFACE
-
-echo ""
-echo "Klart! Du är uppkopplad mot Tunnelo som {device['vpn_ip']}."
-echo "Koppla ner:  sudo wg-quick down $IFACE"
-echo "Koppla upp:  sudo wg-quick up $IFACE"
-"""
-
-
-@app.route("/devices/<device_id>/install.sh")
-def install_skript(device_id):
-    """Nedladdningsbart installationsskript (kräver inloggning)."""
-    device = next((d for d in load_devices() if d["id"] == device_id), None)
-    if not device:
-        return "Enhet saknas", 404
-    return Response(bygg_install_skript(device), mimetype="text/x-shellscript",
-                    headers={"Content-Disposition":
-                             f'attachment; filename="tunnelo-{device["namn"]}.sh"'})
-
-
-@app.route("/devices/<device_id>/maila-lank", methods=["POST"])
-def maila_lank(device_id):
-    """Maila curl-installationslänken till den inloggade användaren."""
-    devices = load_devices()
-    device = next((d for d in devices if d["id"] == device_id), None)
-    if not device:
-        return "Enhet saknas", 404
-    fornya_install_token(device, devices)  # färsk token, 15 min
-    curl_url = f"{request.host_url.rstrip('/')}/i/{device['install_token']}"
-    till = session.get("epost")
-    maila(till, "Tunnelo: din installationslänk",
-          f'Installera enheten "{device["namn"]}" med ett kommando:\n\n'
-          f"curl -sSL {curl_url} | sudo bash\n\n"
-          f"Länken är personlig och hemlig — dela den inte.")
-    return redirect(url_for("visa_device", device_id=device_id, mailad="1"))
-
-
-def fornya_install_token(device, devices):
-    """Ge enheten en färsk install-token som gäller i 15 minuter, och spara."""
-    device["install_token"] = secrets.token_urlsafe(48)
-    device["token_utgang"] = time.time() + 900  # 15 min
-    save_devices(devices)
-
-
-@app.route("/i/<token>")
-def install_via_token(token):
-    """
-    Curl-endpoint: kör t.ex.  curl -sSL <url>/i/<token> | sudo bash
-    Token är enhetens hemliga install_token — giltig i 15 minuter efter att den
-    utfärdades (när du tittade på enheten eller mailade länken). Notifierar ägaren.
-    """
-    device = next((d for d in load_devices()
-                   if d.get("install_token") == token), None)
-    if not device:
-        return "# Ogiltig eller återkallad länk\n", 404
-    if time.time() > device.get("token_utgang", 0):
-        return "# Länken har gått ut — hämta en ny i portalen\n", 410
-    # Meddela ägaren att configen hämtades (säkerhet: upptäck obehörig användning).
-    agare = device.get("agare")
-    if agare and agare in las_anvandare():
-        try:
-            _notifiera_installation(agare, device)
-        except Exception:
-            pass
-    return Response(bygg_install_skript(device), mimetype="text/x-shellscript")
-
-
-def _notifiera_installation(epost, device):
-    """Maila ägaren att enhetens config hämtades via curl-länken."""
-    maila(epost, "Tunnelo: en enhet installerades",
-          f'Enheten "{device["namn"]}" ({device["vpn_ip"]}) kopplades just upp '
-          f"via installationslänken.\n\nVar det inte du? Ta bort enheten i "
-          f"Tunnelo-portalen så återkallas nyckeln.")
-
-
-@app.route("/devices/<device_id>/delete", methods=["POST"])
-def ta_bort_device(device_id):
-    devices = load_devices()
-    device = next((d for d in devices if d["id"] == device_id), None)
-    if device:
-        hub.remove_peer(device["pub"])
-        devices = [d for d in devices if d["id"] != device_id]
-        save_devices(devices)
-    return redirect(url_for("enheter_sida"))
 
 
 # --- Web-terminal (SSH i webbläsaren) ----------------------------------------
@@ -930,7 +680,20 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10):
 
     import paramiko
     c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+    # Ladda kända värdnycklar och vägra okända.
+    #
+    # Tidigare stod här AutoAddPolicy, som accepterar vilken värdnyckel som
+    # helst utan att fråga. Det gör varje anslutning öppen för man-in-the-
+    # middle: någon som kan omdirigera trafiken presenterar sin egen nyckel,
+    # portalen accepterar den tyst, och lösenordet du skriver in går till
+    # angriparen. Med RejectPolicy misslyckas anslutningen istället, och en
+    # ny värd måste läggas till medvetet med `ssh-keyscan >> known_hosts`.
+    c.load_system_host_keys()
+    if os.path.exists(KNOWN_HOSTS):
+        c.load_host_keys(KNOWN_HOSTS)
+    c.set_missing_host_key_policy(paramiko.RejectPolicy())
+
     pkey = None
     if private_key:
         pkey = paramiko.RSAKey.from_private_key(_io.StringIO(private_key))
@@ -1371,8 +1134,13 @@ def sftp_download():
         c.close()
         buf.seek(0)
         namn = d["path"].rstrip("/").rsplit("/", 1)[-1]
-        return Response(buf.read(), mimetype="application/octet-stream",
-                        headers={"Content-Disposition": f'attachment; filename="{namn}"'})
+        # send_file kodar filnamnet enligt RFC 6266 istället för att klistra in
+        # det rått i headern. En fil på fjärrservern kan heta t.ex.
+        #   faktura.pdf"; filename="virus.exe
+        # vilket i den handskrivna varianten fick webbläsaren att spara den
+        # under det andra namnet.
+        return send_file(buf, mimetype="application/octet-stream",
+                         as_attachment=True, download_name=namn)
     except Exception as e:
         return str(e), 400
 
@@ -1398,8 +1166,7 @@ def sftp_upload():
 
 
 if __name__ == "__main__":
-    hub.ensure_hub()  # se till att navet finns vid start
     # Förladda Whisper i bakgrunden så första mik-tryckningen inte hänger
     threading.Thread(target=_forladda_whisper, daemon=True).start()
-    print(f"Tunnelo-portal på http://0.0.0.0:{WEBPORT}  (endpoint {endpoint()})")
+    print(f"Tunnelo-portal på http://127.0.0.1:{WEBPORT}")
     app.run(host="0.0.0.0", port=WEBPORT, threaded=True)
