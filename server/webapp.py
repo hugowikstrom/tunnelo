@@ -876,22 +876,29 @@ def terminal_ws(ws):
               f"Väntar {kvar} s. Kontrollera användarnamn och värd.")
         return
 
-    # Mot den här maskinen, utan angivna uppgifter: använd serverns egna
-    # SSH-nycklar. Alternativet är att fråga efter ett lösenord som sshd
-    # ändå inte accepterar (PasswordAuthentication no), vilket bara ger
-    # "Bad authentication type" och ingen väg framåt.
-    lokal = bool(init.get("lokal_nyckel"))
-    if (not lokal
-            and str(init.get("host", "")).strip().lower() in LOOPBACK
-            and not init.get("password")
-            and not init.get("private_key")):
-        lokal = True
+    ar_lokal = str(init.get("host", "")).strip().lower() in LOOPBACK
+
+    def anslut(lokal_nyckel: bool):
+        return oppna_ssh(init["host"], init["user"], init.get("port", 22),
+                         password=init.get("password"),
+                         private_key=init.get("private_key"),
+                         lokal_nyckel=lokal_nyckel)
 
     try:
-        klient = oppna_ssh(init["host"], init["user"], init.get("port", 22),
-                           password=init.get("password"),
-                           private_key=init.get("private_key"),
-                           lokal_nyckel=lokal)
+        if ar_lokal and not init.get("private_key"):
+            # Mot den här maskinen: prova serverns egna SSH-nycklar först.
+            # sshd här kör PasswordAuthentication no, så ett inskrivet
+            # lösenord leder ändå bara till "Bad authentication type".
+            # Faller nyckeln av någon anledning provar vi lösenordet, så
+            # en annorlunda konfigurerad loopback-server ändå fungerar.
+            try:
+                klient = anslut(lokal_nyckel=True)
+            except Exception:
+                if not init.get("password"):
+                    raise
+                klient = anslut(lokal_nyckel=False)
+        else:
+            klient = anslut(lokal_nyckel=bool(init.get("lokal_nyckel")))
         _nollstall_forsok(strypnyckel)
     except Exception as e:
         _notera_misslyckande(strypnyckel)
