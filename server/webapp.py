@@ -81,10 +81,21 @@ app.permanent_session_lifetime = timedelta(days=30)
 # Ladda om mallar från disk vid ändring (slipper starta om servern).
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 
+# Appen kan ligga bakom Caddy på en underväg (/tunnelo). Middlewaren läser
+# X-Forwarded-Prefix och sätter SCRIPT_NAME, så url_for() och redirects får
+# rätt prefix. Utan den pekar Location: /setup på proxyns rot.
+try:
+    from aiserver.wsgi import Prefixmiddleware
+    app.wsgi_app = Prefixmiddleware(app.wsgi_app)
+except ImportError:
+    pass  # körs fristående utan aiserver-paketet
+
 sock = Sock(app)  # websockets för web-terminalen
 
 # --- Inställningar ------------------------------------------------------------
-WEBPORT = int(os.environ.get("TUNNELO_WEBPORT", "80"))
+# 8090 istället för 80: appen behöver inte längre root (wg-kommandona är borta),
+# och port 80 ägs av tailscaled. Caddy vidarebefordrar hit från /tunnelo.
+WEBPORT = int(os.environ.get("TUNNELO_WEBPORT", "8090"))
 
 HAR = os.path.dirname(os.path.abspath(__file__))
 # Användare (mailadress + roll). Bara dessa får logga in. Första användaren
@@ -1169,4 +1180,7 @@ if __name__ == "__main__":
     # Förladda Whisper i bakgrunden så första mik-tryckningen inte hänger
     threading.Thread(target=_forladda_whisper, daemon=True).start()
     print(f"Tunnelo-portal på http://127.0.0.1:{WEBPORT}")
-    app.run(host="0.0.0.0", port=WEBPORT, threaded=True)
+    # Bind till loopback. Åtkomst utifrån går via Caddy och Tailscale, så
+    # porten behöver aldrig vara öppen mot LAN:et.
+    app.run(host=os.environ.get("TUNNELO_BIND", "127.0.0.1"),
+            port=WEBPORT, threaded=True)
