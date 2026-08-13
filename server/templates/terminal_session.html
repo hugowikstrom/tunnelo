@@ -173,6 +173,8 @@ async function laddaMina(){
 }
 function minPost(){ return MINA.find(c => c.user===USER && c.host===HOST && String(c.port)===String(PORT)); }
 let avsiktligStang = false, aterBackoff = 1000;  // för auto-återanslutning
+let aterForsok = 0;
+const MAX_ATERFORSOK = 8;  // ~2 min med backoff, sedan ge upp och säg till
 
 // Opcode-prefix: '0'=tangenttryck, '1'=resize, '2'=ping
 const PEKSKARM = matchMedia('(pointer: coarse)').matches;  // mobil/surfplatta
@@ -258,13 +260,21 @@ function kopplaSocket(){
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   sock = new WebSocket(proto + '://' + location.host + '/terminal/ws');
   sock.onopen = () => {
-    aterBackoff = 1000;
+    // Backoff återställs INTE här. Websocketen öppnas alltid — det är
+    // SSH-anslutningen bakom den som kan fallera, efter att socketen
+    // etablerats. Nollställer man här växer fördröjningen aldrig, och ett
+    // ihållande SSH-fel blir en loop på en sekund som hamrar sshd tills
+    // den slår i MaxStartups. Återställningen sker i onmessage istället,
+    // när sessionen bevisligen fungerar.
     sock.send(JSON.stringify(Object.assign(
       {host:HOST, port:PORT, user:USER, cols:term.cols, rows:term.rows}, aktivtAuth)));
     setTimeout(() => { skickaResize(); skicka('\x0c'); }, 300);  // matcha storlek + rita om
     if(!PEKSKARM) term.focus();  // på mobil: öppna inte tangentbordet automatiskt
   };
   sock.onmessage = (ev) => {
+    // Först nu vet vi att SSH-sessionen lever. Nolla räknarna.
+    aterBackoff = 1000;
+    aterForsok = 0;
     term.write(ev.data);
     // Kör startkommandot en kort stund efter första skal-utdatan (ej vid återanslutning)
     if(startKommando && !startSkickat){
@@ -274,9 +284,17 @@ function kopplaSocket(){
   };
   sock.onclose = () => {
     if(avsiktligStang) return;
-    term.write('\r\n\x1b[33m[' + tr('återansluter…','reconnecting…') + ']\x1b[0m\r\n');
+    if(++aterForsok > MAX_ATERFORSOK){
+      term.write('\r\n\x1b[31m[' + tr(
+        'Kunde inte ansluta efter ' + MAX_ATERFORSOK + ' försök. Ladda om sidan för att prova igen.',
+        'Could not connect after ' + MAX_ATERFORSOK + ' attempts. Reload the page to retry.') +
+        ']\x1b[0m\r\n');
+      return;  // ge upp istället för att hamra vidare i oändlighet
+    }
+    term.write('\r\n\x1b[33m[' + tr('återansluter…','reconnecting…') +
+      ' ' + aterForsok + '/' + MAX_ATERFORSOK + ']\x1b[0m\r\n');
     setTimeout(kopplaSocket, aterBackoff);
-    aterBackoff = Math.min(aterBackoff * 2, 5000);  // backoff upp till 5 s
+    aterBackoff = Math.min(aterBackoff * 2, 30000);  // backoff upp till 30 s
   };
 }
 function anslut(){ anslutMed({password: document.getElementById('password').value}); }
@@ -607,6 +625,10 @@ async function initAnslutning(){
     else inst.tset = m.klient==='tmux' ? ['tmux','claude']
                    : m.klient==='screen' ? ['screen','claude'] : ['claude'];
     tillampaInst();
+    // Lokal terminal: låt servern använda sina egna SSH-nycklar. Inget
+    // lösenord och ingen nyckel behöver sparas i appen. Servern kontrollerar
+    // att värden verkligen är loopback innan läget tillåts.
+    if(m.lokal_nyckel) return anslutMed({lokal_nyckel:true});
     if(m.pkey) return anslutMed({private_key:m.pkey});
     if(m.losen) return anslutMed({password:m.losen});
   }

@@ -688,9 +688,22 @@ def terminal_session():
                            port=request.args.get("port", "22"))
 
 
-def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10):
+LOOPBACK = {"localhost", "127.0.0.1", "::1", "ip6-localhost"}
+
+
+def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
+              lokal_nyckel=False):
     """Öppna en SSH-anslutning med lösenord ELLER privat nyckel. Återanvänds av
-    terminalen, nyckelinstallationen och filöverföringen."""
+    terminalen, nyckelinstallationen och filöverföringen.
+
+    lokal_nyckel=True låter paramiko använda tjänstanvändarens egna nycklar i
+    ~/.ssh. Det ger en terminal mot den här maskinen utan att lösenord behöver
+    skrivas in eller nycklar sparas i appen.
+
+    Läget är avsiktligt begränsat till loopback. Utan den spärren skulle en
+    inloggad portalanvändare kunna nå varje maskin som tjänstanvändarens nyckel
+    är auktoriserad för, utan att känna till några uppgifter alls.
+    """
     import io as _io
 
     import paramiko
@@ -709,12 +722,19 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10):
         c.load_host_keys(KNOWN_HOSTS)
     c.set_missing_host_key_policy(paramiko.RejectPolicy())
 
+    # Spärren: läget gäller bara den här maskinen.
+    if lokal_nyckel and host.strip().lower() not in LOOPBACK:
+        raise ValueError(
+            f"Lokal nyckelinloggning är bara tillåten mot denna maskin, inte {host}."
+        )
+
     pkey = None
     if private_key:
         pkey = paramiko.RSAKey.from_private_key(_io.StringIO(private_key))
     c.connect(host, port=int(port), username=user,
-              password=None if pkey else password, pkey=pkey,
-              timeout=timeout, look_for_keys=False, allow_agent=False)
+              password=None if (pkey or lokal_nyckel) else password, pkey=pkey,
+              timeout=timeout,
+              look_for_keys=lokal_nyckel, allow_agent=lokal_nyckel)
     # Skicka "jag-lever"-paket var 30:e sek så NAT/brandvägg inte slänger tunneln
     tr = c.get_transport()
     if tr:
@@ -805,7 +825,8 @@ def terminal_ws(ws):
     try:
         klient = oppna_ssh(init["host"], init["user"], init.get("port", 22),
                            password=init.get("password"),
-                           private_key=init.get("private_key"))
+                           private_key=init.get("private_key"),
+                           lokal_nyckel=bool(init.get("lokal_nyckel")))
     except Exception as e:
         ws.send(f"\r\n\x1b[31mAnslutning misslyckades: {e}\x1b[0m\r\n")
         return

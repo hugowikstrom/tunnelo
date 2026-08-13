@@ -28,3 +28,6 @@ server/trusted.json
 tumnaglar/
 anslutningar.json
 konfig.json
+
+# SSH-värdnycklar: maskinspecifikt tillstånd, inte kod
+server/known_hosts
