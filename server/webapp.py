@@ -296,7 +296,11 @@ def maila(till, amne, text):
     elif aktiv_smtp()["host"]:
         skicka_smtp(till, amne, text)
     else:
-        print(f"[DEV] Mail till {till}: {amne} :: {text[:80]}")
+        # Utvecklingsläge: skriv hela meddelandet, inte ett utdrag. En kapad
+        # inloggningslänk är värdelös, och det är just länken man är ute
+        # efter här. flush krävs eftersom Python blockbuffrar stdout när det
+        # inte är en terminal — utan den syns ingenting i journalen.
+        print(f"[DEV] Mail till {till}: {amne}\n{text}\n", flush=True)
 
 
 def skicka_lank_mail(epost, lank):
