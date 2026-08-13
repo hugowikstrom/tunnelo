@@ -272,6 +272,17 @@ function kopplaSocket(){
     if(!PEKSKARM) term.focus();  // på mobil: öppna inte tangentbordet automatiskt
   };
   sock.onmessage = (ev) => {
+    // Servern markerar permanenta fel med en sentinel. Utan den kan klienten
+    // inte skilja ett felmeddelande från skaldata — båda kommer över samma
+    // socket — och skulle tolka felet som en levande session.
+    if(typeof ev.data === 'string' && ev.data.startsWith('\x00TUNNELO-STOPP\x00')){
+      avsiktligStang = true;              // ingen återanslutning
+      term.write(ev.data.slice(15));
+      term.write('\r\n\x1b[33m[' + tr(
+        'Åtgärda felet ovan och ladda om sidan.',
+        'Fix the error above and reload the page.') + ']\x1b[0m\r\n');
+      return;
+    }
     // Först nu vet vi att SSH-sessionen lever. Nolla räknarna.
     aterBackoff = 1000;
     aterForsok = 0;

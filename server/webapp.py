@@ -690,6 +690,51 @@ def terminal_session():
 
 LOOPBACK = {"localhost", "127.0.0.1", "::1", "ip6-localhost"}
 
+# Strypning av anslutningsförsök per (användare, värd).
+#
+# En klient med trasig återanslutningslogik kan annars öppna SSH-anslutningar
+# i en tät loop tills sshd slår i MaxStartups — vilket slår ut SSH för alla
+# andra på maskinen, inte bara för den trasiga fliken. Skyddet hör hemma på
+# servern: den kan inte lita på att klienten uppför sig.
+_FORSOK = {}
+_FORSOK_LAS = threading.Lock()
+STRYPNING_FONSTER = 60      # sekunder
+STRYPNING_MAX = 10          # misslyckade försök per fönster
+
+
+def _far_forsoka(nyckel: str) -> tuple[bool, int]:
+    """Returnerar (tillåtet, sekunder kvar). Räknar bara misslyckade försök."""
+    nu = time.time()
+    with _FORSOK_LAS:
+        forsok = [t for t in _FORSOK.get(nyckel, []) if nu - t < STRYPNING_FONSTER]
+        _FORSOK[nyckel] = forsok
+        if len(forsok) >= STRYPNING_MAX:
+            return False, int(STRYPNING_FONSTER - (nu - forsok[0]))
+    return True, 0
+
+
+def _notera_misslyckande(nyckel: str) -> None:
+    with _FORSOK_LAS:
+        _FORSOK.setdefault(nyckel, []).append(time.time())
+
+
+def _nollstall_forsok(nyckel: str) -> None:
+    """En lyckad anslutning rensar historiken."""
+    with _FORSOK_LAS:
+        _FORSOK.pop(nyckel, None)
+
+
+# Sentinel som säger åt klienten att sluta försöka. Felmeddelanden går över
+# samma websocket som skaldata, så klienten kan annars inte skilja ett fel
+# från lyckad utdata — den tolkade felet som "sessionen lever" och
+# nollställde sin backoff, vilket gjorde återanslutningen oändlig.
+STOPP = "\x00TUNNELO-STOPP\x00"
+
+
+def _neka(ws, meddelande: str) -> None:
+    """Skicka ett permanent fel och be klienten låta bli att återansluta."""
+    ws.send(f"{STOPP}\r\n\x1b[31m{meddelande}\x1b[0m\r\n")
+
 
 def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
               lokal_nyckel=False):
@@ -822,13 +867,35 @@ def terminal_ws(ws):
         return  # neka om ej inloggad
 
     init = json.loads(ws.receive())
+
+    strypnyckel = f"{init.get('user')}@{init.get('host')}:{init.get('port', 22)}"
+    tillatet, kvar = _far_forsoka(strypnyckel)
+    if not tillatet:
+        _neka(ws,
+              f"För många misslyckade försök mot {strypnyckel}. "
+              f"Väntar {kvar} s. Kontrollera användarnamn och värd.")
+        return
+
+    # Mot den här maskinen, utan angivna uppgifter: använd serverns egna
+    # SSH-nycklar. Alternativet är att fråga efter ett lösenord som sshd
+    # ändå inte accepterar (PasswordAuthentication no), vilket bara ger
+    # "Bad authentication type" och ingen väg framåt.
+    lokal = bool(init.get("lokal_nyckel"))
+    if (not lokal
+            and str(init.get("host", "")).strip().lower() in LOOPBACK
+            and not init.get("password")
+            and not init.get("private_key")):
+        lokal = True
+
     try:
         klient = oppna_ssh(init["host"], init["user"], init.get("port", 22),
                            password=init.get("password"),
                            private_key=init.get("private_key"),
-                           lokal_nyckel=bool(init.get("lokal_nyckel")))
+                           lokal_nyckel=lokal)
+        _nollstall_forsok(strypnyckel)
     except Exception as e:
-        ws.send(f"\r\n\x1b[31mAnslutning misslyckades: {e}\x1b[0m\r\n")
+        _notera_misslyckande(strypnyckel)
+        _neka(ws, f"Anslutning misslyckades: {e}")
         return
 
     chan = klient.invoke_shell(term="xterm-256color",
