@@ -60,6 +60,12 @@
     padding:.4rem;border-radius:7px;font-size:.8rem}
   #inst .seg button.pa{background:#3fb6ff;color:#04121f;border-color:#3fb6ff}
   #inst .chk{display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:#e6edf3;cursor:pointer}
+  #inst .rad{display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+    font-size:.82rem;color:#e6edf3;margin-bottom:.4rem}
+  #inst .rad select{flex:0 1 60%;background:#0d1117;border:1px solid #26303d;color:#e6edf3;
+    padding:.3rem;border-radius:7px;font-size:.78rem}
+  #inst .not{font-size:.72rem;color:#8b949e;line-height:1.35;margin-top:.1rem}
+  #inst .not.varning{color:#d99a3f}
   #mitt{flex:1;min-height:0;position:relative}
   #term{position:absolute;inset:0}
   /* Filpanel (dubbelpanel: lokal | fjärr) */
@@ -150,6 +156,16 @@
         <button data-val="screen">screen</button>
       </div>
       <label class="chk"><input type="checkbox" id="chkFiler"> {{ 'Show Files button' if lang=='en' else 'Visa Filer-knapp' }}</label>
+      <div class="grp" style="margin-top:.7rem">{{ 'Speech to text' if lang=='en' else 'Tal-till-text' }}</div>
+      <div class="seg" id="segStt">
+        <button data-val="server">{{ 'Server' if lang=='en' else 'Server' }}</button>
+        <button data-val="webblasare">{{ 'Browser' if lang=='en' else 'Webbläsare' }}</button>
+      </div>
+      <label class="rad" id="radModell"><span>{{ 'Model' if lang=='en' else 'Modell' }}</span>
+        <select id="sttModell"></select></label>
+      <label class="rad"><span>{{ 'Language' if lang=='en' else 'Språk' }}</span>
+        <select id="sttSprak"></select></label>
+      <div class="not" id="sttNot"></div>
     </div>
   </div>
 </div>
@@ -163,6 +179,11 @@ const tr = (sv, en) => LANG === 'en' ? en : sv;   // enkel tvåspråkighet
 const NYCKEL = 'tunnelo_ssh';
 let sock = null, term = null, fit = null, aktivtAuth = null;
 let startKommando = '', startSkickat = false;  // körs automatiskt vid anslutning
+// Sant när startkommandot är ett tmux/screen-anrop. De är återanslutande till
+// sin natur ("new -A", "-DR") och fäster vid sessionen som redan finns, så de
+// är ofarliga att köra om vid varje återanslutning. Ett eget kommando kan ha
+// sidoeffekter och körs därför bara första gången.
+let startAterupptagbart = false;
 
 // Sparade anslutningar hämtas från servern (sanningen), inte localStorage
 let MINA = [];
@@ -174,7 +195,23 @@ async function laddaMina(){
 function minPost(){ return MINA.find(c => c.user===USER && c.host===HOST && String(c.port)===String(PORT)); }
 let avsiktligStang = false, aterBackoff = 1000;  // för auto-återanslutning
 let aterForsok = 0;
-const MAX_ATERFORSOK = 8;  // ~2 min med backoff, sedan ge upp och säg till
+// Taket finns för att en portal som är nere på riktigt inte ska ha en flik
+// hamrande på sig i evighet. Med backofftaket på 30 s är 60 försök ungefär en
+// halvtimmes tålamod — det täcker en omstartad tjänst, ett nätbyte eller en
+// tågtunnel utan att kräva omladdning av sidan. Räknaren nollställs dessutom
+// varje gång fliken blir synlig, så budgeten är alltid hel när man kommer
+// tillbaka till datorn.
+const MAX_ATERFORSOK = 60;
+
+// Vakthund. Servern svarar på varje ping, och tystnad längre än så här betyder
+// att anslutningen är död även om webbläsaren inte sagt till. Det är den
+// vanligaste formen av avbrott här: TCP-anslutningen överlever i det tysta
+// medan andra änden är borta, onclose dröjer i minuter, och skärmen står svart
+// utan att någon återanslutning startar.
+const PING_INTERVALL = 20000;   // ping var 20:e sekund
+const TYSTNADSGRANS = 70000;    // tre missade svar → riv och koppla om
+let senasteMottaget = 0;
+const PONG = '\x00TUNNELO-PONG\x00';
 
 // Opcode-prefix: '0'=tangenttryck, '1'=resize, '2'=ping
 const PEKSKARM = matchMedia('(pointer: coarse)').matches;  // mobil/surfplatta
@@ -245,18 +282,39 @@ function anslutMed(auth){
   term.onSelectionChange(() => sparaMarkering(term.getSelection()));
   window.addEventListener('resize', skickaResize);
   if(window.visualViewport) window.visualViewport.addEventListener('resize', skickaResize);
-  // Återanslut direkt när fliken blir synlig igen (mobil: skärm låst/upp)
+  // Återanslut direkt när fliken blir synlig igen (mobil: skärm låst/upp).
+  // Räknaren nollställs: en flik som legat vilande i timmar ska inte möta ett
+  // uttömt försökskonto, och en gömd flik hinner aldrig pinga (webbläsaren
+  // strypter timers i bakgrunden) så tystnaden säger ingenting om nätet.
   document.addEventListener('visibilitychange', () => {
-    if(!document.hidden && (!sock || sock.readyState > 1)) kopplaSocket();
+    if(document.hidden) return;
+    aterForsok = 0;
+    aterBackoff = 1000;
+    senasteMottaget = Date.now();
+    if(!sock || sock.readyState > 1) kopplaSocket();
   });
-  // Håll websocketen vaken genom proxy under inaktivitet
-  setInterval(() => { if(sock && sock.readyState === 1) sock.send('2'); }, 20000);
+  // Håll websocketen vaken genom proxy, och kontrollera att någon svarar.
+  setInterval(() => {
+    if(!sock || sock.readyState !== 1) return;
+    if(document.hidden) return;   // strypta timers ⇒ falsk tystnad, mät inte
+    if(senasteMottaget && Date.now() - senasteMottaget > TYSTNADSGRANS){
+      // close() utlöser onclose, som redan har hela återanslutningslogiken.
+      // Ingen anledning att duplicera den här.
+      try { sock.close(); } catch(e) {}
+      return;
+    }
+    sock.send('2');
+  }, PING_INTERVALL);
   kopplaSocket();
 }
 
 // Skapar (eller återskapar) websocketen mot samma term/auth
 function kopplaSocket(){
   if(sock && (sock.readyState === 0 || sock.readyState === 1)) return;  // redan igång
+  // Låt tmux/screen fästas om på den nya anslutningen. Flaggan nollställs här
+  // — en gång per socket — och inte i onmessage, som körs för varje mottagen
+  // ram och skulle skicka kommandot om och om igen.
+  if(startAterupptagbart) startSkickat = false;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   sock = new WebSocket(proto + '://' + location.host + '/terminal/ws');
   sock.onopen = () => {
@@ -266,8 +324,14 @@ function kopplaSocket(){
     // ihållande SSH-fel blir en loop på en sekund som hamrar sshd tills
     // den slår i MaxStartups. Återställningen sker i onmessage istället,
     // när sessionen bevisligen fungerar.
+    // Starta vakthundens klocka här, inte vid första utdatan: en socket som
+    // öppnas men vars SSH-sida aldrig svarar ska också rivas och provas om.
+    senasteMottaget = Date.now();
+    // pong:true = "jag känner igen sentineln och ritar inte ut den". Utan
+    // flaggan svarar servern inte på pingen — se webapp.py.
     sock.send(JSON.stringify(Object.assign(
-      {host:HOST, port:PORT, user:USER, cols:term.cols, rows:term.rows}, aktivtAuth)));
+      {host:HOST, port:PORT, user:USER, cols:term.cols, rows:term.rows, pong:true},
+      aktivtAuth)));
     setTimeout(() => { skickaResize(); skicka('\x0c'); }, 300);  // matcha storlek + rita om
     if(!PEKSKARM) term.focus();  // på mobil: öppna inte tangentbordet automatiskt
   };
@@ -284,10 +348,19 @@ function kopplaSocket(){
       return;
     }
     // Först nu vet vi att SSH-sessionen lever. Nolla räknarna.
+    // Pongen räknas: servern skickar den först efter att skalet öppnats, så
+    // den är lika giltigt livstecken som skaldata — och under en session där
+    // man läser utan att skriva är den det enda som kommer.
     aterBackoff = 1000;
     aterForsok = 0;
+    senasteMottaget = Date.now();
+    if(ev.data === PONG) return;   // livstecken, inget att rita ut
     term.write(ev.data);
-    // Kör startkommandot en kort stund efter första skal-utdatan (ej vid återanslutning)
+    // Kör startkommandot en kort stund efter första skal-utdatan. Vid
+    // återanslutning körs det om för tmux/screen (se startAterupptagbart) —
+    // annars landar man på ett naket skal efter varje nätavbrott och får
+    // fästa vid sessionen för hand, vilket är precis det den beständiga
+    // sessionen skulle slippa.
     if(startKommando && !startSkickat){
       startSkickat = true;
       setTimeout(() => skicka(startKommando + '\r'), 500);
@@ -317,7 +390,13 @@ function byggStart(klient, cmd, mus){
   if(klient === 'tmux'){
     // "tmux set -g mouse on \; new …" slår på mus globalt före anslutning
     const pre = mus ? 'tmux set -g mouse on \\; ' : 'tmux ';
-    return cmd ? `${pre}new -A -s tunnelo -- bash -lc '${cmd}; exec bash'` : `${pre}new -A -s tunnelo`;
+    // -D kopplar bort klienter som redan hänger på sessionen, precis som -D i
+    // "screen -DR" nedan. Efter ett nätavbrott sitter den gamla klienten kvar
+    // tills sshd märker att den är död, och tmux storleksanpassar fönstret
+    // efter den minsta anslutna klienten — den döda skärmen krymper alltså
+    // den levande. Med -D äger den nya anslutningen sessionen ensam.
+    const nytt = 'new -A -D -s tunnelo';
+    return cmd ? `${pre}${nytt} -- bash -lc '${cmd}; exec bash'` : `${pre}${nytt}`;
   }
   if(klient === 'screen')
     return cmd ? `screen -DR tunnelo bash -lc '${cmd}; exec bash'` : 'screen -DR tunnelo';
@@ -388,7 +467,10 @@ const TANGENT_ORDNING = ['claude', 'cli', 'tmux', 'screen'];
 const INST_NYCKEL = 'tunnelo_term_inst';
 function lasInst(){ try { return JSON.parse(localStorage.getItem(INST_NYCKEL)) || {}; } catch(e){ return {}; } }
 function sparaInst(o){ localStorage.setItem(INST_NYCKEL, JSON.stringify(o)); }
-let inst = Object.assign({tset:['claude'], filer:true}, lasInst());
+// sttModell/sttSprak lämnas tomma tills /stt/val svarat — serverns standard
+// ska gälla för den som aldrig rört inställningen, även om den ändras senare.
+let inst = Object.assign({tset:['claude'], filer:true,
+                          sttKalla:'server', sttModell:'', sttSprak:''}, lasInst());
 // Migrera gammalt enkelval (tangenter) → flervalslista (tset)
 if(inst.tangenter && !Array.isArray(inst.tset)){
   inst.tset = inst.tangenter === 'bada' ? ['claude','cli'] : [inst.tangenter];
@@ -421,11 +503,97 @@ function ritaTbar(){
     });
   });
 }
+// --- Tal-till-text: källa, modell och språk ------------------------------
+//
+// Två källor med olika avvägning:
+//   server      — whisper.cpp i stacken. Ljudet lämnar aldrig maskinen, och
+//                 modellvalet är ett val av vilken instans som svarar.
+//   webblasare  — webbläsarens egen taligenkänning. Ingen modell att ladda
+//                 och inget att vänta på, men i Chrome skickas ljudet till
+//                 Google för igenkänning. Safari på iOS kan göra det på
+//                 enheten. Det är alltså ett medvetet undantag från att allt
+//                 annat i stacken körs lokalt — därför inte förvalt.
+const TALIGENKANNING = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+// Web Speech vill ha BCP-47 med region, whisper använder ISO 639-1. De vanliga
+// får en riktig region; för övriga duger den nakna koden, som webbläsarna
+// själva löser upp.
+const STT_REGION = {sv:'sv-SE', en:'en-US', no:'nb-NO', nn:'nn-NO', da:'da-DK',
+  fi:'fi-FI', de:'de-DE', fr:'fr-FR', es:'es-ES', it:'it-IT', nl:'nl-NL',
+  pt:'pt-PT', pl:'pl-PL', ru:'ru-RU', uk:'uk-UA', tr:'tr-TR', ar:'ar-SA',
+  zh:'zh-CN', ja:'ja-JP', ko:'ko-KR', hi:'hi-IN'};
+
+let STT_VAL = null;   // {modeller, sprak, standard} — hämtas från servern
+
+// Firefox har inget Web Speech API, och i Chrome/Safari är det prefixat.
+// Saknas det faller vi tillbaka på servern i stället för att mikrofonknappen
+// ska sluta göra något utan förklaring.
+function sttKalla(){
+  if(inst.sttKalla === 'webblasare' && !TALIGENKANNING) return 'server';
+  return inst.sttKalla === 'webblasare' ? 'webblasare' : 'server';
+}
+function sttSprak(){
+  return inst.sttSprak || (STT_VAL && STT_VAL.standard.sprak) || 'sv';
+}
+function sttWebbSprak(){
+  const k = sttSprak();
+  // "auto" finns inte i Web Speech — API:et måste få ett konkret språk, och
+  // webbläsarens eget är den bästa gissning vi har.
+  if(k === 'auto') return navigator.language || 'sv-SE';
+  return STT_REGION[k] || k;
+}
+function sttNot(){
+  if(inst.sttKalla === 'webblasare' && !TALIGENKANNING)
+    return tr('Den här webbläsaren har ingen inbyggd taligenkänning (saknas i Firefox). Servern används i stället.',
+              'This browser has no built-in speech recognition (missing in Firefox). Using the server instead.');
+  if(sttKalla() === 'webblasare')
+    return tr('Ljudet skickas till webbläsarens leverantör — i Chrome till Google. Servern gör allt lokalt.',
+              'Audio is sent to the browser vendor — Google in Chrome. The server does it all locally.');
+  return tr('Ljudet stannar på servern. Automatiskt språk fungerar bara på den flerspråkiga modellen.',
+            'Audio stays on the server. Automatic language only works on the multilingual model.');
+}
+
+async function laddaSttVal(){
+  if(STT_VAL) return;
+  try { STT_VAL = await (await fetch('/stt/val')).json(); } catch(e){ return; }
+  if(!STT_VAL || !STT_VAL.modeller) { STT_VAL = null; return; }
+  const ms = document.getElementById('sttModell');
+  ms.innerHTML = '';
+  STT_VAL.modeller.forEach(m => {
+    const o = document.createElement('option');
+    o.value = m.namn; o.textContent = m.etikett; ms.appendChild(o);
+  });
+  const ss = document.getElementById('sttSprak');
+  ss.innerHTML = '';
+  const a = document.createElement('option');
+  a.value = 'auto'; a.textContent = tr('Automatiskt', 'Automatic'); ss.appendChild(a);
+  STT_VAL.sprak.forEach(s => {
+    const o = document.createElement('option');
+    o.value = s.kod; o.textContent = s.namn.charAt(0).toUpperCase() + s.namn.slice(1);
+    ss.appendChild(o);
+  });
+  if(!inst.sttModell) inst.sttModell = STT_VAL.standard.modell;
+  if(!inst.sttSprak)  inst.sttSprak  = STT_VAL.standard.sprak;
+  ms.value = inst.sttModell; ss.value = inst.sttSprak;
+  tillampaInst();
+}
+
 function tillampaInst(){
   document.getElementById('filknapp').style.display = inst.filer ? '' : 'none';
   document.querySelectorAll('#segTang button').forEach(b =>
     b.classList.toggle('pa', (inst.tset || []).includes(b.dataset.val)));
   document.getElementById('chkFiler').checked = inst.filer;
+  // Markera vald källa efter vad som faktiskt kommer att användas, inte efter
+  // vad som står sparat — annars ser webbläsarläget valt ut i en Firefox där
+  // det tyst faller tillbaka på servern.
+  document.querySelectorAll('#segStt button').forEach(b =>
+    b.classList.toggle('pa', b.dataset.val === sttKalla()));
+  // Modellen är serverns; i webbläsarläget finns inget val att göra.
+  document.getElementById('radModell').style.display =
+    sttKalla() === 'webblasare' ? 'none' : '';
+  const not = document.getElementById('sttNot');
+  not.textContent = sttNot();
+  not.classList.toggle('varning', sttKalla() === 'webblasare');
   ritaTbar();
   if(fit) fit.fit();
 }
@@ -462,41 +630,77 @@ document.querySelectorAll('#pilar .k').forEach(b => {
   b.addEventListener('click', () => skicka(SEKV[b.dataset.pil]));
 });
 
-// --- Mikrofon push-to-talk: håll inne, tala, släpp → Whisper skriver texten ---
+// --- Mikrofon push-to-talk: håll inne, tala, släpp → texten skrivs ut ------
+// Källa, modell och språk styrs från inställningspanelen; se sttKalla() ovan.
 (function(){
   const mik = document.getElementById('mikknapp');
-  let rec = null, bitar = [], spelar = false;
+  let rec = null, bitar = [], spelar = false;   // server: MediaRecorder
+  let tal = null;                               // webbläsare: SpeechRecognition
+
+  function lage(l){ mik.classList.remove('rec','busy'); if(l) mik.classList.add(l); }
+  function tyst(){
+    term.write(`\r\n\x1b[33m[${tr('inget tal uppfattat','no speech detected')}]\x1b[0m\r\n`);
+  }
+  function fel(m){ term.write(`\r\n\x1b[31m[${tr('tal-fel','speech error')}: ${m}]\x1b[0m\r\n`); }
+
+  // ---- Webbläsarens egen taligenkänning ----
+  function startWebb(){
+    tal = new TALIGENKANNING();
+    tal.lang = sttWebbSprak();
+    tal.interimResults = false;
+    tal.continuous = false;
+    tal.onresult = ev => {
+      const t = ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+      if(t) skicka(t); else tyst();
+    };
+    // no-speech är tystnad, inte ett fel värt en röd rad.
+    tal.onerror = ev => { if(ev.error === 'no-speech') tyst(); else fel(ev.error); };
+    tal.onend = () => { tal = null; spelar = false; lage(''); };
+    tal.start();
+    spelar = true; lage('rec');
+  }
+
+  // ---- Servern (whisper.cpp) ----
+  async function startServer(){
+    const strom = await navigator.mediaDevices.getUserMedia({audio:true});
+    rec = new MediaRecorder(strom);
+    bitar = [];
+    rec.ondataavailable = ev => bitar.push(ev.data);
+    rec.onstop = () => { strom.getTracks().forEach(t => t.stop()); skickaLjud(); };
+    rec.start();
+    spelar = true; lage('rec');            // röd = spelar in
+  }
+  async function skickaLjud(){
+    const blob = new Blob(bitar, {type:'audio/webm'});
+    const fd = new FormData();
+    fd.append('ljud', blob, 'tal.webm');
+    fd.append('sprak', sttSprak());
+    if(inst.sttModell) fd.append('modell', inst.sttModell);
+    try {
+      const r = await fetch('/stt', {method:'POST', body:fd});
+      const d = await r.json();
+      if(d.fel) fel(d.fel);
+      else if(d.text) skicka(d.text);  // skriv texten (utan Enter — granska själv)
+      else tyst();
+    } catch(err){ fel(err.message); }
+    rec = null; lage('');
+  }
 
   async function start(e){
     e.preventDefault();
     if(spelar) return;
     try {
-      const strom = await navigator.mediaDevices.getUserMedia({audio:true});
-      rec = new MediaRecorder(strom);
-      bitar = [];
-      rec.ondataavailable = ev => bitar.push(ev.data);
-      rec.onstop = () => { strom.getTracks().forEach(t => t.stop()); skickaLjud(); };
-      rec.start();
-      spelar = true;
-      mik.classList.add('rec');            // röd = spelar in
-    } catch(err){ term.write(`\r\n\x1b[31m[mik: ${err.message}]\x1b[0m\r\n`); }
+      if(sttKalla() === 'webblasare') startWebb();
+      else await startServer();
+    } catch(err){ spelar = false; lage(''); fel(err.message); }
   }
   function stopp(e){
     if(e) e.preventDefault();
-    if(!spelar || !rec) return;
+    if(!spelar) return;
+    if(tal){ lage('busy'); try { tal.stop(); } catch(err){} return; }
+    if(!rec) return;
     spelar = false; rec.stop();
-    mik.classList.remove('rec'); mik.classList.add('busy');   // dämpad = transkriberar
-  }
-  async function skickaLjud(){
-    const blob = new Blob(bitar, {type:'audio/webm'});
-    const fd = new FormData(); fd.append('ljud', blob, 'tal.webm');
-    try {
-      const r = await fetch('/stt', {method:'POST', body:fd});
-      const d = await r.json();
-      if(d.text) skicka(d.text);       // skriv texten (utan Enter — granska själv)
-      else term.write(`\r\n\x1b[33m[${tr('inget tal uppfattat','no speech detected')}]\x1b[0m\r\n`);
-    } catch(err){ term.write(`\r\n\x1b[31m[${tr('stt-fel','stt error')}: ${err.message}]\x1b[0m\r\n`); }
-    mik.classList.remove('busy');
+    lage('busy');                          // dämpad = transkriberar
   }
   // Fungerar för både mus och touch (pointer-events)
   mik.addEventListener('pointerdown', start);
@@ -518,7 +722,17 @@ document.querySelectorAll('#segTang button').forEach(b => b.addEventListener('cl
 document.getElementById('chkFiler').addEventListener('change', e => {
   inst.filer = e.target.checked; sparaInst(inst); tillampaInst();
 });
+document.querySelectorAll('#segStt button').forEach(b => b.addEventListener('click', () => {
+  inst.sttKalla = b.dataset.val; sparaInst(inst); tillampaInst();
+}));
+document.getElementById('sttModell').addEventListener('change', e => {
+  inst.sttModell = e.target.value; sparaInst(inst); tillampaInst();
+});
+document.getElementById('sttSprak').addEventListener('change', e => {
+  inst.sttSprak = e.target.value; sparaInst(inst); tillampaInst();
+});
 tillampaInst();
+laddaSttVal();
 
 // Anslutningar-meny
 function oppna(c){ const q = new URLSearchParams({host:c.host, user:c.user, port:c.port});
@@ -632,6 +846,7 @@ async function initAnslutning(){
   const m = minPost();
   if(m){
     startKommando = byggStart(m.klient, m.cmd || '', m.mus !== false);
+    startAterupptagbart = (m.klient === 'tmux' || m.klient === 'screen');
     if(Array.isArray(m.tset)) inst.tset = m.tset.slice();
     else inst.tset = m.klient==='tmux' ? ['tmux','claude']
                    : m.klient==='screen' ? ['screen','claude'] : ['claude'];

@@ -81,6 +81,33 @@ app.permanent_session_lifetime = timedelta(days=30)
 # Ladda om mallar från disk vid ändring (slipper starta om servern).
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 
+# Sessionskakans skydd. Flasks standard sätter bara HttpOnly, vilket lämnar
+# två hål öppna på en portal som är publikt exponerad:
+#
+#   Secure    — utan den skickar webbläsaren kakan även över klartext-HTTP.
+#               Caddy skickar visserligen upp allt till HTTPS, men en angripare
+#               som kan styra trafiken hinner läsa kakan i den första
+#               omdirigeringen.
+#   SameSite  — utan den kan en annan webbplats få webbläsaren att skicka
+#               inloggade POST-anrop hit (CSRF). Appen har ingen CSRF-token,
+#               så kakflaggan är det som står mellan en främmande sida och
+#               t.ex. /anslutningar/ta-bort eller /users. Lax, inte Strict:
+#               Strict skulle göra att den magiska länken i mejlet landar
+#               utloggad, eftersom klicket räknas som en främmande navigering.
+#
+# TUNNELO_OSAKER_KAKA=1 stänger av Secure — behövs bara vid lokal utveckling
+# över http://localhost, aldrig i drift.
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("TUNNELO_OSAKER_KAKA") != "1"
+
+# Flasks logger står på WARNING när appen inte kör i debugläge, så lyckade
+# inloggningar — det man vill kunna gå tillbaka till efter ett intrång —
+# skrivs aldrig ut. Utdata går till stderr, som systemd fångar till journalen.
+import logging as _logging
+
+app.logger.setLevel(_logging.INFO)
+
 # Appen kan ligga bakom Caddy på en underväg (/tunnelo). Middlewaren läser
 # X-Forwarded-Prefix och sätter SCRIPT_NAME, så url_for() och redirects får
 # rätt prefix. Utan den pekar Location: /setup på proxyns rot.
@@ -133,7 +160,14 @@ PENDING = {}
 
 
 def las_anvandare():
-    """Läs användarna som en dict: epost -> {"epost", "admin"}."""
+    """Läs användarna som en dict: epost -> {"epost", "admin"}.
+
+    En trasig fil får inte läsas som "inga användare". Saknas admin skickar
+    krav_login() nämligen besökaren till setup-flödet, där den förste som
+    kommer förbi blir admin — och portalen ger skalåtkomst. Från internet är
+    det skillnaden mellan ett driftstopp och ett övertagande. Därför reser
+    vi felet i stället för att svälja det.
+    """
     if not os.path.exists(USERS_FIL):
         return {}
     with open(USERS_FIL) as f:
@@ -141,9 +175,19 @@ def las_anvandare():
 
 
 def spara_anvandare(users):
-    """Spara användar-dicten till disk."""
-    with open(USERS_FIL, "w") as f:
+    """Spara användar-dicten till disk.
+
+    Skrivs till en temporärfil och byts in med rename, som är atomärt inom
+    samma filsystem. Ett direkt open(..., "w") tömmer filen först: kraschar
+    processen, eller tar disken slut, mitt i skrivningen står användarlistan
+    kvar tom — och en tom lista betyder "ingen admin", se las_anvandare().
+    """
+    tmp = USERS_FIL + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(list(users.values()), f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, USERS_FIL)
 
 
 def finns_admin():
@@ -371,6 +415,91 @@ def byt_sprak(lang):
     return redirect(mal + "#sprakbyte")
 
 
+# --- Strypning av inloggningsförsök -------------------------------------------
+#
+# Portalen är den enda tjänsten som är nåbar från internet, och bakom den
+# ligger ett skal. Utan tak här står två dörrar öppna för vem som helst som
+# hittar adressen:
+#
+#   1. Installationslösenordet på /login är en osaltad SHA-256 utan fördröjning.
+#      Obegränsat antal gissningar per sekund gör det till en fråga om tid.
+#   2. Varje POST till /login med en registrerad adress skickar ett mejl. Ett
+#      script kan därmed både fylla inkorgen och bränna Resend-kvoten, varefter
+#      ingen kan logga in alls.
+#
+# Räknarna ligger i minnet och nollställs vid omstart. Det är ett medvetet val:
+# en fil på disk hade behövt låsning och städning, och en angripare vinner inget
+# på en omstart som hen inte kan framkalla.
+
+_STRYP = {}
+_STRYP_LAS = threading.Lock()
+# Taket för hur många nycklar som får finnas. Utan det kan en angripare med
+# många avsändaradresser trycka upp minnesanvändningen tills processen dör —
+# alltså precis den överbelastning strypningen ska förhindra.
+_STRYP_MAX_NYCKLAR = 20000
+
+
+def klient_ip():
+    """Den faktiska klientens adress, inte proxyns.
+
+    X-Forwarded-For får bara vägas in när anropet kommer från loopback, för
+    då är det Caddy som talar. Litar man på rubriken oavsett avsändare kan
+    vem som helst sätta den själv och därmed välja vilken kvot hen belastar.
+    Sista värdet i kedjan används — de föregående är klientens egna påhitt.
+    """
+    fjarr = request.remote_addr or ""
+    if fjarr in ("127.0.0.1", "::1"):
+        kedja = request.headers.get("X-Forwarded-For", "")
+        if kedja:
+            return kedja.split(",")[-1].strip()
+    return fjarr or "okänd"
+
+
+def strypt(nyckel, maxantal, fonster):
+    """Registrera ett försök. Returnerar (blockerad, sekunder kvar).
+
+    Räknar alla försök, inte bara misslyckade: syftet är att begränsa
+    belastningen, och ett lyckat inloggningsmejl kostar lika mycket att
+    skicka som ett misslyckat.
+    """
+    nu = time.time()
+    with _STRYP_LAS:
+        if len(_STRYP) > _STRYP_MAX_NYCKLAR:
+            # Gallra allt som ändå hunnit gå ut innan nya nycklar tas emot.
+            for k in [k for k, v in _STRYP.items() if not v or nu - v[-1] > fonster]:
+                _STRYP.pop(k, None)
+            if len(_STRYP) > _STRYP_MAX_NYCKLAR:
+                return True, int(fonster)
+        forsok = [t for t in _STRYP.get(nyckel, []) if nu - t < fonster]
+        if len(forsok) >= maxantal:
+            _STRYP[nyckel] = forsok
+            return True, int(fonster - (nu - forsok[0])) + 1
+        forsok.append(nu)
+        _STRYP[nyckel] = forsok
+    return False, 0
+
+
+# Hur hårt varje sak stryps. Siffrorna är satta så att en människa som
+# glömmer var mejlet tog vägen aldrig märker dem.
+STRYP_AUTH_MAX = 20        # anrop mot inloggningsvägarna …
+STRYP_AUTH_FONSTER = 300   # … per fem minuter och avsändaradress
+STRYP_MAIL_MAX = 5         # utskickade inloggningslänkar …
+STRYP_MAIL_FONSTER = 3600  # … per timme och mottagaradress
+
+# Vägar som är öppna utan inloggning och därför måste strypas.
+AUTHVAGAR = ("login", "verify", "setup", "setup_verify", "magic")
+
+
+def _for_manga(sekunder):
+    """Svar när taket slagit i. 429 så klienter och fail2ban förstår varför."""
+    return Response(
+        f"För många försök. Vänta {sekunder} sekunder och prova igen.\n",
+        status=429,
+        headers={"Retry-After": str(sekunder)},
+        mimetype="text/plain",
+    )
+
+
 # --- Auth ---------------------------------------------------------------------
 def inloggad():
     return session.get("inloggad") is True
@@ -382,12 +511,23 @@ def ar_admin():
 
 def skicka_ny_lank(epost):
     """Skapa och maila en inloggningslänk. Binder token till DEN HÄR webbläsaren
-    via sessionen (pending_epost) så bara den kan slutföra inloggningen."""
+    via sessionen (pending_epost) så bara den kan slutföra inloggningen.
+
+    Returnerar False om adressen redan fått sin kvot utskick den senaste
+    timmen. Kvoten sitter på mottagaradressen, inte på avsändarens IP: annars
+    räcker det med ett botnät för att fylla inkorgen ändå.
+    """
+    blockerad, _ = strypt(f"mail:{epost}", STRYP_MAIL_MAX, STRYP_MAIL_FONSTER)
+    if blockerad:
+        app.logger.warning("tunnelo: mailkvot slagen ip=%s adress=%s",
+                           klient_ip(), epost)
+        return False
     token = secrets.token_urlsafe(32)
     PENDING[epost] = {"token": token, "utgang": time.time() + KOD_GILTIGHET}
     lank = f"{request.host_url.rstrip('/')}/magic/{token}"
     skicka_lank_mail(epost, lank)
     session["pending_epost"] = epost
+    return True
 
 
 def hitta_magic(token):
@@ -425,6 +565,16 @@ def krav_login():
     En betrodd enhet (giltig enhets-cookie) loggas in direkt utan mail."""
     if request.endpoint in ("static", "byt_sprak", "login_status"):
         return
+    # Tak på inloggningsvägarna innan något annat händer. Ligger här och inte
+    # i varje vy för att ingen ny öppen väg ska kunna glömmas bort — allt som
+    # står i AUTHVAGAR omfattas automatiskt.
+    if request.endpoint in AUTHVAGAR:
+        ip = klient_ip()
+        blockerad, kvar = strypt(f"auth:{ip}", STRYP_AUTH_MAX, STRYP_AUTH_FONSTER)
+        if blockerad:
+            app.logger.warning("tunnelo: strypt inloggningsforsok ip=%s vag=%s",
+                               ip, request.endpoint)
+            return _for_manga(kvar)
     # Första gången: ingen admin finns → tvinga setup-flödet (magic tillåts
     # så första admin kan logga in via länken i mailet).
     if not finns_admin():
@@ -494,9 +644,10 @@ def setup():
             spara_anvandare(users)
             satt_install_losen(install_losen)
             return svara_inloggad(epost, True)
-        else:
-            skicka_ny_lank(epost)
+        elif skicka_ny_lank(epost):
             return redirect(url_for("setup_verify"))
+        else:
+            fel = "För många utskick till den adressen. Vänta en stund."
     return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad())
 
 
@@ -523,14 +674,24 @@ def login():
             if kolla_install_losen(install_losen):
                 admins = [u for u in las_anvandare().values() if u.get("admin")]
                 if admins:
+                    app.logger.info("tunnelo: inloggning med installationslosen ip=%s",
+                                    klient_ip())
                     return svara_inloggad(admins[0]["epost"], True)
+            # Loggas så fail2ban kan stänga ute den som gissar. Hashen är en
+            # osaltad SHA-256 utan avsiktlig fördröjning, alltså snabb att
+            # pröva sig fram i — strypningen ovan och bannlysningen här är
+            # det som faktiskt bär skyddet.
+            app.logger.warning("tunnelo: fel installationslosen ip=%s", klient_ip())
             fel = "Fel installationslösenord."
         else:
             epost = request.form.get("epost", "").strip().lower()
             if epost in las_anvandare():
-                skicka_ny_lank(epost)
-                return redirect(url_for("verify"))
-            fel = "Adressen är inte registrerad i tvåstegsverifieringen."
+                if skicka_ny_lank(epost):
+                    return redirect(url_for("verify"))
+                fel = "För många utskick till den adressen. Vänta en stund."
+            else:
+                app.logger.warning("tunnelo: okand adress ip=%s", klient_ip())
+                fel = "Adressen är inte registrerad i tvåstegsverifieringen."
     return render_template("login.html", fel=fel,
                            install_losen_finns=install_losen_satt())
 
@@ -560,6 +721,9 @@ def magic(token):
     """
     epost = hitta_magic(token)
     if not epost:
+        # Loggas för fail2ban: en enskild felklickad länk händer, men någon
+        # som prövar sig fram bland tokens gör det i tusental.
+        app.logger.warning("tunnelo: ogiltig magisk lank ip=%s", klient_ip())
         return render_template("magic.html", fel=tr("lank_ogiltig"))
     # Samma-webbläsare-koll: sessionen som klickar måste vara den som begärde.
     if session.get("pending_epost") != epost:
@@ -749,6 +913,15 @@ def _nollstall_forsok(nyckel: str) -> None:
 # nollställde sin backoff, vilket gjorde återanslutningen oändlig.
 STOPP = "\x00TUNNELO-STOPP\x00"
 
+# Svar på klientens pingar. Klienten mäter tiden sedan senast mottagna ram och
+# river anslutningen när svaren uteblir. Utan ett svar att mäta på kan en
+# halvdöd TCP-anslutning — wifi som byter accesspunkt, portalen som startas om
+# under pågående session — hänga kvar i minuter innan webbläsaren utlöser
+# onclose. Terminalen står svart hela tiden, och återanslutningen som redan
+# finns hinner aldrig starta. Sentinel av samma skäl som STOPP: pongen delar
+# ström med skaldata och får inte hamna på skärmen.
+PONG = "\x00TUNNELO-PONG\x00"
+
 
 def _neka(ws, meddelande: str) -> None:
     """Skicka ett permanent fel och be klienten låta bli att återansluta."""
@@ -818,8 +991,87 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
 STT_URL = os.environ.get("TUNNELO_STT_URL", "http://127.0.0.1:8081")
 STT_SPRAK = os.environ.get("TUNNELO_STT_SPRAK", "sv")
 
+# Flera modeller samtidigt går bra — men inte i samma process. En
+# whisper.cpp-server håller exakt en modell i minnet, och den enda vägen att
+# byta är /load, som byter för hela servern och därmed även för alla andra som
+# råkar transkribera just då. Stacken kör därför en instans per modell på var
+# sin port (aiserver-stt@<namn>), och modellvalet blir ett val av adress.
+#
+# OpenAI-fältet "model" är verkningslöst mot whisper.cpp: det tas emot och
+# ignoreras. Skickar man det i tron att det styr något får man tyst fel modell.
+#
+# TUNNELO_STT_MODELLER: "namn=url,namn=url". Utan den används stackens två.
+STT_STANDARDMODELLER = (
+    ("kb-sv", "http://127.0.0.1:8081", "KB-Whisper large — svenska"),
+    ("turbo", "http://127.0.0.1:8083", "large-v3-turbo — flerspråkig"),
+)
 
-def _transkribera(sokvag):
+
+def _las_stt_modeller():
+    rad = os.environ.get("TUNNELO_STT_MODELLER", "").strip()
+    if rad:
+        modeller = []
+        for bit in rad.split(","):
+            if "=" not in bit:
+                continue
+            namn, url = bit.split("=", 1)
+            namn, url = namn.strip(), url.strip().rstrip("/")
+            if namn and url:
+                modeller.append({"namn": namn, "url": url, "etikett": namn})
+        if modeller:
+            return modeller
+    if "TUNNELO_STT_URL" in os.environ:
+        # Uttryckligt val av en enda tjänst — då finns inget att välja mellan.
+        return [{"namn": "standard", "url": STT_URL, "etikett": "Whisper"}]
+    return [{"namn": n, "url": u, "etikett": e} for n, u, e in STT_STANDARDMODELLER]
+
+
+STT_MODELLER = _las_stt_modeller()
+
+# Språken whisper känner igen (tabellen g_lang i whisper.cpp). Listan behövs
+# här därför att servern inte validerar per anrop: bara startflaggan
+# --language kontrolleras, medan ett felstavat språk i själva anropet tas emot
+# med 200 och ger tyst ett sämre resultat. Bättre att avvisa det direkt.
+STT_SPRAKNAMN = {
+    "en": "english", "zh": "chinese", "de": "german", "es": "spanish",
+    "ru": "russian", "ko": "korean", "fr": "french", "ja": "japanese",
+    "pt": "portuguese", "tr": "turkish", "pl": "polish", "ca": "catalan",
+    "nl": "dutch", "ar": "arabic", "sv": "swedish", "it": "italian",
+    "id": "indonesian", "hi": "hindi", "fi": "finnish", "vi": "vietnamese",
+    "he": "hebrew", "uk": "ukrainian", "el": "greek", "ms": "malay",
+    "cs": "czech", "ro": "romanian", "da": "danish", "hu": "hungarian",
+    "ta": "tamil", "no": "norwegian", "th": "thai", "ur": "urdu",
+    "hr": "croatian", "bg": "bulgarian", "lt": "lithuanian", "la": "latin",
+    "mi": "maori", "ml": "malayalam", "cy": "welsh", "sk": "slovak",
+    "te": "telugu", "fa": "persian", "lv": "latvian", "bn": "bengali",
+    "sr": "serbian", "az": "azerbaijani", "sl": "slovenian", "kn": "kannada",
+    "et": "estonian", "mk": "macedonian", "br": "breton", "eu": "basque",
+    "is": "icelandic", "hy": "armenian", "ne": "nepali", "mn": "mongolian",
+    "bs": "bosnian", "kk": "kazakh", "sq": "albanian", "sw": "swahili",
+    "gl": "galician", "mr": "marathi", "pa": "punjabi", "si": "sinhala",
+    "km": "khmer", "sn": "shona", "yo": "yoruba", "so": "somali",
+    "af": "afrikaans", "oc": "occitan", "ka": "georgian", "be": "belarusian",
+    "tg": "tajik", "sd": "sindhi", "gu": "gujarati", "am": "amharic",
+    "yi": "yiddish", "lo": "lao", "uz": "uzbek", "fo": "faroese",
+    "ht": "haitian creole", "ps": "pashto", "tk": "turkmen", "nn": "nynorsk",
+    "mt": "maltese", "sa": "sanskrit", "lb": "luxembourgish", "my": "myanmar",
+    "bo": "tibetan", "tl": "tagalog", "mg": "malagasy", "as": "assamese",
+    "tt": "tatar", "haw": "hawaiian", "ln": "lingala", "ha": "hausa",
+    "ba": "bashkir", "jw": "javanese", "su": "sundanese", "yue": "cantonese",
+}
+
+
+def _stt_url(modellnamn):
+    """Adressen till vald modell. Okänt namn → None, så anroparen kan avvisa."""
+    if not modellnamn:
+        return STT_MODELLER[0]["url"]
+    for m in STT_MODELLER:
+        if m["namn"] == modellnamn:
+            return m["url"]
+    return None
+
+
+def _transkribera(sokvag, url=None, sprak=None):
     """Skicka ljudfilen till whisper.cpp och returnera texten."""
     import mimetypes
     import uuid as _uuid
@@ -829,7 +1081,7 @@ def _transkribera(sokvag):
         ljud = f.read()
 
     delar = []
-    for namn, varde in (("language", STT_SPRAK), ("response_format", "json")):
+    for namn, varde in (("language", sprak or STT_SPRAK), ("response_format", "json")):
         delar.append(
             f"--{grans}\r\nContent-Disposition: form-data; name=\"{namn}\"\r\n\r\n{varde}\r\n"
             .encode()
@@ -842,10 +1094,24 @@ def _transkribera(sokvag):
     )
     kropp = b"".join(delar) + ljud + f"\r\n--{grans}--\r\n".encode()
 
-    req = urllib.request.Request(f"{STT_URL}/inference", data=kropp, method="POST")
+    req = urllib.request.Request(f"{url or STT_URL}/inference", data=kropp, method="POST")
     req.add_header("Content-Type", f"multipart/form-data; boundary={grans}")
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read()).get("text", "").strip()
+
+
+@app.route("/stt/val")
+def stt_val():
+    """Vad som går att välja. Klienten bygger menyn av det här, inte av en
+    egen kopia — då kan en modell läggas till i stacken utan att mallen rörs."""
+    if not inloggad():
+        return {"fel": "ej inloggad"}, 403
+    return {
+        "modeller": [{"namn": m["namn"], "etikett": m["etikett"]} for m in STT_MODELLER],
+        "sprak": [{"kod": k, "namn": n} for k, n in sorted(
+            STT_SPRAKNAMN.items(), key=lambda p: p[1])],
+        "standard": {"modell": STT_MODELLER[0]["namn"], "sprak": STT_SPRAK},
+    }
 
 
 @app.route("/stt", methods=["POST"])
@@ -857,13 +1123,25 @@ def stt():
     fil = request.files.get("ljud")
     if not fil:
         return {"fel": "ingen ljudfil"}, 400
+
+    sprak = (request.form.get("sprak") or STT_SPRAK).strip().lower()
+    if sprak != "auto" and sprak not in STT_SPRAKNAMN:
+        return {"fel": f"okänt språk: {sprak}"}, 400
+
+    modell = (request.form.get("modell") or "").strip()
+    url = _stt_url(modell)
+    if url is None:
+        return {"fel": f"okänd modell: {modell}"}, 400
+
     with tempfile.NamedTemporaryFile(suffix=".webm", delete=True) as tmp:
         fil.save(tmp.name)
         try:
-            text = _transkribera(tmp.name)
+            text = _transkribera(tmp.name, url=url, sprak=sprak)
         except Exception as e:
             return {"fel": f"tal-till-text misslyckades: {e}"}, 500
-    return {"text": text}
+    # Skicka tillbaka vad som faktiskt användes — annars går det inte att se
+    # skillnad på "modellen hörde fel" och "det gick till fel modell".
+    return {"text": text, "modell": modell or STT_MODELLER[0]["namn"], "sprak": sprak}
 
 
 @sock.route("/terminal/ws")
@@ -881,6 +1159,10 @@ def terminal_ws(ws):
         return  # neka om ej inloggad
 
     init = json.loads(ws.receive())
+
+    # Init-JSON är också en förmågehandskakning: klienten talar om att den
+    # känner igen pong-sentineln och kan hålla den borta från skärmen.
+    vill_ha_pong = bool(init.get("pong"))
 
     strypnyckel = f"{init.get('user')}@{init.get('host')}:{init.get('port', 22)}"
     tillatet, kvar = _far_forsoka(strypnyckel)
@@ -923,6 +1205,16 @@ def terminal_ws(ws):
                                width=int(init.get("cols", 80)),
                                height=int(init.get("rows", 24)))
 
+    # ws.send() anropas nu från två håll: läsartråden nedan och pong-svaret i
+    # huvudloopen. simple-websocket serialiserar inte skrivningar åt oss, och
+    # två ramar som vävs in i varandra ger en obegriplig ström i andra änden.
+    # Låset håller dem isär.
+    sandlas = threading.Lock()
+
+    def sand(text: str) -> None:
+        with sandlas:
+            ws.send(text)
+
     def las_fran_ssh():
         """Bakgrundstråd: SSH-utdata → webbläsaren."""
         while True:
@@ -935,7 +1227,7 @@ def terminal_ws(ws):
                 if not data:
                     break
                 try:
-                    ws.send(data.decode(errors="replace"))
+                    sand(data.decode(errors="replace"))
                 except Exception:
                     break
             if chan.closed:
@@ -954,7 +1246,23 @@ def terminal_ws(ws):
             if op == "1":                    # resize: {cols, rows}
                 d = json.loads(payload)
                 chan.resize_pty(width=int(d["cols"]), height=int(d["rows"]))
-            elif op == "2":                  # ping (håll ws vaken) — ignorera
+            elif op == "2":                  # ping: håll vaken OCH bevisa liv
+                # Att bara svälja pingen håller mellanliggande proxyer vakna,
+                # men säger ingenting åt klienten. Pongen är det som gör att
+                # den kan upptäcka en anslutning som dött tyst.
+                #
+                # Bara till klienter som bett om den i init. Pingen är äldre än
+                # pongen: en flik som laddades före den här versionen skickar
+                # redan "2" var 20:e sekund, men känner inte igen sentineln och
+                # skriver ut den i terminalen i stället för att filtrera bort
+                # den. Sådana flikar lever länge — det är hela poängen med den
+                # beständiga sessionen — så de kan inte antas ha laddats om.
+                if not vill_ha_pong:
+                    continue
+                try:
+                    sand(PONG)
+                except Exception:
+                    break
                 continue
             else:                            # "0" = tangenttryck
                 chan.send(payload)
