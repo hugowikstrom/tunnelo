@@ -43,6 +43,7 @@
       <option value="tmux">tmux – beständig, överlever frånkoppling</option>
       <option value="screen">screen – beständig, överlever frånkoppling</option>
       <option value="vnc">VNC – grafiskt skrivbord</option>
+      <option value="rdp">RDP – GNOME-skrivbordet</option>
     </select>
     <label style="flex:1 1 100%;display:flex;align-items:center;gap:.4rem;font-size:.82rem;color:var(--dim)">
       <input type="checkbox" id="mus" checked> Mus i tmux (scrolla historik, klicka paneler, markera)
@@ -151,10 +152,12 @@
   }
 
   function oppnaFonster(c){
-    // VNC öppnar det grafiska skrivbordet, annars vanlig terminal
-    const sida = c.klient === 'vnc' ? '/grafik/session?' : '/terminal/session?';
+    // Grafiska klienter har egna sidor: vnc ritar RFB, rdp går via guacd.
+    // Allt annat är en terminal.
+    const grafisk = {vnc: '/grafik/session?', rdp: '/rdp/session?'};
+    const sida = grafisk[c.klient] || '/terminal/session?';
     // Namngivet fönster per anslutning → återanvänds i stället för att dubbleras
-    const namn = 'tunnelo_' + idFor(c) + (c.klient === 'vnc' ? '_vnc' : '');
+    const namn = 'tunnelo_' + idFor(c) + (grafisk[c.klient] ? '_' + c.klient : '');
     return window.open(sida + params(c), namn, 'width=1100,height=740');
   }
   async function oppna(c){
@@ -211,11 +214,12 @@
   }
   document.getElementById('avbrytedit').addEventListener('click', avslutaEdit);
 
-  // Dölj startkommando + mus när VNC valts (gäller bara terminal)
+  // Dölj startkommando + mus för de grafiska klienterna — båda fälten styr
+  // bara hur en terminal startas och betyder ingenting för ett skrivbord.
   function anpassaFalt(){
-    const vnc = document.getElementById('klient').value === 'vnc';
-    document.getElementById('cmd').style.display = vnc ? 'none' : '';
-    document.getElementById('mus').closest('label').style.display = vnc ? 'none' : '';
+    const grafisk = ['vnc', 'rdp'].includes(document.getElementById('klient').value);
+    document.getElementById('cmd').style.display = grafisk ? 'none' : '';
+    document.getElementById('mus').closest('label').style.display = grafisk ? 'none' : '';
   }
   document.getElementById('klient').addEventListener('change', anpassaFalt);
 

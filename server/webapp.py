@@ -1491,6 +1491,218 @@ def grafik_ws(ws):
             klient.close()
 
 
+# --- RDP-session (guacd-protokollet direkt, utan Guacamoles webbapp) ------
+#
+# En webbläsare kan inte tala RDP, och det finns ingen mogen RDP-klient i ren
+# JavaScript. guacd översätter — en liten C-tjänst, samma som Guacamoles
+# webbapp använder. Det som INTE behövs är Java-webbappen ovanpå: den har egen
+# inloggning, eget utseende och egen användardatabas, och Tunnelo har redan
+# allt det. Här talar Tunnelo guacd-protokollet själv och ritar med
+# guacamole-common-js, så skrivbordet blir en session bland de andra.
+#
+# Handskakningen sker här och inte i webbläsaren, och det är en säkerhetsgräns:
+# guacd har ingen egen autentisering, så den som kan skicka "connect" kan be
+# den ansluta vart som helst med vilka uppgifter som helst. Låg valet i
+# klienten kunde en inloggad portalanvändare nå varje maskin guacd når.
+
+GUACD = (os.environ.get("TUNNELO_GUACD_VARD", "127.0.0.1"),
+         int(os.environ.get("TUNNELO_GUACD_PORT", "4822")))
+
+# guacd kör i en container och når inte värdens loopback. host.docker.internal
+# vore det självklara namnet, men står som "invalid IP" i containerns
+# /etc/hosts när Docker inte kunnat lösa upp host-gateway — därav en
+# uttrycklig adress. Byt med TUNNELO_RDP_VARD om bryggans nät får annat subnät.
+RDP_VARD_LOKAL = os.environ.get("TUNNELO_RDP_VARD", "172.18.0.1")
+
+_rdp_pending = {}
+
+
+def _guac_inst(*delar):
+    """Guacamole-protokollets ram: LÄNGD.VÄRDE,… avslutad med semikolon.
+    Längden räknas i tecken och inte i byte, därav len() på str före kodning."""
+    return ",".join(f"{len(d)}.{d}" for d in delar) + ";"
+
+
+class _GuacLasare:
+    """Läser en instruktion i taget från guacd.
+
+    Buffrar, för TCP levererar inga instruktionsgränser: en läsning kan ge en
+    halv instruktion lika gärna som tre.
+    """
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = bytearray()
+
+    def nasta(self, tidsgrans=20):
+        self.sock.settimeout(tidsgrans)
+        while True:
+            i = self.buf.find(b";")
+            if i >= 0:
+                rad = self.buf[:i].decode("utf-8", "replace")
+                del self.buf[:i + 1]
+                return [d.split(".", 1)[1] for d in rad.split(",")] if rad else []
+            bit = self.sock.recv(65536)
+            if not bit:
+                raise ConnectionError("guacd stängde anslutningen")
+            self.buf += bit
+
+    def rester(self):
+        """Inläst men okonsumerat. Måste vidare till webbläsaren — annars
+        tappas de första ritinstruktionerna och skärmen blir svart."""
+        ut = bytes(self.buf)
+        self.buf = bytearray()
+        return ut
+
+
+def _guacd_anslut(param, bredd, hojd, dpi):
+    """Öppna guacd och kör handskakningen fram till och med connect.
+
+    "ready" konsumeras medvetet INTE: guacamole-common-js väntar på den för att
+    sätta tunnelns id och gå till läge OPEN. Fångar man den här får klienten
+    aldrig veta att den är ansluten, och skärmen förblir svart.
+    """
+    import socket as _socket
+    s = _socket.create_connection(GUACD, timeout=15)
+    las = _GuacLasare(s)
+    s.sendall(_guac_inst("select", "rdp").encode())
+    args = las.nasta()
+    if not args or args[0] != "args":
+        raise ConnectionError(f"oväntat svar från guacd: {args[:1]}")
+    version, namn = args[1], args[2:]
+    # size/audio/video/image måste skickas efter args och före connect.
+    s.sendall(_guac_inst("size", str(bredd), str(hojd), str(dpi)).encode())
+    s.sendall(_guac_inst("audio").encode())
+    s.sendall(_guac_inst("video").encode())
+    s.sendall(_guac_inst("image", "image/png", "image/jpeg").encode())
+    # Värdena måste komma i exakt den ordning guacd räknade upp namnen, och
+    # varje namn måste ha ett värde — tom sträng för det vi inte sätter.
+    varden = [version] + [str(param.get(n, "")) for n in namn]
+    s.sendall(_guac_inst("connect", *varden).encode())
+    return s, las
+
+
+@app.route("/rdp/prepare", methods=["POST"])
+def rdp_prepare():
+    """Ta emot uppgifter, returnera en kortlivad engångstoken. Samma skäl som
+    för grafiksessionen: inga lösenord i URL:en, som hamnar i loggar."""
+    import secrets
+    if not inloggad():
+        return {"fel": "ej inloggad"}, 403
+    d = request.get_json(force=True)
+    if not d.get("user"):
+        return {"fel": "user krävs"}, 400
+    token = secrets.token_urlsafe(24)
+    _rdp_pending[token] = {"auth": d, "tid": time.time()}
+    for t in [k for k, v in _rdp_pending.items() if time.time() - v["tid"] > 60]:
+        _rdp_pending.pop(t, None)
+    return {"token": token}
+
+
+@app.route("/rdp/session")
+def rdp_session():
+    """Sidan som visar RDP-skrivbordet."""
+    if not inloggad():
+        return redirect(url_for("login"))
+    return render_template("rdp_session.html",
+                           host=request.args.get("host", "localhost"),
+                           user=request.args.get("user", ""),
+                           port=request.args.get("port", "22"))
+
+
+@sock.route("/rdp/ws")
+def rdp_ws(ws):
+    """Brygga: guacamole-common-js ↔ guacd. Textramar åt båda håll."""
+    import codecs
+    import threading
+    if not inloggad():
+        return
+    post = _rdp_pending.pop(request.args.get("token", ""), None)
+    if not post or time.time() - post["tid"] > 60:
+        return
+    init = post["auth"]
+
+    vard = (init.get("host") or "").strip().lower()
+    if not vard or vard in LOOPBACK:
+        vard = RDP_VARD_LOKAL
+
+    param = {
+        "hostname": vard,
+        "port": str(init.get("rdp_port") or 3389),
+        "username": init.get("user") or "",
+        "password": init.get("password") or "",
+        "domain": init.get("domain") or "",
+        # GNOME:s RDP-server stöder bara NLA. Med "tls" eller "any" svarar den
+        # "server supports only NLA Security" och kopplar ner utan förklaring
+        # på klientsidan — felet syns bara i journalen på servern.
+        "security": init.get("security") or "nla",
+        # Certifikatet är självsignerat och genererat av gnome-remote-desktop.
+        "ignore-cert": "true",
+        "resize-method": "display-update",
+        "color-depth": "24",
+        "enable-wallpaper": "true",
+        "enable-font-smoothing": "true",
+    }
+    bredd = max(640, min(int(init.get("bredd") or 1600), 3840))
+    hojd = max(480, min(int(init.get("hojd") or 900), 2160))
+    dpi = max(48, min(int(init.get("dpi") or 96), 240))
+
+    try:
+        s, las = _guacd_anslut(param, bredd, hojd, dpi)
+    except Exception as e:
+        try:
+            # Protokollets egen felinstruktion, så klienten visar något
+            # begripligt i stället för att bara tystna.
+            ws.send(_guac_inst("error", f"Kan inte nå guacd: {e}", "519"))
+        except Exception:
+            pass
+        return
+
+    # Inkrementell avkodare: guacd skickar UTF-8, och ett tecken kan delas
+    # mellan två recv(). En rak .decode() per bit hade förvandlat varje delat
+    # å, ä eller ö i ett fönsternamn till frågetecken.
+    avkodare = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def sand(rader):
+        if rader:
+            ws.send(rader)
+
+    try:
+        sand(avkodare.decode(las.rester()))
+    except Exception:
+        pass
+
+    def fran_guacd():
+        s.settimeout(None)
+        while True:
+            try:
+                data = s.recv(65536)
+            except Exception:
+                break
+            if not data:
+                break
+            try:
+                sand(avkodare.decode(data))
+            except Exception:
+                break
+
+    t = threading.Thread(target=fran_guacd, daemon=True)
+    t.start()
+    try:
+        while True:
+            msg = ws.receive()
+            if msg is None:
+                break
+            s.sendall(msg.encode() if isinstance(msg, str) else msg)
+    except Exception:
+        pass
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
 @app.route("/ssh/setup-key", methods=["POST"])
 def ssh_setup_key():
     """
