@@ -84,6 +84,28 @@
   .fp .verktyg{display:flex;gap:.4rem;padding:.5rem .8rem;border-top:1px solid #26303d;flex-wrap:wrap}
   .fp .verktyg button{padding:.4rem .7rem;font-size:.8rem;background:#161b22;border:1px solid #26303d;color:#e6edf3}
   .fp.drop{outline:2px dashed #3fb6ff;outline-offset:-6px}
+  /* Kopiepanelen: terminalens text som vanlig, markerbar text.
+     Två skäl. tmux kör med mouse-mode på, så en dragning i terminalen går
+     till tmux och xterm ser aldrig någon markering att kopiera. Och över
+     tailnet-vägen (http://aix-pro/tunnelo/) saknas navigator.clipboard helt —
+     API:t finns bara i secure context. Här gäller varken det ena eller det
+     andra: det är en textarea, och webbläsarens egen markering och Ctrl+C
+     fungerar som överallt annars. */
+  #kopiepanel{position:absolute;inset:0;background:#0d1117;display:none;
+    flex-direction:column;z-index:5}
+  #kopiepanel h3{margin:0;padding:.6rem .8rem;font-size:.85rem;border-bottom:1px solid #26303d;
+    display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+  #kopiepanel textarea{flex:1;min-height:0;width:100%;box-sizing:border-box;resize:none;
+    background:#0d1117;color:#e6edf3;border:0;outline:0;padding:.6rem .8rem;
+    font-family:ui-monospace,monospace;font-size:.82rem;line-height:1.45;white-space:pre}
+  #kopiepanel .tips{font-size:.72rem;color:#8b949e;padding:.4rem .8rem;border-top:1px solid #161b22}
+  #kopiepanel .verktyg{display:flex;gap:.4rem;padding:.5rem .8rem;border-top:1px solid #26303d;
+    flex-wrap:wrap;align-items:center}
+  #kopiepanel .verktyg button{padding:.4rem .7rem;font-size:.8rem;background:#161b22;
+    border:1px solid #26303d;color:#e6edf3}
+  #kopiepanel .not{font-size:.72rem;color:#8b949e;margin-left:auto}
+  #kopiepanel .not.ok{color:#3fb950}
+  #kopiepanel .not.fel{color:#f85149}
   @media(max-width:640px){ #filpanel{grid-template-columns:1fr} }
 </style>
 </head>
@@ -116,6 +138,18 @@
         <div class="verktyg"><button id="syncNer">Sync ← server</button></div>
       </div>
     </div>
+    <div id="kopiepanel">
+      <h3><span id="kopieTitel"></span>
+        <button class="ghost" id="kopieStang" style="font-size:.75rem;padding:.25rem .5rem">✕</button></h3>
+      <textarea id="kopieText" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div class="tips" id="kopieTips"></div>
+      <div class="verktyg">
+        <button id="kopieAllt"></button>
+        <button id="kopieMark"></button>
+        <button id="kopieSkicka"></button>
+        <span class="not" id="kopieStatus"></span>
+      </div>
+    </div>
   </div>
   <div id="botten">
     <div id="rad">
@@ -126,7 +160,7 @@
         <button class="ghost ikonknapp" id="refreshknapp" title="Rita om skärmen (bra vid återanslutning)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>
         </button>
-        <button class="ghost ikonknapp" id="kopieraknapp" title="{{ 'Copy selection' if lang=='en' else 'Kopiera markering' }}">
+        <button class="ghost ikonknapp" id="kopieraknapp" title="{{ 'Copy selection (no selection: opens a text view)' if lang=='en' else 'Kopiera markering (utan markering: öppnar textvy)' }}">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
         <button class="ghost ikonknapp" id="klistraknapp" title="{{ 'Paste' if lang=='en' else 'Klistra in' }}">
@@ -232,17 +266,125 @@ function skicka(d){
   // annars öppnar snabbtangenterna mobilens tangentbord i onödan
   if(term && (!PEKSKARM || document.activeElement === term.textarea)) term.focus();
 }
+// ---- Urklipp ------------------------------------------------------------
+// Kopiering får inte hänga på navigator.clipboard. API:t finns bara i secure
+// context, och tailnet-vägen (http://aix-pro/tunnelo/) är vanlig HTTP — där är
+// navigator.clipboard undefined. Den gamla koden anropade writeText rakt av, så
+// det blev ett TypeError innan .catch() ens hann kopplas in: kopieraknappen
+// gjorde ingenting alls, och undantaget slog dessutom ut tangentbordshanteraren
+// så att Ctrl+C slutade fungera som avbryt.
+//
+// Tre lager, i tur och ordning tills ett håller:
+//   1. navigator.clipboard.writeText — https, det normala
+//   2. execCommand('copy')           — fungerar över http, kräver användargest
+//   3. kopiepanelen                  — texten visas, användaren kopierar själv
+// Alla anropsställen är knapp- eller tangenttryck, så gesten finns när lager 2
+// behövs. Lager 3 kan inte misslyckas: det är webbläsarens egen markering.
+async function kopieraText(text){
+  if(!text) return false;
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch(e){ /* nekad eller osäker kontext → lager 2 */ }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    // Utanför bild, men fortfarande renderad. display:none eller
+    // visibility:hidden gör att markeringen inte går att sätta, och då
+    // kopierar execCommand tomt utan att säga ifrån.
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);   // iOS nöjer sig inte med select()
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if(ok) return true;
+  } catch(e){ /* → lager 3 */ }
+  return false;
+}
+
+// Hela bufferten som ren text — även det som skrollats förbi.
+function terminalText(){
+  if(!term) return '';
+  const b = term.buffer.active, rader = [];
+  for(let i = 0; i < b.length; i++){
+    const rad = b.getLine(i);
+    if(!rad){ rader.push(''); continue; }
+    // translateToString(true) klipper bort utfyllnaden på höger sida. Utan
+    // den blir varje rad lika bred som terminalen, med tiotals blanksteg.
+    const text = rad.translateToString(true);
+    // xterm lägger en lång rad på flera buffertrader. isWrapped betyder att
+    // raden är en fortsättning — skarva ihop, annars bryts långa URL:er och
+    // kommandon mitt itu när de klistras in någon annanstans.
+    if(rad.isWrapped && rader.length) rader[rader.length - 1] += text;
+    else rader.push(text);
+  }
+  while(rader.length && !rader[rader.length - 1].trim()) rader.pop();
+  return rader.join('\n');
+}
+
+const kopiepanel = document.getElementById('kopiepanel');
+const kopieTa = document.getElementById('kopieText');
+const kopieStatusEl = document.getElementById('kopieStatus');
+document.getElementById('kopieAllt').textContent = tr('Kopiera allt', 'Copy all');
+document.getElementById('kopieMark').textContent = tr('Kopiera markering', 'Copy selection');
+document.getElementById('kopieSkicka').textContent = tr('Skicka', 'Send');
+function kopieStatus(text, klass){
+  kopieStatusEl.textContent = text;
+  kopieStatusEl.className = 'not' + (klass ? ' ' + klass : '');
+}
+
+// lage='kopiera' visar text att ta ur terminalen, lage='klistra' tar emot text
+// att skicka in i den. Samma panel, för det är samma sak som saknas i båda
+// fallen: ett ställe där webbläsarens vanliga urklipp får göra jobbet.
+function oppnaKopiepanel(lage, text){
+  const kopiera = lage !== 'klistra';
+  document.getElementById('kopieTitel').textContent = kopiera
+    ? tr('Kopiera text ur terminalen', 'Copy text from the terminal')
+    : tr('Klistra in i terminalen', 'Paste into the terminal');
+  document.getElementById('kopieTips').textContent = kopiera
+    ? tr('Markera och kopiera som vanligt, eller använd knapparna. '
+       + 'Tips: håll Shift medan du drar i terminalen så markerar du där direkt, '
+       + 'trots att tmux äger musen.',
+         'Select and copy as usual, or use the buttons. '
+       + 'Tip: hold Shift while dragging in the terminal to select there directly, '
+       + 'even though tmux owns the mouse.')
+    : tr('Klistra in med Ctrl+V (eller långtryck) och tryck sedan Skicka.',
+         'Paste with Ctrl+V (or long-press), then press Send.');
+  kopieTa.value = kopiera ? (text || terminalText()) : '';
+  kopieTa.readOnly = kopiera;
+  document.getElementById('kopieAllt').style.display = kopiera ? '' : 'none';
+  document.getElementById('kopieMark').style.display = kopiera ? '' : 'none';
+  document.getElementById('kopieSkicka').style.display = kopiera ? 'none' : '';
+  kopieStatus('');
+  kopiepanel.style.display = 'flex';
+  kopieTa.focus();
+  // Det man vill kopiera är nästan alltid det som just skrevs ut.
+  if(kopiera) kopieTa.scrollTop = kopieTa.scrollHeight;
+}
+function stangKopiepanel(){
+  kopiepanel.style.display = 'none';
+  kopieTa.value = '';
+  if(term) term.focus();
+}
+
 // Klistra in från urklipp. Chrome frågar om tillstånd första gången — visa
 // en hint i terminalen om svaret dröjer (annars ser det ut som att inget händer).
 function klistra(){
+  // Ingen urklippsläsning över http, och Firefox nekar readText även över
+  // https. Fråga inte om något som inte kan besvaras — öppna panelen direkt.
+  if(!(navigator.clipboard && navigator.clipboard.readText)){
+    oppnaKopiepanel('klistra');
+    return;
+  }
   let klart = false;
   setTimeout(() => { if(!klart) term.write('\r\n\x1b[33m[' +
     tr('väntar på urklipps-tillstånd – klicka Tillåt uppe vid adressfältet',
        'waiting for clipboard permission – click Allow near the address bar') + ']\x1b[0m\r\n'); }, 1200);
   navigator.clipboard.readText()
     .then(t => { klart = true; if(t) skicka(t); })
-    .catch(() => { klart = true; term.write('\r\n\x1b[31m[' +
-      tr('urklippsåtkomst nekad','clipboard access denied') + ']\x1b[0m\r\n'); });
+    .catch(() => { klart = true; oppnaKopiepanel('klistra'); });
 }
 function skickaResize(){
   if(fit) fit.fit();
@@ -264,7 +406,13 @@ function anslutMed(auth){
   term.attachCustomKeyEventHandler((e) => {
     if(e.type !== 'keydown') return true;
     const kopiera = () => { const s = term.getSelection();
-      if(s){ navigator.clipboard.writeText(s).catch(()=>{}); term.clearSelection(); return true; } return false; };
+      if(!s) return false;
+      // kopieraText kastar aldrig — går urklippet inte att skriva till visas
+      // texten i panelen i stället. Tidigare stod här ett rakt anrop på
+      // navigator.clipboard, och över http slog det TypeError härifrån, mitt
+      // i xterms tangenthanterare. Då dog även ^C-vägen nedan.
+      kopieraText(s).then(ok => { if(!ok) oppnaKopiepanel('kopiera', s); });
+      term.clearSelection(); return true; };
     if(e.ctrlKey && !e.shiftKey && (e.code === 'KeyC' || e.code === 'Insert')){
       if(kopiera()){ e.preventDefault(); return false; }
       if(e.code === 'Insert'){ e.preventDefault(); return false; }  // Insert ska aldrig skickas
@@ -604,22 +752,56 @@ document.getElementById('refreshknapp').addEventListener('click', () => { skicka
 // Kopiera markering / klistra in (knappar – samma som Ctrl+Shift+C/V)
 const kopKn = document.getElementById('kopieraknapp');
 kopKn.addEventListener('mousedown', e => e.preventDefault());
-kopKn.addEventListener('click', () => {
+kopKn.addEventListener('click', async () => {
   // Ta aktuell markering om den finns, annars den senast sparade
   // (mobilen släcker markeringen redan när man trycker på knappen)
   const sel = (term && term.getSelection()) || hamtaMarkering();
-  if(sel){
-    navigator.clipboard.writeText(sel).catch(()=>{});
+  if(!sel){
+    // Ingen markering är normaltillståndet, inte ett undantag: med mouse-mode
+    // på i tmux går dragningen dit och xterm ser aldrig någon markering. Den
+    // gamla röda blinken lämnade användaren utan väg vidare — öppna panelen,
+    // där texten går att markera utan att musen är inblandad.
+    oppnaKopiepanel('kopiera');
+    return;
+  }
+  if(await kopieraText(sel)){
     if(term) term.clearSelection();
     senasteMarkering = '';
     // Grön blink som kvitto — skriv inget i terminalen (du kan ha skrollat upp)
     kopKn.style.color = '#3fb950';
     setTimeout(() => { kopKn.style.color = ''; }, 900);
   } else {
-    // Röd blink = ingen markering att kopiera
-    kopKn.style.color = '#f85149';
-    setTimeout(() => { kopKn.style.color = ''; }, 900);
+    // Urklippet gick inte att skriva till. Visa texten i stället för att
+    // blinka rött: markeringen finns kvar och går att ta manuellt.
+    oppnaKopiepanel('kopiera', sel);
   }
+});
+
+// Kopiepanelens egna knappar
+document.getElementById('kopieStang').addEventListener('click', stangKopiepanel);
+kopiepanel.addEventListener('keydown', e => {
+  if(e.key === 'Escape'){ e.preventDefault(); stangKopiepanel(); }
+});
+async function kopieraFranPanel(text){
+  if(!text){ kopieStatus(tr('Ingen markering.', 'Nothing selected.'), 'fel'); return; }
+  if(await kopieraText(text)){
+    kopieStatus(tr('Kopierat.', 'Copied.'), 'ok');
+  } else {
+    // Sista utvägen: webbläsaren vägrar skriva till urklipp överhuvudtaget.
+    // Markera texten åt användaren så det bara återstår ett tangenttryck.
+    kopieStatus(tr('Webbläsaren nekade. Texten är markerad — tryck Ctrl+C.',
+                   'The browser refused. The text is selected — press Ctrl+C.'), 'fel');
+    kopieTa.focus(); kopieTa.select();
+  }
+}
+document.getElementById('kopieAllt').addEventListener('click',
+  () => kopieraFranPanel(kopieTa.value));
+document.getElementById('kopieMark').addEventListener('click',
+  () => kopieraFranPanel(kopieTa.value.substring(kopieTa.selectionStart, kopieTa.selectionEnd)));
+document.getElementById('kopieSkicka').addEventListener('click', () => {
+  const t = kopieTa.value;
+  stangKopiepanel();
+  if(t) skicka(t);
 });
 document.getElementById('klistraknapp').addEventListener('mousedown', e => e.preventDefault());
 document.getElementById('klistraknapp').addEventListener('click', () => klistra());
