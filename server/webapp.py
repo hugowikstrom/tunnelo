@@ -979,6 +979,37 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
     return c
 
 
+def anslut_ssh(d):
+    """Öppna SSH från en request-dict — terminalens init-JSON, SFTP-kroppen
+    eller ett formulär. Väljer autentiseringsmetod åt anroparen.
+
+    Mot den här maskinen provas tjänstanvändarens egna nycklar först: sshd här
+    kör PasswordAuthentication no, så ett inskrivet lösenord leder ändå bara
+    till "Bad authentication type". Faller nyckeln av något skäl provas
+    lösenordet, så en annorlunda konfigurerad loopback-server fungerar ändå.
+
+    Valet ligger här och inte i terminalen därför att filpanelen förut hade en
+    egen, enklare variant utan loopback-fallet. Följden var att filerna vägrade
+    lista sig mot den lokala servern — "No authentication methods available" —
+    medan terminalen mot samma värd öppnade sig utan att fråga om något.
+    """
+    def anslut(lokal_nyckel):
+        return oppna_ssh(d.get("host"), d.get("user"), d.get("port") or 22,
+                         password=d.get("password") or None,
+                         private_key=d.get("private_key") or None,
+                         lokal_nyckel=lokal_nyckel)
+
+    if str(d.get("host") or "").strip().lower() in LOOPBACK \
+            and not d.get("private_key"):
+        try:
+            return anslut(lokal_nyckel=True)
+        except Exception:
+            if not d.get("password"):
+                raise
+            return anslut(lokal_nyckel=False)
+    return anslut(lokal_nyckel=bool(d.get("lokal_nyckel")))
+
+
 # --- Tal-till-text (push-to-talk i terminalen) ---------------------------
 #
 # Transkriberingen sker i den delade whisper.cpp-tjänsten, inte i den här
@@ -1172,29 +1203,8 @@ def terminal_ws(ws):
               f"Väntar {kvar} s. Kontrollera användarnamn och värd.")
         return
 
-    ar_lokal = str(init.get("host", "")).strip().lower() in LOOPBACK
-
-    def anslut(lokal_nyckel: bool):
-        return oppna_ssh(init["host"], init["user"], init.get("port", 22),
-                         password=init.get("password"),
-                         private_key=init.get("private_key"),
-                         lokal_nyckel=lokal_nyckel)
-
     try:
-        if ar_lokal and not init.get("private_key"):
-            # Mot den här maskinen: prova serverns egna SSH-nycklar först.
-            # sshd här kör PasswordAuthentication no, så ett inskrivet
-            # lösenord leder ändå bara till "Bad authentication type".
-            # Faller nyckeln av någon anledning provar vi lösenordet, så
-            # en annorlunda konfigurerad loopback-server ändå fungerar.
-            try:
-                klient = anslut(lokal_nyckel=True)
-            except Exception:
-                if not init.get("password"):
-                    raise
-                klient = anslut(lokal_nyckel=False)
-        else:
-            klient = anslut(lokal_nyckel=bool(init.get("lokal_nyckel")))
+        klient = anslut_ssh(init)
         _nollstall_forsok(strypnyckel)
     except Exception as e:
         _notera_misslyckande(strypnyckel)
@@ -1525,10 +1535,9 @@ def ssh_setup_key():
 
 # --- SFTP-filöverföring ------------------------------------------------------
 def _sftp(d):
-    """Öppna SSH+SFTP från en request-dict (lösenord eller private_key)."""
-    c = oppna_ssh(d.get("host"), d.get("user"), d.get("port", 22),
-                  password=d.get("password") or None,
-                  private_key=d.get("private_key") or None)
+    """Öppna SSH+SFTP från en request-dict. Samma metodval som terminalen —
+    se anslut_ssh()."""
+    c = anslut_ssh(d)
     return c, c.open_sftp()
 
 
