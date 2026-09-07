@@ -33,6 +33,9 @@ import hmac
 import io
 import json
 import os
+import sys
+sys.path.insert(0, "/home/hugo/aiserver/lib")
+import webbauth
 import secrets
 import smtplib
 import socket
@@ -117,6 +120,7 @@ try:
 except ImportError:
     pass  # körs fristående utan aiserver-paketet
 
+app.config["SOCK_SERVER_OPTIONS"] = {"subprotocols": ["guacamole"]}
 sock = Sock(app)  # websockets för web-terminalen
 
 # --- Inställningar ------------------------------------------------------------
@@ -509,6 +513,38 @@ def ar_admin():
     return session.get("admin") is True
 
 
+def bevaka_central_socket(ws):
+    """Close long-lived remote-access sockets when central login is revoked.
+
+    A websocket spans a single Flask request; use fresh introspection instead
+    of Flask's request-local cache. Native sessions keep existing behavior.
+    """
+    if not session.get("ais_central"):
+        return
+    import threading
+    token = request.cookies.get(webbauth.COOKIE, "")
+
+    def check():
+        while getattr(ws, "connected", False):
+            time.sleep(5)
+            if not getattr(ws, "connected", False):
+                return
+            try:
+                user = webbauth.user_for(token)
+                valid = (user and user.get("username") == "huggo"
+                         and "hugo.wikstrom@gmail.com" in las_anvandare())
+            except Exception:
+                valid = False
+            if not valid:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+                return
+
+    threading.Thread(target=check, daemon=True).start()
+
+
 def skicka_ny_lank(epost):
     """Skapa och maila en inloggningslänk. Binder token till DEN HÄR webbläsaren
     via sessionen (pending_epost) så bara den kan slutföra inloggningen.
@@ -543,6 +579,7 @@ def hitta_magic(token):
 
 def logga_in(epost, admin):
     """Sätt en inloggad session för användaren."""
+    session.pop("ais_central", None)
     session.permanent = True
     session["inloggad"] = True
     session["epost"] = epost
@@ -563,6 +600,23 @@ def svara_inloggad(epost, admin):
 def krav_login():
     """Bootstrap till setup om ingen admin finns; annars kräv inloggning.
     En betrodd enhet (giltig enhets-cookie) loggas in direkt utan mail."""
+    # Central identity is revalidated for every request, including open views.
+    # Session fields are only a compatibility bridge for ownership checks.
+    was_central = session.pop("ais_central", False)
+    if was_central:
+        for key in ("inloggad", "epost", "admin"):
+            session.pop(key, None)
+    if not inloggad():
+        central = webbauth.flask_user()
+        if central and central.get("username") == "huggo":
+            mapped = las_anvandare().get("hugo.wikstrom@gmail.com")
+            if mapped:
+                session["ais_central"] = True
+                session["inloggad"] = True
+                session["epost"] = mapped["epost"]
+                session["admin"] = bool(mapped.get("admin"))
+    # A central login must not mint or renew a native trusted-device session.
+    g.ais_central_rejected = bool(was_central and not inloggad())
     if request.endpoint in ("static", "byt_sprak", "login_status"):
         return
     # Tak på inloggningsvägarna innan något annat händer. Ligger här och inte
@@ -588,7 +642,7 @@ def krav_login():
     if not inloggad():
         # Känd enhet? Logga in direkt utan mail.
         device = request.cookies.get("tunnelo_device")
-        ep = trusted_epost(device)
+        ep = None if g.ais_central_rejected else trusted_epost(device)
         if ep and ep in las_anvandare():
             logga_in(ep, las_anvandare()[ep].get("admin", False))
             g.fornya_device = device  # förnya cookiens 30-dagarsfönster
@@ -742,6 +796,7 @@ def magic(token):
 
 @app.route("/logout")
 def logout():
+    webbauth.flask_logout()
     # Glöm den här enheten (så den inte loggas in automatiskt igen) + rensa allt.
     glom_enhet(request.cookies.get("tunnelo_device"))
     session.clear()
@@ -1188,6 +1243,7 @@ def terminal_ws(ws):
 
     if not inloggad():
         return  # neka om ej inloggad
+    bevaka_central_socket(ws)
 
     init = json.loads(ws.receive())
 
@@ -1298,8 +1354,14 @@ def grafik_prepare():
     d = request.get_json(force=True)
     if not (d.get("host") and d.get("user")):
         return {"fel": "host och user krävs"}, 400
+    try:
+        d["vnc_port"] = int(d.get("vnc_port", 5901))
+        if not 1 <= d["vnc_port"] <= 65535:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return {"fel": "VNC-port måste vara 1–65535"}, 400
     token = secrets.token_urlsafe(24)
-    _grafik_pending[token] = {"auth": d, "tid": time.time()}
+    _grafik_pending[token] = {"auth": d, "tid": time.time(), "epost": session.get("epost")}
     # Städa gamla tokens (äldre än 60 s)
     for t in [k for k, v in _grafik_pending.items() if time.time() - v["tid"] > 60]:
         _grafik_pending.pop(t, None)
@@ -1426,9 +1488,10 @@ def grafik_ws(ws):
     import threading
     if not inloggad():
         return
+    bevaka_central_socket(ws)
     token = request.args.get("token", "")
     post = _grafik_pending.pop(token, None)
-    if not post or time.time() - post["tid"] > 60:
+    if not post or time.time() - post["tid"] > 60 or post.get("epost") != session.get("epost"):
         return
     init = post["auth"]
     vnc_port = int(init.get("vnc_port", 5901))
@@ -1457,7 +1520,10 @@ def grafik_ws(ws):
 
     def las_fran_vnc():
         while True:
-            r, _, _ = select.select([chan], [], [], 1)
+            try:
+                r, _, _ = select.select([chan], [], [], 1)
+            except (OSError, ValueError):
+                break
             if chan in r:
                 try:
                     data = chan.recv(32768)
@@ -1470,6 +1536,11 @@ def grafik_ws(ws):
                 except Exception:
                     break
 
+        try:
+            ws.close()
+        except Exception:
+            pass
+
     t = threading.Thread(target=las_fran_vnc, daemon=True)
     t.start()
     try:
@@ -1479,7 +1550,7 @@ def grafik_ws(ws):
                 break
             if isinstance(msg, str):
                 msg = msg.encode()
-            chan.send(msg)
+            chan.sendall(msg)
     except Exception:
         pass
     finally:
@@ -1592,8 +1663,14 @@ def rdp_prepare():
     d = request.get_json(force=True)
     if not d.get("user"):
         return {"fel": "user krävs"}, 400
+    try:
+        d["rdp_port"] = int(d.get("rdp_port") or 3389)
+        if not 1 <= d["rdp_port"] <= 65535:
+            raise ValueError()
+    except (ValueError, TypeError):
+        return {"fel": "RDP-port måste vara 1–65535"}, 400
     token = secrets.token_urlsafe(24)
-    _rdp_pending[token] = {"auth": d, "tid": time.time()}
+    _rdp_pending[token] = {"auth": d, "tid": time.time(), "epost": session.get("epost")}
     for t in [k for k, v in _rdp_pending.items() if time.time() - v["tid"] > 60]:
         _rdp_pending.pop(t, None)
     return {"token": token}
@@ -1617,8 +1694,9 @@ def rdp_ws(ws):
     import threading
     if not inloggad():
         return
+    bevaka_central_socket(ws)
     post = _rdp_pending.pop(request.args.get("token", ""), None)
-    if not post or time.time() - post["tid"] > 60:
+    if not post or time.time() - post["tid"] > 60 or post.get("epost") != session.get("epost"):
         return
     init = post["auth"]
 
@@ -1663,9 +1741,12 @@ def rdp_ws(ws):
     # å, ä eller ö i ett fönsternamn till frågetecken.
     avkodare = codecs.getincrementaldecoder("utf-8")("replace")
 
+    sandlas = threading.Lock()
+
     def sand(rader):
         if rader:
-            ws.send(rader)
+            with sandlas:
+                ws.send(rader)
 
     try:
         sand(avkodare.decode(las.rester()))
@@ -1693,6 +1774,10 @@ def rdp_ws(ws):
             msg = ws.receive()
             if msg is None:
                 break
+            # WebSocketTunnel-ping är intern för tunneln, inte ett guacd-anrop.
+            if isinstance(msg, str) and msg.startswith("0.,4.ping,"):
+                sand(msg)
+                continue
             s.sendall(msg.encode() if isinstance(msg, str) else msg)
     except Exception:
         pass

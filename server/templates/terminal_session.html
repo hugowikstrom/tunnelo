@@ -185,6 +185,7 @@
       <div class="grp" style="margin-top:.6rem">{{ 'Shortcuts' if lang=='en' else 'Snabbtangenter' }}</div>
       <div class="seg" id="segTang" style="flex-wrap:wrap">
         <button data-val="claude">Claude</button>
+        <button data-val="codex">Codex</button>
         <button data-val="cli">CLI</button>
         <button data-val="tmux">tmux</button>
         <button data-val="screen">screen</button>
@@ -573,6 +574,16 @@ const CLAUDE = [
   {k:'tab',l:'Tab',t:tr('Komplettera filväg','Complete path')}, {k:'ee',l:'Esc·Esc',t:tr('Ångra/redigera förra','Undo/edit last')},
   {k:'ret',l:'⏎'}
 ];
+const CODEX = [
+  {k:'esc',l:'Esc',t:tr('Avbryt/stäng meny','Cancel/close menu')},
+  {k:'cc',l:'^C',t:'Ctrl+C'}, {k:'tab',l:'Tab'},
+  {x:'/',l:'/',t:tr('Slash-kommando','Slash command')},
+  {x:'@',l:'@',t:tr('Nämn fil','Mention file')},
+  {x:'/resume',l:'/resume',t:tr('Välj tidigare Codex-session','Choose a previous Codex session')},
+  {s:1}, {x:'codex',l:'codex',t:tr('Starta Codex från skalet; tryck Enter','Start Codex from the shell; press Enter')},
+  {x:'codex resume',l:'codex resume',t:tr('Återuppta från skalet; tryck Enter','Resume from the shell; press Enter')},
+  {k:'up',l:'↑'}, {k:'down',l:'↓'}, {k:'ret',l:'⏎'}
+];
 const CLI = [
   {k:'cc',l:'^C',t:tr('Avbryt','Cancel')}, {k:'cl',l:'^L',t:tr('Rensa skärm','Clear screen')},
   {k:'tab',l:'Tab',t:tr('Komplettera','Complete')}, {k:'cr',l:'^R',t:tr('Sök historik','Search history')},
@@ -608,8 +619,8 @@ const SCREEN = [
   {x:'\x01\x1b',l:tr('Skrolla','Scroll'),t:tr('Ctrl+a Esc – bläddra','Ctrl+a Esc – scroll')},
   {x:'\x01d',l:tr('Koppla','Detach'),t:tr('Ctrl+a d – koppla från','Ctrl+a d – detach')}
 ];
-const UPPSATTN = {claude:CLAUDE, cli:CLI, tmux:TMUX, screen:SCREEN};
-const TANGENT_ORDNING = ['claude', 'cli', 'tmux', 'screen'];
+const UPPSATTN = {claude:CLAUDE, codex:CODEX, cli:CLI, tmux:TMUX, screen:SCREEN};
+const TANGENT_ORDNING = ['claude', 'codex', 'cli', 'tmux', 'screen'];
 
 // Inställningar (per webbläsare, sparas i localStorage)
 const INST_NYCKEL = 'tunnelo_term_inst';

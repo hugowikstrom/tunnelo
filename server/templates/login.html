@@ -3,6 +3,7 @@
 {% block innehall %}
 <div class="card" style="max-width:340px;margin:1.5rem auto 0">
   <h2 style="margin-top:0">{{ t('logga_in') }}</h2>
+  <p><a href="/_auth/login?next=/">Logga in med huggo</a></p>
   {% if fel %}<div class="fel">{{ fel }}</div>{% endif %}
   <form method="post">
     <input type="text" name="epost" autofocus autocapitalize="none"

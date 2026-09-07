@@ -1,3 +1,27 @@
+> GNOME/RDP (2026-09-06): RDP-vyn har rättad prepare-adress, tokenöverföring,
+> websocket-underprotokoll och pinghantering. Separat RDP-användare, lösenord
+> och port kan sparas i anslutningen. GNOME:s systemtjänst på 3389 accepterar
+> testanslutningen men gav svart bild. Delning av den befintliga Wayland-sessionen
+> är ännu inte aktiverad: användarens GNOME-nyckelring behöver låsas upp först.
+> Användarens RDP-port är förberedd som 3390. VNC visar Openbox, inte GNOME.
+>
+> Aktuell fjärråtkomstportal (uppdaterat 2026-09-06): välj snabbtangenter för
+> Claude Code, Codex, Shell, tmux och screen när en anslutning skapas eller
+> redigeras. Valet sparas per anslutning och kan även ändras i terminalen.
+> Codex-knapparna infogar kommandot; Enter kör det. Startkommando anges separat.
+> Historiken visar de fem senast använda anslutningarna; favoriter sparas separat.
+> VNC-porten kan anges i anslutningen (standard 5901). Lokal VNC behöver endast
+> skrivbordets VNC-lösenord; fjärr-VNC tunnlas via SSH.
+>
+> Drift på aix-pro: `aiserver-tunnelo` lyssnar på 127.0.0.1:8090 bakom proxyn.
+> `tigervncserver@:2` kör ett separat Openbox-skrivbord på loopback:5901.
+> `~/.config/tigervnc/config` innehåller `noreset` för att behålla skrivbordet
+> när sista X-klienten avslutas. Båda tjänsterna är aktiverade vid uppstart.
+> Verifierat: webbläsartest av historik, Codex-val och VNC-inloggning/bild;
+> dessutom RFB-autentisering och framebufferdata genom Tunnelos websocket.
+>
+> Äldre VPN-/WireGuard-instruktioner nedan beskriver den tidigare arkitekturen.
+
 # Tunnelo
 
 Ett privat, krypterat VPN i Tailscale-stil, byggt i Python ovanpå WireGuard.
