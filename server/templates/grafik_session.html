@@ -47,8 +47,9 @@ import RFB from 'https://cdn.jsdelivr.net/npm/@novnc/novnc@1.4.0/core/rfb.js';
 
 const HOST = {{ host|tojson }}, USER = {{ user|tojson }}, PORT = {{ port|tojson }};
 const NYCKEL = 'tunnelo_ssh';
-const VNC_PORT = 5901;                 // VNC-server på målserverns localhost
+let VNC_PORT = 5901;                 // VNC-server på målserverns localhost
 let rfb = null;
+let vncLosen = '', vncLosenNekat = false;
 
 const statusEl = document.getElementById('status');
 function visaStatus(t){ statusEl.textContent = t; statusEl.style.display = t ? 'flex' : 'none'; }
@@ -69,18 +70,23 @@ function fragaLosen(text){
 // Hitta sparad anslutning för autentisering (från servern – sanningen)
 let MINA = [];
 async function hittaAuth(losen){
-  if(losen) return {password: losen};
+
   if(!MINA.length){
     try { const r = await fetch('/anslutningar'); const d = await r.json();
       MINA = Array.isArray(d.anslutningar) ? d.anslutningar : []; } catch(e){}
   }
   const m = MINA.find(c => c.user===USER && c.host===HOST && String(c.port)===String(PORT));
+  VNC_PORT = Number(m?.vnc_port) || 5901;
+  vncLosen = m?.vnc_losen || '';
+  if(['localhost', '127.0.0.1', '::1'].includes(HOST.trim().toLowerCase())) return {};
+  if(losen) return {password: losen};
   if(m && m.pkey) return {private_key: m.pkey};
   if(m && m.losen) return {password: m.losen};
   return null;                          // saknas → fråga om lösenord
 }
 
 async function anslut(losen){
+  vidLosen = (l) => anslut(l);
   const auth = await hittaAuth(losen);
   if(!auth){ document.getElementById('login').style.display = 'flex'; visaStatus(''); return; }
   document.getElementById('login').style.display = 'none';
@@ -113,6 +119,10 @@ async function anslut(losen){
   // lyssnaren väntar noVNC på uppgifter som aldrig kommer: skärmen står svart
   // utan felmeddelande, omöjlig att skilja från en trasig anslutning.
   rfb.addEventListener('credentialsrequired', () => {
+    if(vncLosen && !vncLosenNekat){
+      rfb.sendCredentials({password:vncLosen});
+      return;
+    }
     vidLosen = (losen) => {
       vidLosen = (l) => anslut(l);        // nästa gång gäller SSH-lösenordet igen
       document.getElementById('login').style.display = 'none';
@@ -122,6 +132,7 @@ async function anslut(losen){
     fragaLosen('Lösenord till VNC-skrivbordet');
   });
   rfb.addEventListener('securityfailure', () => {
+    vncLosenNekat = true; // Vid nästa anslutning får användaren ange rätt lösenord.
     vidLosen = (l) => anslut(l);
     visaStatus('VNC-servern nekade. Fel lösenord?');
   });

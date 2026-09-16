@@ -38,7 +38,7 @@
   <div id="losentext">Lösenord för {{ user }}</div>
   <input type="password" id="losen" autocomplete="off" autofocus>
   <button id="loginknapp">Anslut</button>
-  <div class="not">Skickas till RDP-servern och sparas inte.</div>
+  <div class="not">Här anges lösenordet till GNOME:s RDP-server. Spara det i anslutningens inställningar för automatisk anslutning.</div>
 </div>
 <div id="botten">
   <span class="host">{{ user }}@{{ host }} · skrivbord</span>
@@ -54,6 +54,7 @@
 const HOST = {{ host|tojson }}, USER = {{ user|tojson }}, PORT = {{ port|tojson }};
 const NYCKEL = 'tunnelo_ssh';
 let klient = null, tangent = null, mus = null;
+let sparad = null;
 
 const statusEl = document.getElementById('status');
 const skarmEl = document.getElementById('skarm');
@@ -84,6 +85,7 @@ function matt(){
 }
 
 async function anslut(losen){
+  stang();
   loginEl.style.display = 'none';
   visaStatus('Ansluter till skrivbordet…');
   const m = matt();
@@ -92,9 +94,9 @@ async function anslut(losen){
   // lösenordet i webbserverloggen och i webbläsarhistoriken.
   let token;
   try {
-    const svar = await fetch('rdp/prepare', {
+    const svar = await fetch({{ url_for('rdp_prepare')|tojson }}, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(Object.assign({host: HOST, user: USER, port: PORT,
+      body: JSON.stringify(Object.assign({host: HOST, user: sparad?.rdp_user || USER, port: PORT, rdp_port: sparad?.rdp_port || 3389,
                                           password: losen || ''}, m)),
     });
     const d = await svar.json();
@@ -108,7 +110,7 @@ async function anslut(losen){
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const bas = location.pathname.replace(/\/rdp\/session$/, '');
   const tunnel = new Guacamole.WebSocketTunnel(
-    proto + location.host + bas + '/rdp/ws?token=' + encodeURIComponent(token));
+    proto + location.host + bas + '/rdp/ws');
 
   klient = new Guacamole.Client(tunnel);
   skarmEl.innerHTML = '';
@@ -134,7 +136,7 @@ async function anslut(losen){
     if(lage === 3){ visaStatus(''); kopplaInmatning(); }
   };
 
-  try { klient.connect(); }
+  try { klient.connect('token=' + encodeURIComponent(token)); }
   catch(e){ visaStatus('Kunde inte ansluta: ' + e.message, true); }
 }
 
@@ -178,7 +180,13 @@ document.getElementById('ateranslut').addEventListener('click', () => {
 
 // Sparat SSH-lösenord duger inte: RDP-servern har sina egna uppgifter, och att
 // tyst prova SSH-lösenordet mot den hade bara gett en obegriplig 0x0301.
-function starta(){
+async function starta(){
+  try {
+    const r = await fetch({{ url_for('hamta_anslutningar')|tojson }});
+    const d = await r.json();
+    sparad = (d.anslutningar || []).find(c => c.host === HOST && c.user === USER && String(c.port) === String(PORT));
+    if(sparad?.rdp_losen) return anslut(sparad.rdp_losen);
+  } catch(e){}
   fragaLosen('Lösenord för ' + USER + ' på skrivbordet');
 }
 
