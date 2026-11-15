@@ -535,7 +535,11 @@ document.getElementById('anslut').addEventListener('click', anslut);
 document.getElementById('password').addEventListener('keydown', (e) => { if(e.key==='Enter') anslut(); });
 // Bygg startkommando utifrån vald SSH-klient (sessionsläge) + ev. eget kommando.
 // tmux/screen = beständig session som överlever frånkoppling (mobil, nätbyte).
-function byggStart(klient, cmd, mus){
+function byggStart(klient, cmd, mus, sess){
+  // Sessionsnamnet är per anslutning (fältet tmux_sess), med 'tunnelo' som
+  // standard så äldre anslutningar beter sig oförändrat. Två anslutningar med
+  // olika namn blir alltså skilda tmux-sessioner på samma maskin.
+  const s = sess || 'tunnelo';
   if(klient === 'tmux'){
     // "tmux set -g mouse on \; new …" slår på mus globalt före anslutning
     const pre = mus ? 'tmux set -g mouse on \\; ' : 'tmux ';
@@ -544,11 +548,11 @@ function byggStart(klient, cmd, mus){
     // tills sshd märker att den är död, och tmux storleksanpassar fönstret
     // efter den minsta anslutna klienten — den döda skärmen krymper alltså
     // den levande. Med -D äger den nya anslutningen sessionen ensam.
-    const nytt = 'new -A -D -s tunnelo';
+    const nytt = `new -A -D -s ${s}`;
     return cmd ? `${pre}${nytt} -- bash -lc '${cmd}; exec bash'` : `${pre}${nytt}`;
   }
   if(klient === 'screen')
-    return cmd ? `screen -DR tunnelo bash -lc '${cmd}; exec bash'` : 'screen -DR tunnelo';
+    return cmd ? `screen -DR ${s} bash -lc '${cmd}; exec bash'` : `screen -DR ${s}`;
   return cmd || '';
 }
 // Init körs längst ned när allt är definierat (se initAnslutning())
@@ -1038,7 +1042,7 @@ async function initAnslutning(){
   await laddaMina();
   const m = minPost();
   if(m){
-    startKommando = byggStart(m.klient, m.cmd || '', m.mus !== false);
+    startKommando = byggStart(m.klient, m.cmd || '', m.mus !== false, m.tmux_sess);
     startAterupptagbart = (m.klient === 'tmux' || m.klient === 'screen');
     if(Array.isArray(m.tset)) inst.tset = m.tset.slice();
     else inst.tset = m.klient==='tmux' ? ['tmux','claude']
