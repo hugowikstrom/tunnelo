@@ -84,6 +84,25 @@
   .fp .verktyg{display:flex;gap:.4rem;padding:.5rem .8rem;border-top:1px solid #26303d;flex-wrap:wrap}
   .fp .verktyg button{padding:.4rem .7rem;font-size:.8rem;background:#161b22;border:1px solid #26303d;color:#e6edf3}
   .fp.drop{outline:2px dashed #3fb6ff;outline-offset:-6px}
+  .fp .verktyg button:disabled{opacity:.75;cursor:default}
+  .fp .verktyg button.kor{background:#132b3d;border-color:#2b6a94;color:#9fd5ff}
+  /* Framstegsraden ligger på egen rad under knappen (verktyg är flex-wrap). */
+  .fp .framsteg{flex:1 1 100%;display:none;flex-direction:column;gap:.3rem}
+  .fp .framsteg.visa{display:flex}
+  .fp .framsteg .txt{display:flex;justify-content:space-between;gap:.5rem;
+    font-size:.72rem;color:#8b949e}
+  .fp .framsteg .txt .namn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-family:ui-monospace,monospace}
+  .fp .framsteg .spar{height:5px;border-radius:3px;background:#161b22;
+    border:1px solid #26303d;overflow:hidden}
+  .fp .framsteg .fyll{height:100%;width:0;background:#3fb6ff;transition:width .12s linear}
+  /* Obestämt läge: när byten inte kan mätas — serverns egen SFTP-skrivning
+     efter uppladdningen, och hämtningen innan första byten kommer. Bättre att
+     glida än att stå kvar på 100 % och ljuga om att allt är klart. */
+  .fp .framsteg.obest .fyll{width:30%;transition:none;animation:glid 1.1s ease-in-out infinite}
+  .fp .framsteg.fel .fyll{background:#f85149;animation:none;width:100%}
+  .fp .framsteg.fel .txt{color:#f85149}
+  @keyframes glid{0%{margin-left:-30%}100%{margin-left:100%}}
   /* Kopiepanelen: terminalens text som vanlig, markerbar text.
      Två skäl. tmux kör med mouse-mode på, så en dragning i terminalen går
      till tmux och xterm ser aldrig någon markering att kopiera. Och över
@@ -129,13 +148,23 @@
         <h3>Lokalt <button class="ghost" id="valjMapp" style="font-size:.75rem;padding:.25rem .5rem">Välj mapp</button></h3>
         <div class="vag" id="lokalVag">— ingen mapp vald —</div>
         <div class="lista" id="lokalLista"></div>
-        <div class="verktyg"><button id="syncUpp">Sync → server</button></div>
+        <div class="verktyg"><button id="syncUpp">Sync → server</button>
+          <div class="framsteg" id="framUpp">
+            <div class="txt"><span class="namn" id="framUppNamn"></span><span class="pct" id="framUppPct"></span></div>
+            <div class="spar"><div class="fyll" id="framUppFyll"></div></div>
+          </div>
+        </div>
       </div>
       <div class="fp" id="fpFjarr">
         <h3>Server ({{ host }})</h3>
         <div class="vag" id="fjarrVag">~</div>
         <div class="lista" id="fjarrLista"></div>
-        <div class="verktyg"><button id="syncNer">Sync ← server</button></div>
+        <div class="verktyg"><button id="syncNer">Sync ← server</button>
+          <div class="framsteg" id="framNer">
+            <div class="txt"><span class="namn" id="framNerNamn"></span><span class="pct" id="framNerPct"></span></div>
+            <div class="spar"><div class="fyll" id="framNerFyll"></div></div>
+          </div>
+        </div>
       </div>
     </div>
     <div id="kopiepanel">
@@ -535,7 +564,11 @@ document.getElementById('anslut').addEventListener('click', anslut);
 document.getElementById('password').addEventListener('keydown', (e) => { if(e.key==='Enter') anslut(); });
 // Bygg startkommando utifrån vald SSH-klient (sessionsläge) + ev. eget kommando.
 // tmux/screen = beständig session som överlever frånkoppling (mobil, nätbyte).
-function byggStart(klient, cmd, mus){
+function byggStart(klient, cmd, mus, sess){
+  // Sessionsnamnet är per anslutning (fältet tmux_sess), med 'tunnelo' som
+  // standard så äldre anslutningar beter sig oförändrat. Två anslutningar med
+  // olika namn blir alltså skilda tmux-sessioner på samma maskin.
+  const s = sess || 'tunnelo';
   if(klient === 'tmux'){
     // "tmux set -g mouse on \; new …" slår på mus globalt före anslutning
     const pre = mus ? 'tmux set -g mouse on \\; ' : 'tmux ';
@@ -544,11 +577,11 @@ function byggStart(klient, cmd, mus){
     // tills sshd märker att den är död, och tmux storleksanpassar fönstret
     // efter den minsta anslutna klienten — den döda skärmen krymper alltså
     // den levande. Med -D äger den nya anslutningen sessionen ensam.
-    const nytt = 'new -A -D -s tunnelo';
+    const nytt = `new -A -D -s ${s}`;
     return cmd ? `${pre}${nytt} -- bash -lc '${cmd}; exec bash'` : `${pre}${nytt}`;
   }
   if(klient === 'screen')
-    return cmd ? `screen -DR tunnelo bash -lc '${cmd}; exec bash'` : 'screen -DR tunnelo';
+    return cmd ? `screen -DR ${s} bash -lc '${cmd}; exec bash'` : `screen -DR ${s}`;
   return cmd || '';
 }
 // Init körs längst ned när allt är definierat (se initAnslutning())
@@ -970,20 +1003,143 @@ async function ritaFjarr(){
     el.onclick = () => { if(p.dir){ fjarrVag = (fjarrVag.replace(/\/$/,'')) + '/' + p.namn; ritaFjarr(); }
                          else laddaNer(p.namn); }; lista.appendChild(el); });
 }
-async function laddaNer(namn){
-  if(!lokalDir){ alert('Välj en lokal mapp först.'); return; }
-  // replace(/\/$/,'') → undvik dubbelt snedstreck när fjärrvägen är "/"
-  const body = Object.assign({host:HOST,user:USER,port:PORT,path:fjarrVag.replace(/\/$/,'')+'/'+namn}, aktivtAuth);
-  const r = await fetch('/sftp/download', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  const blob = await r.blob();
-  const fh = await lokalDir.getFileHandle(namn, {create:true});
-  const w = await fh.createWritable(); await w.write(blob); await w.close();
+/* ---- Överföringsindikator -------------------------------------------------
+   Förut såg en klickad fil ut som ingenting: fetch() lämnade inget spår i
+   gränssnittet, och på en stor fil gick det inte att veta om överföringen
+   startat eller om klicket missade. Nu händer två saker samtidigt — knappen i
+   den panel som överför byter text och låses, och en framstegsrad räknar fil
+   för fil.
+
+   Mätningen görs med XMLHttpRequest, inte fetch: bara XHR rapporterar
+   skickade byte (upload.onprogress) och mottagna byte (onprogress). Det finns
+   två sträckor webbläsaren inte kan mäta, och de visas obestämda istället för
+   att visa 100 %: serverns egen SFTP-skrivning efter uppladdningen, och
+   fjärrhämtningen innan första byten kommer tillbaka. */
+const SYNCKNAPP = {upp:'syncUpp', ner:'syncNer'};
+let overforPagar = false;
+
+function framDel(vilken){
+  const p = vilken === 'upp' ? 'framUpp' : 'framNer';
+  return {box:document.getElementById(p), namn:document.getElementById(p+'Namn'),
+          pct:document.getElementById(p+'Pct'), fyll:document.getElementById(p+'Fyll')};
+}
+function overforStart(vilken, antal){
+  overforPagar = true;
+  for(const id of Object.values(SYNCKNAPP)){            // lås båda: båda panelerna
+    const b = document.getElementById(id); b.disabled = true;   // ritas om efteråt
+  }
+  const b = document.getElementById(SYNCKNAPP[vilken]);
+  b.classList.add('kor');
+  b.textContent = antal > 1 ? tr('Överför 0/'+antal+'…', 'Transferring 0/'+antal+'…')
+                            : tr('Överför…', 'Transferring…');
+  const f = framDel(vilken);
+  f.box.classList.add('visa'); f.box.classList.remove('fel');
+  f.namn.textContent = ''; f.pct.textContent = ''; f.fyll.style.width = '0';
+}
+function overforFil(vilken, namn, i, antal){
+  const b = document.getElementById(SYNCKNAPP[vilken]);
+  if(antal > 1) b.textContent = tr('Överför '+(i-1)+'/'+antal+'…', 'Transferring '+(i-1)+'/'+antal+'…');
+  const f = framDel(vilken);
+  f.namn.textContent = antal > 1 ? namn+'  ('+i+'/'+antal+')' : namn;
+}
+function overforAndel(vilken, andel, text){
+  const f = framDel(vilken);
+  if(andel === null){ f.box.classList.add('obest'); f.pct.textContent = text || ''; return; }
+  f.box.classList.remove('obest');
+  f.fyll.style.width = Math.round(andel*100) + '%';
+  f.pct.textContent = Math.round(andel*100) + ' %';
+}
+function overforSlut(vilken, fel){
+  overforPagar = false;
+  for(const id of Object.values(SYNCKNAPP)){
+    const b = document.getElementById(id);
+    b.disabled = false; b.classList.remove('kor'); b.textContent = b.dataset.text;
+  }
+  const f = framDel(vilken);
+  f.box.classList.remove('obest');
+  // style.width nollställs: den inline-satta bredden slår annars CSS-regeln
+  // som fyller stapeln röd.
+  if(fel){ f.box.classList.add('fel'); f.fyll.style.width = ''; f.pct.textContent = '';
+           f.namn.textContent = tr('Fel: ','Error: ')+fel;
+           setTimeout(() => { if(!overforPagar) f.box.classList.remove('visa','fel'); }, 6000); }
+  else   { f.box.classList.remove('visa'); }
+}
+for(const id of Object.values(SYNCKNAPP)){              // originaltexten att återställa till
+  const b = document.getElementById(id); b.dataset.text = b.textContent;
+}
+
+function skickaFil(fd){
+  return new Promise((ok, fel) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/sftp/upload');
+    x.upload.onprogress = e => { if(e.lengthComputable) overforAndel('upp', e.loaded/e.total); };
+    // Alla byte är ute, men servern har ännu inte skrivit dem över SFTP.
+    x.upload.onload = () => overforAndel('upp', null, tr('skriver på servern…','writing on server…'));
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText || '{}'); } catch(e){}
+                       if(x.status !== 200 || d.fel) return fel(new Error(d.fel || ('HTTP '+x.status)));
+                       ok(d); };
+    x.onerror = () => fel(new Error(tr('nätverksfel','network error')));
+    x.send(fd);
+  });
+}
+function hamtaFil(body){
+  return new Promise((ok, fel) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/sftp/download');
+    x.setRequestHeader('Content-Type', 'application/json');
+    x.responseType = 'blob';
+    x.onprogress = e => { if(e.lengthComputable) overforAndel('ner', e.loaded/e.total); };
+    x.onload = () => x.status === 200 ? ok(x.response) : fel(new Error('HTTP '+x.status));
+    x.onerror = () => fel(new Error(tr('nätverksfel','network error')));
+    x.send(JSON.stringify(body));
+  });
+}
+
+async function korUpp(filer){
+  if(!filer.length) return;
+  overforStart('upp', filer.length);
+  let fel = null;
+  try {
+    for(let i = 0; i < filer.length; i++){
+      const file = filer[i];
+      overforFil('upp', file.name, i+1, filer.length);
+      overforAndel('upp', 0);
+      const fd = new FormData(); credFält(fd); fd.append('path', fjarrVag); fd.append('fil', file, file.name);
+      await skickaFil(fd);
+    }
+  } catch(e){ fel = e.message; }
+  overforSlut('upp', fel);
+  ritaFjarr();
+}
+async function korNer(namn){
+  if(!namn.length) return;
+  overforStart('ner', namn.length);
+  let fel = null;
+  try {
+    for(let i = 0; i < namn.length; i++){
+      overforFil('ner', namn[i], i+1, namn.length);
+      // replace(/\/$/,'') → undvik dubbelt snedstreck när fjärrvägen är "/"
+      const vag = fjarrVag.replace(/\/$/,'') + '/' + namn[i];
+      overforAndel('ner', null, tr('hämtar från servern…','fetching from server…'));
+      const blob = await hamtaFil(Object.assign({host:HOST, user:USER, port:PORT, path:vag}, aktivtAuth));
+      overforAndel('ner', null, tr('sparar lokalt…','saving locally…'));
+      const fh = await lokalDir.getFileHandle(namn[i], {create:true});
+      const w = await fh.createWritable(); await w.write(blob); await w.close();
+    }
+  } catch(e){ fel = e.message; }
+  overforSlut('ner', fel);
   ritaLokal();
 }
+
+async function laddaNer(namn){
+  if(overforPagar) return;
+  if(!lokalDir){ alert(tr('Välj en lokal mapp först.','Pick a local folder first.')); return; }
+  korNer([namn]);
+}
 async function laddaUpp(namn){
-  const fh = await lokalDir.getFileHandle(namn); const file = await fh.getFile();
-  const fd = new FormData(); credFält(fd); fd.append('path', fjarrVag); fd.append('fil', file, namn);
-  await fetch('/sftp/upload', {method:'POST', body:fd}); ritaFjarr();
+  if(overforPagar) return;
+  const fh = await lokalDir.getFileHandle(namn);
+  korUpp([await fh.getFile()]);
 }
 async function ritaLokal(){
   const lista = document.getElementById('lokalLista'); lista.innerHTML = '';
@@ -1001,18 +1157,23 @@ document.getElementById('valjMapp').addEventListener('click', async () => {
   catch(e){ /* avbrutet */ }
 });
 document.getElementById('syncUpp').addEventListener('click', async () => {
-  if(!lokalDir){ alert('Välj lokal mapp först.'); return; }
+  if(overforPagar) return;
+  if(!lokalDir){ alert(tr('Välj lokal mapp först.','Pick a local folder first.')); return; }
   const d = await sftpJSON('list', {path: fjarrVag});
   const finns = new Set((d.poster||[]).filter(p=>!p.dir).map(p=>p.namn));
+  // Hämta filobjekten först — antalet måste vara känt innan knappen kan
+  // räkna "2/7", och den lokala mappen läses om när ritaLokal() körs sedan.
+  const filer = [];
   for await (const [namn, h] of lokalDir.entries())
-    if(h.kind==='file' && !finns.has(namn)) await laddaUpp(namn);
-  ritaFjarr();
+    if(h.kind==='file' && !finns.has(namn)) filer.push(await h.getFile());
+  korUpp(filer);
 });
 document.getElementById('syncNer').addEventListener('click', async () => {
-  if(!lokalDir){ alert('Välj lokal mapp först.'); return; }
+  if(overforPagar) return;
+  if(!lokalDir){ alert(tr('Välj lokal mapp först.','Pick a local folder first.')); return; }
   const lokala = new Set(); for await (const [namn, h] of lokalDir.entries()) if(h.kind==='file') lokala.add(namn);
   const d = await sftpJSON('list', {path: fjarrVag});
-  for(const p of (d.poster||[])) if(!p.dir && !lokala.has(p.namn)) await laddaNer(p.namn);
+  korNer((d.poster||[]).filter(p => !p.dir && !lokala.has(p.namn)).map(p => p.namn));
 });
 // drag-and-drop upp på fjärrpanelen
 const fjarrEl = document.getElementById('fpFjarr');
@@ -1020,11 +1181,8 @@ fjarrEl.addEventListener('dragover', e => { e.preventDefault(); fjarrEl.classLis
 fjarrEl.addEventListener('dragleave', () => fjarrEl.classList.remove('drop'));
 fjarrEl.addEventListener('drop', async e => {
   e.preventDefault(); fjarrEl.classList.remove('drop');
-  for(const file of e.dataTransfer.files){
-    const fd = new FormData(); credFält(fd); fd.append('path', fjarrVag); fd.append('fil', file, file.name);
-    await fetch('/sftp/upload', {method:'POST', body:fd});
-  }
-  ritaFjarr();
+  if(overforPagar) return;
+  korUpp([...e.dataTransfer.files]);
 });
 document.getElementById('filknapp').addEventListener('click', () => {
   const p = document.getElementById('filpanel'); const visa = p.style.display !== 'grid';
@@ -1038,7 +1196,7 @@ async function initAnslutning(){
   await laddaMina();
   const m = minPost();
   if(m){
-    startKommando = byggStart(m.klient, m.cmd || '', m.mus !== false);
+    startKommando = byggStart(m.klient, m.cmd || '', m.mus !== false, m.tmux_sess);
     startAterupptagbart = (m.klient === 'tmux' || m.klient === 'screen');
     if(Array.isArray(m.tset)) inst.tset = m.tset.slice();
     else inst.tset = m.klient==='tmux' ? ['tmux','claude']
