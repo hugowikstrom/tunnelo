@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block titel %} — {{ 'Invitation' if lang=='en' else 'Inbjudan' }}{% endblock %}
+{% block innehall %}
+<div class="card" style="max-width:360px;margin:1.5rem auto 0">
+{% if ogiltig %}
+  <h2 style="margin-top:0">{{ 'Invitation not valid' if lang=='en' else 'Inbjudan gäller inte' }}</h2>
+  <p class="muted">
+    {{ 'The link has expired, has already been used, or too many wrong codes were entered. Ask for a new invitation.'
+       if lang=='en' else
+       'Länken har gått ut, är redan inlöst, eller så har för många felaktiga koder angetts. Be om en ny inbjudan.' }}
+  </p>
+  <a class="btn ghost" href="{{ url_for('login') }}">{{ t('logga_in') }}</a>
+{% else %}
+  <h2 style="margin-top:0">{{ 'Enter your code' if lang=='en' else 'Ange din kod' }}</h2>
+  <p class="muted" style="margin-top:0">
+    {{ 'Invitation for' if lang=='en' else 'Inbjudan för' }} <strong>{{ epost }}</strong>.
+    {{ 'The six-digit code was sent to you separately from this link.'
+       if lang=='en' else
+       'Den sexsiffriga koden fick du separat från den här länken.' }}
+  </p>
+  {% if fel %}<div class="fel">{{ fel }}</div>{% endif %}
+  <form method="post">
+    <input type="text" name="kod" autofocus autocomplete="one-time-code"
+           inputmode="numeric" pattern="[0-9]*" maxlength="6"
+           placeholder="000000"
+           style="margin-bottom:.7rem;letter-spacing:.3em;text-align:center;font-size:1.3rem">
+    <button type="submit" style="width:100%">{{ t('logga_in') }}</button>
+  </form>
+{% endif %}
+</div>
+{% endblock %}

@@ -8,13 +8,40 @@
     <label for="epost">{{ t('mailadress') }}</label>
     <input type="text" id="epost" name="epost" autocapitalize="none"
            inputmode="email" placeholder="ny.anvandare@exempel.se">
-    <label for="allowed_ips">{{ t('nat_label') }}</label>
-    <input type="text" id="allowed_ips" name="allowed_ips"
-           placeholder="{{ default_ips }}">
-    <button type="submit">{{ t('lagg_till') }}</button>
+    <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+      <button type="submit">{{ t('lagg_till') }}</button>
+      <button type="submit" class="ghost" formaction="{{ url_for('bjud_in') }}">
+        {{ 'Add + create invitation' if lang=='en' else 'Lägg till + skapa inbjudan' }}</button>
+    </div>
   </form>
-  <p class="muted" style="margin-bottom:0">{{ t('nat_hjalp') }}</p>
+  <p class="muted" style="margin-bottom:0">
+    {{ 'Plain add assumes the address can receive login mail. An invitation gives a link and a code you hand over yourself — use it when mail delivery is not working.'
+       if lang=='en' else
+       'Vanligt tillägg förutsätter att adressen kan ta emot inloggningsmejl. En inbjudan ger en länk och en kod som du lämnar över själv — använd den när mejlet inte går fram.' }}
+  </p>
 </div>
+
+{% if ny_inbjudan %}
+<div class="card" style="border-color:var(--ok,#2e7d52)">
+  <h2 style="margin-top:0">{{ 'Invitation for' if lang=='en' else 'Inbjudan för' }} {{ ny_inbjudan.epost }}</h2>
+  <p class="muted" style="margin-top:0">
+    {{ 'Send the link and the code separately — over different channels if you can. Neither works without the other. Shown once; it cannot be retrieved later.'
+       if lang=='en' else
+       'Skicka länken och koden var för sig — helst via olika kanaler. Ingen av dem fungerar utan den andra. Visas en gång och kan inte tas fram igen.' }}
+  </p>
+  <label>{{ 'Link' if lang=='en' else 'Länk' }}</label>
+  <input type="text" readonly onclick="this.select()" value="{{ ny_inbjudan.lank }}"
+         style="font-family:monospace;font-size:.82rem">
+  <label>{{ 'Code' if lang=='en' else 'Kod' }}</label>
+  <input type="text" readonly onclick="this.select()" value="{{ ny_inbjudan.kod }}"
+         style="font-family:monospace;font-size:1.3rem;letter-spacing:.3em;text-align:center">
+  <p class="muted" style="margin-bottom:0">
+    {{ 'Valid for' if lang=='en' else 'Gäller i' }} {{ ny_inbjudan.dygn }}
+    {{ 'days.' if lang=='en' else 'dygn.' }}
+    {{ 'Five wrong codes burn the invitation.' if lang=='en' else 'Fem felgissningar bränner inbjudan.' }}
+  </p>
+</div>
+{% endif %}
 
 <div class="card">
   <h2>{{ t('anvandare') }} ({{ users|length }})</h2>
@@ -23,13 +50,6 @@
     <div style="flex:1">
       <strong>{{ u.epost }}</strong>
       {% if u.admin %}<span class="ip"> · admin</span>{% endif %}
-      <form method="post" action="{{ url_for('uppdatera_allowed') }}"
-            style="display:flex;gap:.4rem;margin-top:.5rem">
-        <input type="hidden" name="epost" value="{{ u.epost }}">
-        <input type="text" name="allowed_ips" value="{{ u.allowed_ips or default_ips }}"
-               style="margin-bottom:0;flex:1">
-        <button class="btn ghost" type="submit" style="padding:.4rem .7rem;font-size:.8rem">{{ t('spara_nat') }}</button>
-      </form>
     </div>
     <div>
       {% if u.admin %}
