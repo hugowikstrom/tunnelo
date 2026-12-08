@@ -42,6 +42,7 @@ import socket
 import threading
 import time
 import urllib.request
+import urllib.error
 from datetime import timedelta
 from email.message import EmailMessage
 
@@ -135,6 +136,10 @@ USERS_FIL = os.path.join(HAR, "users.json")
 # Betrodda enheter: en långlivad enhetsnyckel (cookie) → adress. Känd enhet
 # loggas in direkt utan mail. Vi lagrar bara hashen av nyckeln.
 TRUSTED_FIL = os.path.join(HAR, "trusted.json")
+# Inbjudningar: länk + kod som admin lämnar över för hand. Ligger på disk och
+# inte i minnet — den som får en inbjudan löser oftast in den en annan dag,
+# och en omstart får inte ogiltigförklara det som redan skickats ut.
+INBJUDAN_FIL = os.path.join(HAR, "inbjudningar.json")
 # Sparade SSH/VNC-anslutningar per e-post → delas mellan alla som loggar in med
 # samma adress. Innehåller ev. sparade lösenord/nycklar → gitignoreras.
 ANSLUTNINGAR_FIL = os.path.join(HAR, "anslutningar.json")
@@ -332,17 +337,89 @@ def glom_enhet(token):
         spara_trusted(d)
 
 
+def lang_sv():
+    return session.get("lang", "sv") != "en"
+
+
 def generera_kod():
     """Sexsiffrig engångskod."""
     return f"{secrets.randbelow(1000000):06d}"
 
 
+# --- Inbjudningar (länk + kod, utan mejl) ------------------------------------
+def las_inbjudningar():
+    if not os.path.exists(INBJUDAN_FIL):
+        return {}
+    with open(INBJUDAN_FIL) as f:
+        return json.load(f)
+
+
+def spara_inbjudningar(d):
+    """Skriv atomärt, som användarlistan: en halvskriven fil här låser ute
+    folk som fått en giltig inbjudan."""
+    tmp = INBJUDAN_FIL + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, INBJUDAN_FIL)
+
+
+def skapa_inbjudan(epost, av):
+    """Skapa en inbjudan och returnera (token, kod) i klartext EN gång.
+
+    Både token och kod lagras hashade. Filen är 0600, men en inbjudan ger
+    skalåtkomst — läcker filen ska innehållet ändå inte gå att lösa in.
+    """
+    token = secrets.token_urlsafe(32)
+    kod = generera_kod()
+    nu = time.time()
+    # Gallra utgångna i samma veva, så filen inte växer i all evighet.
+    d = {k: v for k, v in las_inbjudningar().items()
+         if v.get("utgang", 0) > nu}
+    d[_hash(token)] = {
+        "epost": epost,
+        "kod": _hash(kod),
+        "utgang": nu + INBJUDAN_GILTIGHET,
+        "av": av,
+        "forsok": 0,
+    }
+    spara_inbjudningar(d)
+    return token, kod
+
+
+def hitta_inbjudan(token):
+    """Returnera (nyckel, post) för en giltig inbjudan, annars (None, None)."""
+    if not token:
+        return None, None
+    nyckel = _hash(token)
+    post = las_inbjudningar().get(nyckel)
+    if not post or post.get("utgang", 0) <= time.time():
+        return None, None
+    return nyckel, post
+
+
+def bransk_inbjudan(nyckel):
+    """Ta bort en inbjudan (inlöst, bränd eller utgången)."""
+    d = las_inbjudningar()
+    if d.pop(nyckel, None) is not None:
+        spara_inbjudningar(d)
+
+
 def maila(till, amne, text):
-    """Skicka mejl. Prioritet: Resend → SMTP → serverlogg (utvecklingsläge)."""
-    if aktiv_resend_key():
-        skicka_resend(till, amne, text)
-    elif aktiv_smtp()["host"]:
+    """Skicka mejl. Prioritet: SMTP → Resend → serverlogg (utvecklingsläge).
+
+    SMTP går FÖRE Resend när en host är ifylld. Resend-nyckeln i konfig.json
+    delas med bakkerweb, som läser den vid varje utskick — den kan alltså
+    inte plockas bort för att tvinga Tunnelo till SMTP. Med omvänd ordning
+    blev SMTP-fälten i /config omöjliga att få någon effekt av: de sparades,
+    men varje utskick gick ändå till Resend.
+    """
+    if aktiv_smtp()["host"]:
         skicka_smtp(till, amne, text)
+    elif aktiv_resend_key():
+        skicka_resend(till, amne, text)
     else:
         # Utvecklingsläge: skriv hela meddelandet, inte ett utdrag. En kapad
         # inloggningslänk är värdelös, och det är just länken man är ute
@@ -353,10 +430,26 @@ def maila(till, amne, text):
 
 def skicka_lank_mail(epost, lank):
     """Maila enbart en inloggningslänk (ingen kod). Ett klick loggar in."""
-    maila(epost, "Din Tunnelo-inloggning",
-          f"Klicka för att logga in:\n{lank}\n\n"
-          f"Öppna länken i samma webbläsare där du angav din mejladress.\n"
-          f"Gäller i 10 minuter och kan bara användas en gång.")
+    try:
+        maila(epost, "Din Tunnelo-inloggning",
+              f"Klicka för att logga in:\n{lank}\n\n"
+              f"Öppna länken i samma webbläsare där du angav din mejladress.\n"
+              f"Gäller i 10 minuter och kan bara användas en gång.")
+    except MailFel as e:
+        # Länken loggas med flit INTE. Går mejlet inte fram är vägen in en
+        # inbjudan (/users → "Lägg till + skapa inbjudan"), där koden är ett
+        # andra led. En inloggningslänk i journalen vore ett led för lite.
+        app.logger.warning("tunnelo: mail misslyckades till %s: %s", epost, e)
+        raise
+
+
+class MailFel(Exception):
+    """Mejlet gick inte att skicka. Bärs upp till vyn så den kan visa orsaken.
+
+    Utan den här klassen blev ett avvisat utskick en obehandlad HTTPError,
+    och Flask svarade 500 på POST /login — alltså "Internal Server Error"
+    mitt i inloggningen i stället för ett begripligt besked.
+    """
 
 
 def skicka_resend(till, amne, text):
@@ -371,8 +464,21 @@ def skicka_resend(till, amne, text):
     # Resend ligger bakom Cloudflare som blockerar Python-urllibs standard-UA
     # (fel 1010) — sätt en egen User-Agent.
     req.add_header("User-Agent", "Tunnelo/1.0")
-    with urllib.request.urlopen(req, timeout=10) as r:
-        r.read()  # 200 = skickat
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()  # 200 = skickat
+    except urllib.error.HTTPError as e:
+        # Resend lägger den riktiga orsaken i svarskroppen; statuskoden
+        # ensam ("403 Forbidden") säger inte vad som är fel. Vanligaste
+        # fallet: avsändardomänen är inte verifierad, och då vägrar Resend
+        # alla mottagare utom kontots egen adress.
+        try:
+            kropp = e.read().decode("utf-8", "replace")[:500]
+        except Exception:
+            kropp = ""
+        raise MailFel(f"Resend svarade {e.code}: {kropp or e.reason}") from e
+    except urllib.error.URLError as e:
+        raise MailFel(f"Nådde inte Resend: {e.reason}") from e
 
 
 def skicka_smtp(till, amne, text):
@@ -383,12 +489,15 @@ def skicka_smtp(till, amne, text):
     msg["From"] = aktiv_mail_from()
     msg["To"] = till
     msg.set_content(text)
-    with smtplib.SMTP(smtp["host"], smtp["port"]) as s:
-        if smtp["port"] in (587, 25):
-            s.starttls()
-        if smtp["user"]:
-            s.login(smtp["user"], smtp["pass"])
-        s.send_message(msg)
+    try:
+        with smtplib.SMTP(smtp["host"], smtp["port"]) as s:
+            if smtp["port"] in (587, 25):
+                s.starttls()
+            if smtp["user"]:
+                s.login(smtp["user"], smtp["pass"])
+            s.send_message(msg)
+    except (smtplib.SMTPException, OSError) as e:
+        raise MailFel(f"SMTP-fel mot {smtp['host']}: {e}") from e
 
 
 # --- Språk (i18n) ------------------------------------------------------------
@@ -489,9 +598,14 @@ STRYP_AUTH_MAX = 20        # anrop mot inloggningsvägarna …
 STRYP_AUTH_FONSTER = 300   # … per fem minuter och avsändaradress
 STRYP_MAIL_MAX = 5         # utskickade inloggningslänkar …
 STRYP_MAIL_FONSTER = 3600  # … per timme och mottagaradress
+# Tre dygn: en inbjudan lämnas över för hand och kan behöva ligga över en
+# helg, men den ger skalåtkomst och ska inte bli liggande i en chatt för alltid.
+INBJUDAN_GILTIGHET = 72 * 3600
+INBJUDAN_MAX_FORSOK = 5    # felgissade koder innan inbjudan bränns
 
 # Vägar som är öppna utan inloggning och därför måste strypas.
-AUTHVAGAR = ("login", "verify", "setup", "setup_verify", "magic")
+AUTHVAGAR = ("login", "verify", "setup", "setup_verify", "magic",
+             "inbjudan")
 
 
 def _for_manga(sekunder):
@@ -549,21 +663,29 @@ def skicka_ny_lank(epost):
     """Skapa och maila en inloggningslänk. Binder token till DEN HÄR webbläsaren
     via sessionen (pending_epost) så bara den kan slutföra inloggningen.
 
-    Returnerar False om adressen redan fått sin kvot utskick den senaste
-    timmen. Kvoten sitter på mottagaradressen, inte på avsändarens IP: annars
-    räcker det med ett botnät för att fylla inkorgen ändå.
+    Returnerar (ok, felmeddelande). ok=False med "kvot" om adressen redan
+    fått sin kvot utskick den senaste timmen; kvoten sitter på mottagar-
+    adressen, inte på avsändarens IP, annars räcker det med ett botnät för
+    att fylla inkorgen ändå. ok=False med en text om utskicket avvisades.
     """
     blockerad, _ = strypt(f"mail:{epost}", STRYP_MAIL_MAX, STRYP_MAIL_FONSTER)
     if blockerad:
         app.logger.warning("tunnelo: mailkvot slagen ip=%s adress=%s",
                            klient_ip(), epost)
-        return False
+        return False, "kvot"
     token = secrets.token_urlsafe(32)
     PENDING[epost] = {"token": token, "utgang": time.time() + KOD_GILTIGHET}
     lank = f"{request.host_url.rstrip('/')}/magic/{token}"
-    skicka_lank_mail(epost, lank)
+    # pending_epost sätts FÖRE utskicket. Magic-länken kräver att sessionen
+    # som klickar är den som begärde inloggningen, och vid ett misslyckat
+    # utskick är journalländen enda vägen in — den vore stängd om bindningen
+    # bara sattes när mailet gick fram.
     session["pending_epost"] = epost
-    return True
+    try:
+        skicka_lank_mail(epost, lank)
+    except MailFel as e:
+        return False, str(e)
+    return True, None
 
 
 def hitta_magic(token):
@@ -637,7 +759,7 @@ def krav_login():
         return
     # Normalt läge: inloggning/verifiering + magic + curl-installlänk är öppna.
     if request.endpoint in ("login", "verify", "setup", "setup_verify",
-                            "magic"):
+                            "magic", "inbjudan"):
         return
     if not inloggad():
         # Känd enhet? Logga in direkt utan mail.
@@ -698,10 +820,13 @@ def setup():
             spara_anvandare(users)
             satt_install_losen(install_losen)
             return svara_inloggad(epost, True)
-        elif skicka_ny_lank(epost):
-            return redirect(url_for("setup_verify"))
         else:
-            fel = "För många utskick till den adressen. Vänta en stund."
+            ok, lank_fel = skicka_ny_lank(epost)
+            if ok:
+                return redirect(url_for("setup_verify"))
+            fel = ("För många utskick till den adressen. Vänta en stund."
+                   if lank_fel == "kvot"
+                   else f"Mejlet kunde inte skickas. {lank_fel}")
     return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad())
 
 
@@ -740,9 +865,12 @@ def login():
         else:
             epost = request.form.get("epost", "").strip().lower()
             if epost in las_anvandare():
-                if skicka_ny_lank(epost):
+                ok, lank_fel = skicka_ny_lank(epost)
+                if ok:
                     return redirect(url_for("verify"))
-                fel = "För många utskick till den adressen. Vänta en stund."
+                fel = ("För många utskick till den adressen. Vänta en stund."
+                       if lank_fel == "kvot"
+                       else f"Mejlet kunde inte skickas. {lank_fel}")
             else:
                 app.logger.warning("tunnelo: okand adress ip=%s", klient_ip())
                 fel = "Adressen är inte registrerad i tvåstegsverifieringen."
@@ -856,7 +984,7 @@ def users_sida():
     if not ar_admin():
         return redirect(url_for("home"))
     return render_template("users.html", users=list(las_anvandare().values()),
-                           jag=session.get("epost"))
+                           jag=session.get("epost"), ny_inbjudan=None)
 
 
 @app.route("/users", methods=["POST"])
@@ -875,6 +1003,82 @@ def skapa_user():
 # allowed_ips togs bort med WireGuard. Det var ett routningsdirektiv i
 # klientconfigen, inte en kontroll appen upprätthöll — vem som når vad
 # avgörs numera av Tailscales ACL:er.
+
+
+@app.route("/users/bjud-in", methods=["POST"])
+def bjud_in():
+    """Lägg till adressen OCH skapa en inbjudan att lämna över för hand.
+
+    Finns för att mejlvägen kan vara ur funktion — utan verifierad avsändar-
+    domän vägrar Resend alla mottagare utom kontots egen adress, och då går
+    det annars inte att släppa in någon alls.
+    """
+    if not ar_admin():
+        return redirect(url_for("home"))
+    epost = request.form.get("epost", "").strip().lower()
+    if "@" not in epost:
+        return redirect(url_for("users_sida"))
+    users = las_anvandare()
+    if epost not in users:
+        users[epost] = {"epost": epost, "admin": False}
+        spara_anvandare(users)
+    token, kod = skapa_inbjudan(epost, session.get("epost", ""))
+    app.logger.info("tunnelo: inbjudan skapad for %s av %s",
+                    epost, session.get("epost"))
+    # Länk och kod visas EN gång, direkt i svaret. De ligger bara hashade på
+    # disk och kan alltså inte plockas fram igen — tappas de bort får man
+    # skapa en ny inbjudan.
+    return render_template(
+        "users.html", users=list(las_anvandare().values()),
+        jag=session.get("epost"),
+        ny_inbjudan={
+            "epost": epost,
+            "lank": f"{request.host_url.rstrip('/')}/inbjudan/{token}",
+            "kod": kod,
+            "dygn": INBJUDAN_GILTIGHET // 86400,
+        })
+
+
+@app.route("/inbjudan/<token>", methods=["GET", "POST"])
+def inbjudan(token):
+    """Lös in en inbjudan: länken öppnar sidan, koden låser upp den.
+
+    Till skillnad från magic-länken är den här med flit INTE bunden till
+    webbläsaren som begärde den — hela poängen är att den lämnas över till
+    någon annan. Koden är det som ersätter bindningen, så en länk som läcker
+    på vägen inte räcker för att komma in.
+    """
+    nyckel, post = hitta_inbjudan(token)
+    if not post:
+        return render_template("inbjudan.html", ogiltig=True)
+    fel = None
+    if request.method == "POST":
+        kod = request.form.get("kod", "").strip()
+        # compare_digest så svarstiden inte avslöjar hur många siffror som stämde.
+        if hmac.compare_digest(post["kod"], _hash(kod)):
+            epost = post["epost"]
+            bransk_inbjudan(nyckel)
+            anv = las_anvandare().get(epost)
+            if not anv:
+                # Adressen har tagits bort sedan inbjudan skapades.
+                return render_template("inbjudan.html", ogiltig=True)
+            app.logger.info("tunnelo: inbjudan inlost av %s ip=%s",
+                            epost, klient_ip())
+            return svara_inloggad(epost, anv.get("admin", False))
+        post["forsok"] = post.get("forsok", 0) + 1
+        if post["forsok"] >= INBJUDAN_MAX_FORSOK:
+            app.logger.warning("tunnelo: inbjudan brand efter %d felgissningar ip=%s",
+                               post["forsok"], klient_ip())
+            bransk_inbjudan(nyckel)
+            return render_template("inbjudan.html", ogiltig=True)
+        d = las_inbjudningar()
+        d[nyckel] = post
+        spara_inbjudningar(d)
+        app.logger.warning("tunnelo: fel inbjudningskod ip=%s", klient_ip())
+        fel = (f"Fel kod. {INBJUDAN_MAX_FORSOK - post['forsok']} försök kvar."
+               if lang_sv() else
+               f"Wrong code. {INBJUDAN_MAX_FORSOK - post['forsok']} attempts left.")
+    return render_template("inbjudan.html", epost=post["epost"], fel=fel)
 
 
 @app.route("/users/delete", methods=["POST"])
