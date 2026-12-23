@@ -27,14 +27,35 @@ use std::time::{Duration, Instant};
 /// det grövsta; den förlustfria stillbilden kommer strax efter.
 const PUTS: u8 = 1;
 const PUTS_PAUS: Duration = Duration::from_millis(40);
-/// Kortare än en blinkande textmarkör, annars blir en editor aldrig skarp.
+/// Så länge ska skärmen vara stilla innan den görs skarp. Kortare än en
+/// blinkande textmarkör, annars blir en editor aldrig skarp.
 const STILL_EFTER: Duration = Duration::from_millis(300);
+/// På en snabb lina: några bilders uppehåll. Var det för tidigt kostar det en
+/// portion, som ändå ligger kvar i klientens minne.
+const STILL_SNABBT: Duration = Duration::from_millis(60);
+/// Från så här många kbit/s räknas linan som snabb.
+const SNABB: u32 = 12_000;
 /// Så lång tid får en portion rutor ta på linan. Rör sig skärmen under tiden
 /// väntar videon som mest så här länge.
 const PORTION: Duration = Duration::from_millis(120);
 /// Så mycket får rutorna kosta i längden. Över det är videon billigare, till
-/// exempel när ett fönster dras. Halva linan är också ett tak.
+/// exempel när ett fönster dras. Halva linan är också ett tak. Finns det gott
+/// om plats är det skarpa värt mer, men högst en tredjedel av linan.
 const DIREKT_KBIT: u32 = 3_000;
+const DIREKT_SNABB: u32 = 20_000;
+/// Tar rutorna längre än så att räkna fram, bild efter bild, flyter video bättre.
+const DIREKT_TID: f64 = 15.0;
+
+/// GNOME ritar bara om det som ändrats, och lämnar ibland rester efter fönster.
+/// När det varit lugnt så här länge begärs en hel omritning, och klienten får
+/// en kontrollsumma att jämföra sin bild med.
+const LUGNT: Duration = Duration::from_millis(400);
+/// Så ofta som mest, till exempel när en textmarkör blinkar.
+const GRANSKA_GLEST: Duration = Duration::from_secs(2);
+/// Så sällan som minst när något rör sig hela tiden.
+const GRANSKA_OFTA: Duration = Duration::from_secs(3);
+/// Så länge får omritningen på sig innan kontrollsumman räknas.
+const OMRITNING: Duration = Duration::from_millis(150);
 
 pub struct Klient {
     pub id: u64,
@@ -66,7 +87,8 @@ struct Inre {
     still_nr: u32,
     still_ram: Option<Ram>,
     /// Storleken på rutmeddelanden som klienten inte kvitterat.
-    rut_ute: VecDeque<usize>,
+    /// Med tiden den skickades och allt som då var på väg.
+    rut_ute: VecDeque<(usize, Instant, usize)>,
     /// Klienten visar, eller får strax, exakt det `rutor` tror.
     direkt: bool,
     /// En skärmbild är på väg tillbaka från grafikkortet.
@@ -77,6 +99,13 @@ struct Inre {
     nr: u32,
     i_kodaren: VecDeque<u32>,
     vill_nyckel: bool,
+    omrita: Option<Box<dyn Fn() + Send>>,
+    /// Bilden har ändrats sedan senaste granskningen.
+    ogranskad: bool,
+    granskad: Instant,
+    /// Omritningen är begärd; kontrollsumman ska räknas därefter.
+    facit_vid: Option<Instant>,
+    vill_facit: bool,
     pts: u64,
     rakna: Rakna,
 }
@@ -90,20 +119,38 @@ pub struct Rakna {
     pub direkt: u64,
 }
 
+impl Inre {
+    fn rutor_ut(&mut self, b: Vec<u8>) {
+        let ute = b.len() + self.rut_ute.iter().map(|r| r.0).sum::<usize>();
+        self.rut_ute.push_back((b.len(), Instant::now(), ute));
+        if let Some(k) = &self.klient {
+            let _ = k.ut.send(b);
+        }
+    }
+}
+
 /// Hur mycket rutorna får kosta. Fylls på med tiden, så att en enstaka stor
 /// ändring går igenom men inte en ström av dem.
 struct Kvot {
     byte: f64,
     tid: Instant,
+    /// Räknetid per bild i ms, utjämnad över en pågående rörelse.
+    ms: f64,
 }
 
 impl Kvot {
     fn rymmer(&mut self, pris: usize, kbit: u32, nu: Instant) -> bool {
         let tak = kbit as f64 * PORTION.as_millis() as f64 / 8.0;
-        let takt = DIREKT_KBIT.min(kbit / 2) as f64 * 125.0;
+        let takt = DIREKT_KBIT.min(kbit / 2).max((kbit / 3).min(DIREKT_SNABB)) as f64 * 125.0;
         self.byte = (self.byte + (nu - self.tid).as_secs_f64() * takt).min(tak);
+        if nu - self.tid > Duration::from_millis(200) {
+            self.ms = 0.0;
+        }
         self.tid = nu;
-        pris as f64 <= self.byte
+        pris as f64 <= self.byte && self.ms <= DIREKT_TID
+    }
+    fn tog(&mut self, tid: Duration) {
+        self.ms = self.ms * 0.8 + tid.as_secs_f64() * 200.0;
     }
 }
 
@@ -135,7 +182,8 @@ impl Strom {
         let s = Strom(Arc::new((
             Mutex::new(Inre {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu, putsat: PUTS,
-                pushad: nu, still: true, still_nr: 0, still_ram: None, rut_ute: VecDeque::new(), direkt: false, laser: false, glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true, pts: 0, rakna: Rakna::default(),
+                pushad: nu, still: true, still_nr: 0, still_ram: None, rut_ute: VecDeque::new(), direkt: false, laser: false, glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
+                omrita: None, ogranskad: true, granskad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
             }),
             Condvar::new(),
         )));
@@ -319,11 +367,23 @@ impl Strom {
         let (m, cv) = &*self.0;
         let mut minne = Rutminne::ny();
         let mut per_ruta = 3000;
-        let mut kvot = Kvot { byte: 0.0, tid: Instant::now() };
+        let mut kvot = Kvot { byte: 0.0, tid: Instant::now(), ms: 0.0 };
         loop {
             let (ram, nr, direkt) = {
-                let mut i = cv.wait_while(m.lock().unwrap(), |i| i.still_ram.is_none()).unwrap();
-                (i.still_ram.take().unwrap(), i.still_nr, i.direkt)
+                let mut i = cv.wait_while(m.lock().unwrap(), |i| i.still_ram.is_none() && !i.vill_facit).unwrap();
+                if std::mem::take(&mut i.vill_facit) && i.still_ram.is_none() {
+                    // `direkt` och inget på väg: minnet är det klienten ska visa.
+                    let nr = i.still_nr;
+                    drop(i);
+                    let facit = minne.facit(nr).koda();
+                    let i = m.lock().unwrap();
+                    if let Some(k) = i.klient.as_ref().filter(|_| i.direkt && !i.glom) {
+                        let _ = k.ut.send(facit);
+                    }
+                    continue;
+                }
+                let Some(ram) = i.still_ram.take() else { continue };
+                (ram, i.still_nr, i.direkt)
             };
             cv.notify_all(); // nästa bild kan läsas medan den här räknas
             if direkt {
@@ -340,7 +400,7 @@ impl Strom {
                     minne = Rutminne::ny();
                     sok = false;
                 }
-                let kbit = m.lock().unwrap().flode.kbit as usize;
+                let kbit = m.lock().unwrap().flode.lina() as usize;
                 let max = (kbit * PORTION.as_millis() as usize / 8 / per_ruta).clamp(4, 512);
                 let s = match minne.nasta(&ram, max, std::mem::take(&mut sok)) {
                     Ok(s) => s,
@@ -368,17 +428,14 @@ impl Strom {
                     break;
                 }
                 i.rakna.still += b.len() as u64;
-                i.rut_ute.push_back(b.len());
-                if let Some(k) = &i.klient {
-                    let _ = k.ut.send(b);
-                }
+                i.rutor_ut(b);
                 if s.kvar == 0 && i.still && i.still_nr == nr && !i.vill_nyckel {
                     i.direkt = true;
                     cv.notify_all();
                     break;
                 }
                 let aktuell = |i: &Inre| i.still && i.still_nr == nr && !i.ny && i.klient.is_some();
-                let (mut i, tid) = cv.wait_timeout_while(i, Duration::from_secs(10), |i| !i.rut_ute.is_empty() && !i.glom && i.klient.is_some()).unwrap();
+                let (mut i, tid) = cv.wait_timeout_while(i, Duration::from_secs(10), |i| i.rut_ute.len() > 1 && !i.glom && i.klient.is_some()).unwrap();
                 if tid.timed_out() {
                     i.rut_ute.clear();
                 }
@@ -392,13 +449,14 @@ impl Strom {
     /// En skärmbild som rutor, utan video. Ryms den inte i kvoten är det bara
     /// planen som kastas, och videon tar över.
     fn direkt(&self, minne: &mut Rutminne, kvot: &mut Kvot, ram: &Ram, nr: u32) -> Result<(), Fel> {
+        let borjan = Instant::now();
         let plan = minne.planera(ram, true);
         if plan.tom() {
             return Ok(());
         }
         let pris = plan.pris()?;
         let far = self.med(|i| {
-            let far = i.direkt && !i.glom && kvot.rymmer(pris, i.flode.kbit, Instant::now());
+            let far = i.direkt && !i.glom && kvot.rymmer(pris, i.flode.lina(), Instant::now());
             if !far && i.direkt {
                 (i.direkt, i.still, i.ny, i.still_ram, i.andrad) = (false, false, true, None, Instant::now());
             }
@@ -413,6 +471,7 @@ impl Strom {
         }
         let b = medd.koda();
         kvot.byte -= b.len() as f64;
+        kvot.tog(borjan.elapsed());
         self.med(|i| {
             // Minnet har räknat med rutorna. Bara en ny klient slipper dem.
             if i.glom {
@@ -420,10 +479,8 @@ impl Strom {
             }
             i.rakna.still += b.len() as u64;
             i.rakna.direkt += 1;
-            i.rut_ute.push_back(b.len());
-            if let Some(k) = &i.klient {
-                let _ = k.ut.send(b);
-            }
+            i.ogranskad = true;
+            i.rutor_ut(b);
         });
         Ok(())
     }
@@ -435,10 +492,13 @@ impl Strom {
             let nu = Instant::now();
             let aktiv = i.klient.as_ref().is_some_and(|k| !k.paus) && i.ror.is_some() && i.senast.is_some();
             let mut vanta = Duration::from_secs(5);
+            if aktiv {
+                vanta = self.granska(&mut i, nu);
+            }
             if aktiv && i.direkt && !i.vill_nyckel {
                 // Flera får vara på väg, annars styr linans svarstid takten.
-                let ute: usize = i.rut_ute.iter().sum();
-                let ryms = i.flode.kbit as usize * (PORTION + i.flode.rtt).as_millis() as usize / 8;
+                let ute: usize = i.rut_ute.iter().map(|r| r.0).sum();
+                let ryms = i.flode.lina() as usize * (PORTION + i.flode.rtt).as_millis() as usize / 8;
                 let plats = i.rut_ute.is_empty() || i.rut_ute.len() < i.flode.fonster() && ute < ryms;
                 if i.ny && !i.laser && i.still_ram.is_none() && plats {
                     i.ny = false;
@@ -446,24 +506,62 @@ impl Strom {
                     continue;
                 }
             } else if aktiv {
+                let snabb = i.flode.lina() >= SNABB;
+                if snabb {
+                    i.putsat = PUTS; // den skarpa bilden är framme lika fort
+                }
+                let still_efter = if snabb { STILL_SNABBT } else { STILL_EFTER };
                 let puts = i.putsat < PUTS && nu - i.pushad >= PUTS_PAUS;
                 if (i.ny || i.vill_nyckel || puts) && i.flode.plats() {
                     self.koda(&mut i, nu);
                     continue;
                 }
                 if i.putsat < PUTS {
-                    vanta = PUTS_PAUS;
+                    vanta = vanta.min(PUTS_PAUS);
                 } else if !i.still {
                     let sedan = nu - i.andrad;
-                    if sedan >= STILL_EFTER {
+                    if sedan >= still_efter {
                         self.las_skarm(&mut i);
                     } else {
-                        vanta = STILL_EFTER - sedan;
+                        vanta = vanta.min(still_efter - sedan);
                     }
                 }
             }
             i = cv.wait_timeout(i, vanta).unwrap().0;
         }
+    }
+
+    /// Ser till att det klienten visar är hela sanningen. Returnerar hur länge
+    /// det dröjer till nästa steg.
+    fn granska(&self, i: &mut Inre, nu: Instant) -> Duration {
+        let vila = i.direkt && !i.ny && !i.laser && i.still_ram.is_none() && i.rut_ute.is_empty();
+        if let Some(t) = i.facit_vid {
+            if nu < t {
+                return t - nu;
+            }
+            if vila {
+                (i.facit_vid, i.vill_facit) = (None, true);
+                self.0 .1.notify_all();
+            } else if !i.direkt {
+                i.facit_vid = None; // videon tog över; det blir en ny granskning
+            }
+        }
+        if !i.ogranskad {
+            return Duration::from_secs(5);
+        }
+        let lugn = if vila { i.andrad + LUGNT } else { nu + GRANSKA_OFTA };
+        let nar = lugn.max(i.granskad + GRANSKA_GLEST).min(i.granskad + GRANSKA_OFTA);
+        if nu < nar {
+            return nar - nu;
+        }
+        i.granskad = nu;
+        i.facit_vid = Some(nu + OMRITNING);
+        // Mitt i en rörelse räcker det inte: då granskas slutbilden också.
+        i.ogranskad = !vila;
+        if let Some(f) = &i.omrita {
+            f();
+        }
+        OMRITNING
     }
 
     /// Hämtar skärmen från grafikkortet till `rutor`.
@@ -483,6 +581,7 @@ impl Strom {
             i.putsat += 1;
         }
         i.pushad = nu;
+        i.ogranskad = true;
         i.still = false; // den nya videobilden ritas över stillbilden
         let nr = i.nr;
         i.nr = i.nr.wrapping_add(1);
@@ -525,6 +624,7 @@ impl Strom {
             i.klient = Some(k);
             i.glom = true;
             i.minne = minne;
+            i.ogranskad = true;
             i.direkt = false;
             i.rut_ute.clear();
             i.putsat = 0;
@@ -562,8 +662,15 @@ impl Strom {
             }
         });
     }
+    pub fn satt_omritare(&self, f: Box<dyn Fn() + Send>) {
+        self.med(|i| i.omrita = Some(f));
+    }
     pub fn rut_kvitto(&self) {
-        self.med(|i| i.rut_ute.pop_front());
+        self.med(|i| {
+            if let Some((_, nar, ute)) = i.rut_ute.pop_front() {
+                i.flode.rutor_framme(ute, nar.elapsed());
+            }
+        });
     }
     pub fn glom_rutor(&self) {
         self.med(|i| {
@@ -597,11 +704,11 @@ mod prov {
     use super::*;
 
     #[test]
-    fn kvoten_slapper_rullning_men_inte_fonsterdrag() {
+    fn kvoten_foljer_linan() {
         let t = Instant::now();
         let bild = Duration::from_micros(16_667);
         let hur_lange = |pris: usize, kbit| {
-            let mut k = Kvot { byte: 0.0, tid: t };
+            let mut k = Kvot { byte: 0.0, tid: t, ms: 0.0 };
             k.rymmer(0, kbit, t + Duration::from_secs(2));
             (0..600).take_while(|n| {
                 let ok = k.rymmer(pris, kbit, t + Duration::from_secs(2) + bild * *n);
@@ -610,7 +717,9 @@ mod prov {
             }).count()
         };
         assert_eq!(hur_lange(3_000, 5_000), 600);
-        assert!(hur_lange(14_000, 25_000) < 60);
+        // Ett fönster som dras: skarpt på en snabb lina, annars video.
+        assert_eq!(hur_lange(14_000, 100_000), 600);
+        assert!(hur_lange(14_000, 5_000) < 60);
         // En enstaka stor ändring går, men aldrig mer än linan hinner svälja.
         assert!(hur_lange(60_000, 5_000) >= 1);
         assert_eq!(hur_lange(60_000, 800), 0);

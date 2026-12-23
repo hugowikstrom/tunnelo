@@ -9,7 +9,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -30,6 +30,9 @@ pub enum TillKlient {
     Hejda(String),
     /// Muspekarens form och träffpunkt i bildpunkter. Tom PNG: pekaren är gömd.
     Pekare { x: u16, y: u16, png: Vec<u8> },
+    /// Så här ska hela bilden se ut efter meddelande `serie`, se `rutor::summa`.
+    /// Klienten jämför med det den faktiskt visar.
+    Facit { efter: u32, id: u32, serie: u32, summa: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +119,9 @@ impl TillKlient {
             Pong(t) => med(6, &[&t.to_le_bytes()]),
             Hejda(t) => med(7, &[t.as_bytes()]),
             Pekare { x, y, png } => med(8, &[&x.to_le_bytes(), &y.to_le_bytes(), png]),
+            Facit { efter, id, serie, summa } => {
+                med(9, &[&efter.to_le_bytes(), &id.to_le_bytes(), &serie.to_le_bytes(), &summa.to_le_bytes()])
+            }
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -132,6 +138,7 @@ impl TillKlient {
             6 => Pong(l.u32()?),
             7 => Hejda(l.text()?),
             8 => Pekare { x: l.u16()?, y: l.u16()?, png: l.rest() },
+            9 => Facit { efter: l.u32()?, id: l.u32()?, serie: l.u32()?, summa: l.u32()? as u64 | (l.u32()? as u64) << 32 },
             _ => return None,
         })
     }
@@ -233,6 +240,7 @@ mod prov {
             T::Pong(1),
             T::Hejda("tagen".into()),
             T::Pekare { x: 4, y: 7, png: vec![1] },
+            T::Facit { efter: 1, id: 2, serie: 3, summa: 0x0123_4567_89ab_cdef },
         ] {
             assert_eq!(T::avkoda(&m.koda()), Some(m));
         }

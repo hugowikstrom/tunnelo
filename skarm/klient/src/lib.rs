@@ -30,7 +30,8 @@ struct App {
     vantar_nyckel: Cell<bool>,
     vantar_forsta: Cell<bool>,
     rutor: rutor::Rutor,
-    ritad: Cell<u32>,
+    /// Senaste videobilden på duken i den här anslutningen.
+    ritad: Cell<Option<u32>>,
     bilder: Cell<u32>,
     byte: Cell<f64>,
     senast_hord: Cell<f64>,
@@ -86,6 +87,7 @@ impl App {
                 }
             }
             Some(m @ TillKlient::Rutor { .. }) => self.rutor.ta(self, m),
+            Some(TillKlient::Facit { efter, id, serie, summa }) => self.rutor.facit(self, efter, (id, serie), summa),
             Some(TillKlient::Ljud(d)) => {
                 if let Some(l) = &*self.ljud.borrow() {
                     l.paket(&d);
@@ -177,7 +179,7 @@ impl App {
         self.matt(f.display_width(), f.display_height());
         let _ = self.ctx.draw_image_with_video_frame(f, 0.0, 0.0);
         self.rutor.duken_andrad();
-        self.ritad.set(nr);
+        self.ritad.set(Some(nr));
         self.rutor.efter_video(self);
         if self.vantar_forsta.replace(false) {
             self.beratta("bild", "");
@@ -383,7 +385,8 @@ impl Skarm {
     pub fn new(canvas: HtmlCanvasElement, beratta: js_sys::Function) -> Result<Skarm, JsValue> {
         let val = js_sys::Object::new();
         js_sys::Reflect::set(&val, &"alpha".into(), &false.into())?;
-        js_sys::Reflect::set(&val, &"desynchronized".into(), &true.into())?;
+        // Inte "desynchronized": då visas duken förbi webbläsarens vanliga väg,
+        // och ändringar i bara en del av den är inte säkra att synas.
         let ctx = canvas.get_context_with_context_options("2d", &val)?.ok_or("ingen 2d-yta")?.unchecked_into();
         let a = Rc::new(App {
             canvas: canvas.clone(),
@@ -394,7 +397,7 @@ impl Skarm {
             vantar_nyckel: Cell::new(true),
             vantar_forsta: Cell::new(true),
             rutor: Default::default(),
-            ritad: Cell::new(0),
+            ritad: Cell::new(None),
             bilder: Cell::new(0),
             byte: Cell::new(0.0),
             senast_hord: Cell::new(0.0),
@@ -418,6 +421,14 @@ impl Skarm {
         }
         let b = a.clone();
         lyssna(&canvas, "wheel", move |e: WheelEvent| b.hjul(&e));
+        let b = a.clone();
+        lyssna(&canvas, "contextrestored", move |_: Event| b.rutor.kontrollera(&b));
+        let b = a.clone();
+        lyssna(&w.document().unwrap(), "visibilitychange", move |_: Event| {
+            if !window().unwrap().document().unwrap().hidden() {
+                b.rutor.kontrollera(&b);
+            }
+        });
         lyssna(&canvas, "contextmenu", |e: Event| e.prevent_default());
         let b = a.clone();
         lyssna(&w, "blur", move |_: Event| b.slapp());
@@ -444,6 +455,8 @@ impl Skarm {
         let a = self.0.clone();
         let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| {
             let (bredd, hojd, skala100) = a.onskad.get();
+            // Agenten kan ha startat om och räknar då bilderna från noll.
+            a.ritad.set(None);
             a.rutor.glom_vantande();
             a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage() });
             a.beratta("ansluten", "");

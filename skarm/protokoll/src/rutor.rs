@@ -66,6 +66,22 @@ impl Ram {
     }
 }
 
+/// Kontrollsumma över en hel bild, som R, G, B, 255. Fyra spår i bredd håller
+/// den under ett par millisekunder även i webbläsaren.
+pub fn summa(px: &[u32]) -> u64 {
+    const P: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut s = [1u64, 2, 3, 4];
+    let blanda = |s: u64, p: u32| (s ^ p as u64).wrapping_mul(P).rotate_left(29);
+    let mut delar = px.chunks_exact(4);
+    for d in &mut delar {
+        for i in 0..4 {
+            s[i] = blanda(s[i], d[i]);
+        }
+    }
+    let s = s.into_iter().fold(px.len() as u64, |a, b| (a ^ b).wrapping_mul(P).rotate_left(31));
+    delar.remainder().iter().fold(s, |a, p| blanda(a, *p))
+}
+
 pub fn i_mask(m: &[u8], i: usize) -> bool {
     m[i / 8] >> (i % 8) & 1 == 1
 }

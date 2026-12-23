@@ -117,6 +117,11 @@ impl Rutminne {
         (self.id, self.serie)
     }
 
+    /// Hela bilden som klienten har den, enligt oss.
+    pub fn facit(&self, efter: u32) -> TillKlient {
+        TillKlient::Facit { efter, id: self.id, serie: self.serie, summa: protokoll::rutor::summa(&self.forra.px) }
+    }
+
     /// Nästa meddelande för att visa `ram`, med högst `max` nya rutor.
     /// `sok` letar efter flyttat innehåll och behövs bara första gången per bild.
     pub fn nasta(&mut self, ram: &Ram, max: usize, sok: bool) -> io::Result<Svar> {

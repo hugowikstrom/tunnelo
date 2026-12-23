@@ -51,6 +51,16 @@ Text som skrivs eller rullas är därför skarp hela tiden. Blir rutorna för dy
 (film, långa fönsterdrag) tar videon över tills skärmen stannat, se `Kvot` i
 `agent/src/strom.rs`.
 
+Agenten mäter linan på de skarpa portionernas kvitton. På en snabb lina används
+rutor även när fönster flyttas, och efter video blir bilden skarp efter 60 ms
+stillhet i stället för 300.
+
+GNOME ritar bara om det som ändrats och lämnar ibland rester efter fönster. När
+det lugnat sig, och minst var tredje sekund i rörelse, begär agenten därför en hel
+omritning. Sedan skickas en kontrollsumma (`Facit`). Webbläsaren jämför den med
+punkterna på duken, målar om vid avvikelse och hämtar allt på nytt om även minnet
+är fel.
+
 Bilden visas alltid punkt för punkt, aldrig utdragen: måtten i `matt()` i
 `skarm_session.html` går jämnt upp i GNOME:s skala, och blir det några punkter
 över är de svarta. Menyn "Storlek" ändrar skalan på skrivbordet.

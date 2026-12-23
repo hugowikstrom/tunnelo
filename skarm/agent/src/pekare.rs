@@ -19,15 +19,20 @@ const MAX: u32 = 384;
 /// "Drivrutinen väljer upplägg", ur drm_fourcc.h.
 const MODIFIER_INVALID: i64 = 0x00ff_ffff_ffff_ffff;
 
+enum Order {
+    Stopp,
+    Omrita,
+}
+
 pub struct Pekare {
-    stopp: pw::channel::Sender<()>,
+    order: pw::channel::Sender<Order>,
     m: Mutter,
     session: String,
 }
 
 impl Drop for Pekare {
     fn drop(&mut self) {
-        let _ = self.stopp.send(());
+        let _ = self.order.send(Order::Stopp);
         self.m.stoppa_fangst(&self.session);
     }
 }
@@ -35,13 +40,23 @@ impl Drop for Pekare {
 impl Pekare {
     pub fn starta(m: &Mutter, ny: impl Fn(TillKlient) + Send + 'static) -> Result<Self, Fel> {
         let (session, nod) = m.fanga_pekare()?;
-        let (stopp, rx) = pw::channel::channel();
+        let (order, rx) = pw::channel::channel();
         std::thread::Builder::new().name("pekare".into()).spawn(move || {
             if let Err(e) = las(nod, rx, ny) {
                 eprintln!("pekare: {e}");
             }
         })?;
-        Ok(Pekare { stopp, m: m.clone(), session })
+        Ok(Pekare { order, m: m.clone(), session })
+    }
+
+    /// Får GNOME att rita om hela skärmen. Annars ritas bara det som ändrats,
+    /// och då kan rester av stängda och flyttade fönster bli kvar. Mutter gör
+    /// det när en ström mot skärmen startar, så vår pausas och startas.
+    pub fn omritare(&self) -> impl Fn() + Send + 'static {
+        let order = self.order.clone();
+        move || {
+            let _ = order.send(Order::Omrita);
+        }
     }
 }
 
@@ -99,16 +114,23 @@ fn metadata() -> Result<Vec<u8>, Fel> {
     })
 }
 
-fn las(nod: u32, rx: pw::channel::Receiver<()>, ny: impl Fn(TillKlient) + 'static) -> Result<(), Fel> {
+fn las(nod: u32, rx: pw::channel::Receiver<Order>, ny: impl Fn(TillKlient) + 'static) -> Result<(), Fel> {
     pw::init();
     let slinga = pw::main_loop::MainLoopRc::new(None)?;
-    let s = slinga.clone();
-    let _rx = rx.attach(slinga.loop_(), move |_| s.quit());
     let karna = pw::context::ContextRc::new(&slinga, None)?.connect_rc(None)?;
-    let strom = pw::stream::StreamBox::new(&karna, "tunnelo-pekare", pw::properties::properties! {
+    let strom = pw::stream::StreamRc::new(karna.clone(), "tunnelo-pekare", pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Video",
         *pw::keys::MEDIA_CATEGORY => "Capture",
     })?;
+    let (s, st) = (slinga.clone(), strom.clone());
+    let _rx = rx.attach(slinga.loop_(), move |o| match o {
+        Order::Stopp => s.quit(),
+        Order::Omrita => {
+            if let Err(e) = st.set_active(false).and_then(|_| st.set_active(true)) {
+                eprintln!("omritning: {e}");
+            }
+        }
+    });
     let s = slinga.clone();
     let mut senast = None;
     let _lyssnare = strom

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub const LAGST: u32 = 800;
 pub const HOGST: u32 = 25_000;
 const START: u32 = 5_000;
+const LINA_HOGST: u32 = 100_000;
 /// Så mycket extra väntan som tyder på att köer byggs upp.
 const KO: Duration = Duration::from_millis(45);
 
@@ -23,6 +24,8 @@ pub struct Flode {
     bas_sedan: Instant,
     pub rtt: Duration,
     pub kbit: u32,
+    /// Uppmätt hastighet på linan. `kbit` är bara vad videon behövt hittills.
+    lina: Option<u32>,
     andrad: Instant,
     /// Var fönstret fullt sedan sist? Utan det säger en låg fördröjning inget
     /// om att linan tål mer.
@@ -40,11 +43,34 @@ impl Flode {
             bas_sedan: nu,
             rtt: Duration::ZERO,
             kbit: START,
+            lina: None,
             andrad: nu,
             pressad: false,
             bilder: 0,
             byte: 0,
         }
+    }
+
+    /// Vad linan tål, i kbit/s.
+    pub fn lina(&self) -> u32 {
+        self.lina.unwrap_or(self.kbit)
+    }
+
+    /// En skarp portion är framme. `byte` är allt som var på väg när den
+    /// skickades, med den själv. Små säger inget: de drunknar i svarstiden.
+    pub fn rutor_framme(&mut self, byte: usize, tid: Duration) {
+        if byte < 16_000 {
+            return;
+        }
+        let tid = tid.saturating_sub(self.bas.unwrap_or_default()).max(Duration::from_millis(1));
+        let nytt = (byte as f64 * 0.008 / tid.as_secs_f64()).clamp(LAGST as f64, LINA_HOGST as f64) as u32;
+        // Tidtagningen rymmer även webbläsarens arbete, så den gissar hellre
+        // för lågt än för högt. Därför väger en högre siffra tyngre.
+        self.lina = Some(match self.lina {
+            Some(l) if nytt < l => ((l as u64 * 3 + nytt as u64) / 4) as u32,
+            Some(l) => ((l as u64 + nytt as u64) / 2) as u32,
+            None => nytt,
+        });
     }
 
     /// Bilder som får vara på väg: tillräckligt för 60 b/s över linans
@@ -103,6 +129,7 @@ impl Flode {
         let forr = self.kbit;
         if ko > KO && nu - self.andrad > Duration::from_millis(400) {
             self.kbit = (self.kbit * 6 / 10).max(LAGST);
+            self.lina = self.lina.map(|l| (l * 6 / 10).max(LAGST));
             (self.bilder, self.byte) = (0, 0);
             self.andrad = nu;
         } else if ko < KO / 2 && self.bilder >= 20 && nu - self.andrad > Duration::from_millis(1500) {
@@ -185,6 +212,23 @@ mod prov {
             f.kvitto(nr, nu);
         }
         assert!(f.kbit > LAGST, "fastnade i botten");
+    }
+
+    #[test]
+    fn linan_mats_pa_stora_portioner() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        assert_eq!(f.lina(), START);
+        f.skickad(0, t);
+        f.kvitto(0, t + ms(20));
+        f.rutor_framme(500, ms(21)); // för liten för att säga något
+        assert_eq!(f.lina(), START);
+        f.rutor_framme(100_000, ms(40)); // 100 kB på 20 ms = 40 Mbit/s
+        assert_eq!(f.lina(), 40_000);
+        for _ in 0..20 {
+            f.rutor_framme(100_000, ms(820)); // 1 Mbit/s
+        }
+        assert!(f.lina() < 1_300, "{}", f.lina());
     }
 
     #[test]

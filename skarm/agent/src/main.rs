@@ -50,8 +50,10 @@ fn anpassa(s: &Strom, m: &Mutter, bredd: u16, hojd: u16, skala100: u16) -> f64 {
 }
 
 fn pekare(s: &Strom, m: &Mutter) -> Option<pekare::Pekare> {
-    let s = s.clone();
-    pekare::Pekare::starta(m, move |p| s.skicka(p)).inspect_err(|e| eprintln!("pekare: {e}")).ok()
+    let t = s.clone();
+    let p = pekare::Pekare::starta(m, move |p| t.skicka(p)).inspect_err(|e| eprintln!("pekare: {e}")).ok()?;
+    s.satt_omritare(Box::new(p.omritare()));
+    Some(p)
 }
 
 fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel> {
