@@ -101,7 +101,14 @@ function matt(){
   let steg = skala * 4;
   while(steg % 2 === 0 && steg > skala) steg /= 2;
   if(steg % 2) steg *= 2;
-  const jamn = (v) => Math.floor(v * tathet / steg + 1e-6) * steg;
+  // Webbläsaren avrundar mått till 1/64 CSS-punkt, och telefoner blandar då
+  // ihop grannpunkter. Finns ett mått strax under som går jämnt ut tas det.
+  const helt = (v) => { const x = v / dpr() * 64; return Math.abs(x - Math.round(x)) < 1e-3; };
+  const jamn = (v) => {
+    const mest = Math.floor(v * tathet / steg + 1e-6) * steg;
+    if(tathet === 1) for(let n = mest; n > mest - 64; n -= steg) if(helt(n)) return n;
+    return mest;
+  };
   return {b: jamn(yb), h: jamn(yh), skala: Math.round(skala * 100), css: 1 / (dpr() * tathet)};
 }
 const onskat = () => { const m = matt(); return [m.b, m.h, m.skala]; };
