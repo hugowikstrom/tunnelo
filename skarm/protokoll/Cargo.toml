@@ -2,3 +2,8 @@
 name = "protokoll"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+# C-biblioteket även i webbläsaren: ruzstd lämnar inte ut det senaste förrän
+# minnesfönstret är fullt, och går därför inte att använda till direktvisning.
+zstd = { version = "0.14", default-features = false }

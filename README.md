@@ -31,7 +31,7 @@ användaren ladda om.
 Prova: `skarm/agent/prov.py` mäter agenten utan webbläsare, och
 `python -m unittest test_skarm test_central_auth` i `server/` kör servertesterna.
 
-Beroenden utöver Rust: `gstreamer1.0-plugins-bad` (VA-kodaren),
+Beroenden utöver Rust: `clang` (zstd till WebAssembly), `gstreamer1.0-plugins-bad` (VA-kodaren),
 `gstreamer1.0-pipewire`, `libgstreamer1.0-dev`,
 `libgstreamer-plugins-base1.0-dev`, `libpipewire-0.3-dev`, `wasm-bindgen-cli` 0.2.130 och `binaryen`.
 
@@ -40,9 +40,11 @@ läses ur en egen PipeWire-ström (`agent/src/pekare.rs`). Fungerar den inte syn
 webbläsarens vanliga pil.
 
 När skärmen stått still i 0,3 s ersätts videon av en förlustfri bild ur ett
-gemensamt rutminne (`agent/src/rutor.rs`, `klient/src/rutor.rs`). Rutor som
-klienten redan har skickas som nummer, flyttat innehåll som en kopiering, och
-bara resten som bild. Tappar webbläsaren minnet börjar båda om från tomt.
+gemensamt rutminne (`agent/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända
+rutor skickas som nummer, flyttat innehåll som en kopiering, och i rutor som
+liknar något tidigare bara punkterna som skiljer. Resten går genom en zstd-ström
+där de senaste 8 MB är ordbok. Minnet fortsätter efter ett kort avbrott. Stämmer
+det inte börjar båda om från tomt.
 
 Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
 pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en

@@ -29,7 +29,7 @@ struct App {
     /// Hoppar över allt till nästa nyckelbild.
     vantar_nyckel: Cell<bool>,
     vantar_forsta: Cell<bool>,
-    rutor: Rc<rutor::Rutor>,
+    rutor: rutor::Rutor,
     ritad: Cell<u32>,
     bilder: Cell<u32>,
     byte: Cell<f64>,
@@ -392,7 +392,7 @@ impl Skarm {
             avkodare: Default::default(),
             vantar_nyckel: Cell::new(true),
             vantar_forsta: Cell::new(true),
-            rutor: Rc::new(rutor::Rutor::ny()?),
+            rutor: Default::default(),
             ritad: Cell::new(0),
             bilder: Cell::new(0),
             byte: Cell::new(0.0),
@@ -406,7 +406,6 @@ impl Skarm {
             ljud: Default::default(),
             pekare: Default::default(),
         });
-        a.rutor.vakta(&a);
         let w = window().unwrap();
         for ner in [true, false] {
             let b = a.clone();
@@ -444,7 +443,8 @@ impl Skarm {
         let a = self.0.clone();
         let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| {
             let (bredd, hojd, skala100) = a.onskad.get();
-            a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100 });
+            a.rutor.glom_vantande();
+            a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage() });
             a.beratta("ansluten", "");
         });
         let a = self.0.clone();

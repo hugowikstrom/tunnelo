@@ -1,60 +1,40 @@
 //! Rutminnet: den skarpa stillbilden utan att skicka samma sak två gånger.
 //!
 //! Skärmen delas i rutor. Klienten har ett förråd med numrerade platser, och
-//! det är agenten som bestämmer vad som ligger var. En ruta som redan finns
-//! kostar två byte. En som flyttats, till exempel i ett fönster som dragits,
-//! hittas i förra stillbilden och kopieras därifrån. Bara resten skickas.
+//! det är agenten som bestämmer vad som ligger var. För varje ruta väljs det
+//! billigaste som går:
+//!
+//! 1. den finns i förrådet: bara numret
+//! 2. den har flyttats, till exempel i ett draget fönster: kopiera
+//! 3. den liknar något i förra bilden: kopiera och byt punkterna som skiljer
+//! 4. annars alla punkter
+//!
+//! Punkterna går genom en zstd-ström som aldrig börjar om, så allt som skickats
+//! nyss fungerar som ordbok. Formatet står i `protokoll::rutor`.
 //!
 //! Båda sidor gör samma sak med samma meddelanden i samma ordning, så de kan
-//! inte glida isär. Vid ny anslutning, eller om klienten tappat sitt minne,
-//! börjar båda om från tomt.
+//! inte glida isär. Meddelandena är numrerade. Kommer en klient tillbaka efter
+//! ett avbrott och har läst allt fortsätter minnet, annars börjar båda om.
 
-use protokoll::{TillKlient, ARK, PLATSER, RUTA, TOM};
+use protokoll::rutor::{Bitar, Ram, FOLJER, FONSTER, FORM, MASK, PLATSER, RUTA, TOM};
+use protokoll::TillKlient;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
+use std::io;
+use zstd::stream::raw::{CParameter, Encoder, InBuffer, Operation, OutBuffer};
 
-/// Bildpunkter som 0x00BBGGRR.
-#[derive(Clone, Default)]
-pub struct Ram {
-    pub b: usize,
-    pub h: usize,
-    pub px: Vec<u32>,
-}
+/// Uppmätt: 3 ger 10–25 % mer data, 19 är tio gånger långsammare.
+const NIVA: i32 = 9;
 
-impl Ram {
-    pub fn svart(b: usize, h: usize) -> Self {
-        Ram { b, h, px: vec![0; b * h] }
-    }
-    fn kolumner(&self) -> usize {
-        self.b.div_ceil(RUTA)
-    }
-    /// Rutan vid x,y. Det som sticker utanför är svart.
-    fn ruta(&self, x: usize, y: usize, ut: &mut [u32]) {
-        ut.fill(0);
-        let n = RUTA.min(self.b - x);
-        for r in 0..RUTA.min(self.h - y) {
-            let i = (y + r) * self.b + x;
-            ut[r * RUTA..r * RUTA + n].copy_from_slice(&self.px[i..i + n]);
-        }
-    }
-    fn lagg(&mut self, x: usize, y: usize, ruta: &[u32]) {
-        let n = RUTA.min(self.b - x);
-        for r in 0..RUTA.min(self.h - y) {
-            let i = (y + r) * self.b + x;
-            self.px[i..i + n].copy_from_slice(&ruta[r * RUTA..r * RUTA + n]);
-        }
-    }
-}
-
-#[derive(Default)]
 pub struct Rutminne {
+    id: u32,
+    serie: u32,
+    zstd: Option<Encoder<'static>>,
     /// Ruta → (plats, senast använd).
     platser: HashMap<u64, (u16, u32)>,
     lediga: Vec<u16>,
-    tid: u32,
     /// Klientens senaste stillbild, så långt den är känd.
     forra: Ram,
-    borja_om: bool,
 }
 
 pub struct Svar {
@@ -67,87 +47,165 @@ pub struct Svar {
     pub kopior: usize,
 }
 
-type Bitar = [u32; RUTA * RUTA];
+struct Saknad {
+    nyckel: u64,
+    bit: Box<Bitar>,
+    /// Platserna på skärmen där rutan ska in.
+    var: Vec<usize>,
+}
 
 impl Rutminne {
     pub fn ny() -> Self {
-        Rutminne { lediga: (0..PLATSER as u16).rev().collect(), borja_om: true, ..Default::default() }
+        // Slumpat, så att en klient aldrig förväxlar två minnen. 0 är "inget".
+        let id = RandomState::new().hash_one(0) as u32 | 1;
+        Rutminne {
+            id, serie: 0, zstd: None, platser: HashMap::new(), lediga: (0..PLATSER as u16).rev().collect(), forra: Ram::default(),
+        }
+    }
+    pub fn lage(&self) -> (u32, u32) {
+        (self.id, self.serie)
     }
 
     /// Nästa meddelande för att visa `ram`, med högst `max` nya rutor.
     /// `sok` letar efter flyttat innehåll och behövs bara första gången per bild.
-    pub fn nasta(&mut self, ram: &Ram, max: usize, sok: bool) -> Result<Svar, png::EncodingError> {
-        self.tid += 1;
+    pub fn nasta(&mut self, ram: &Ram, max: usize, sok: bool) -> io::Result<Svar> {
+        self.serie += 1;
         if (self.forra.b, self.forra.h) != (ram.b, ram.h) {
             self.forra = Ram::svart(ram.b, ram.h);
         }
         let kol = ram.kolumner();
-        let antal = kol * ram.h.div_ceil(RUTA);
-        let mut karta = vec![TOM; antal];
-        // Unika rutor som saknas, med platserna på skärmen där de ska in.
-        let mut saknas: Vec<(u64, Box<Bitar>, Vec<usize>)> = Vec::new();
+        let xy = |i: usize| (i % kol * RUTA, i / kol * RUTA);
+        let mut karta = vec![TOM; ram.antal()];
+        let mut saknas: Vec<Saknad> = Vec::new();
         let mut sedda: HashMap<u64, usize> = HashMap::new();
         let mut bit: Bitar = [0; RUTA * RUTA];
         for (i, k) in karta.iter_mut().enumerate() {
-            ram.ruta(i % kol * RUTA, i / kol * RUTA, &mut bit);
+            let (x, y) = xy(i);
+            ram.ruta(x, y, &mut bit);
             let mut s = DefaultHasher::new();
             bit.hash(&mut s);
             let nyckel = s.finish();
             if let Some((plats, tid)) = self.platser.get_mut(&nyckel) {
-                *tid = self.tid;
+                *tid = self.serie;
                 *k = *plats;
             } else if let Some(&j) = sedda.get(&nyckel) {
-                saknas[j].2.push(i);
+                saknas[j].var.push(i);
             } else {
                 sedda.insert(nyckel, saknas.len());
-                saknas.push((nyckel, Box::new(bit), vec![i]));
+                saknas.push(Saknad { nyckel, bit: Box::new(bit), var: vec![i] });
             }
         }
         let fynd = if sok && !saknas.is_empty() { hitta(&self.forra, &saknas) } else { vec![None; saknas.len()] };
+        let flyttar = flyttar(&saknas, &fynd, xy);
 
-        let (mut nya, mut ark, mut kopior, mut kvar) = (Vec::new(), Vec::new(), 0, 0);
-        for ((nyckel, bit, var), fynd) in saknas.iter().zip(fynd) {
-            let kalla = match fynd {
-                Some(p) => {
-                    kopior += 1;
-                    p
+        let (mut nya, mut masker, mut punkter) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut antal, mut kopior, mut kvar) = (0, 0, 0);
+        // Rutor i rad packas rad för rad, så att text löper vidare.
+        let mut band: Vec<(&Bitar, Option<[u8; MASK]>)> = Vec::new();
+        let mut forra_plats = usize::MAX;
+        for (s, fynd) in saknas.iter().zip(fynd) {
+            let i = s.var[0];
+            let mut foljer = 0;
+            let kalla = if let Some(p) = fynd {
+                kopior += 1;
+                p
+            } else if antal < max {
+                antal += 1;
+                if !band.is_empty() && i % kol != 0 && i == forra_plats + 1 {
+                    foljer = FOLJER;
+                } else {
+                    tom_band(&mut band, &mut punkter);
                 }
-                None if ark.len() < max => {
-                    ark.push(bit);
-                    (TOM, TOM)
+                forra_plats = i;
+                match self.likast(&s.bit, xy(i), &flyttar) {
+                    Some(((x, y), mask)) => {
+                        masker.extend_from_slice(&mask);
+                        band.push((&s.bit, Some(mask)));
+                        (x | FORM, y)
+                    }
+                    None => {
+                        band.push((&s.bit, None));
+                        (TOM, 0)
+                    }
                 }
-                None => {
-                    kvar += 1;
-                    continue;
-                }
+            } else {
+                kvar += 1;
+                continue;
             };
             let plats = self.ta_plats();
-            self.platser.insert(*nyckel, (plats, self.tid));
-            nya.push((plats, kalla.0, kalla.1));
-            var.iter().for_each(|&i| karta[i] = plats);
+            self.platser.insert(s.nyckel, (plats, self.serie));
+            nya.extend([plats | foljer, kalla.0, kalla.1]);
+            s.var.iter().for_each(|&i| karta[i] = plats);
         }
+        tom_band(&mut band, &mut punkter);
         for (i, _) in karta.iter().enumerate().filter(|(_, k)| **k != TOM) {
-            let (x, y) = (i % kol * RUTA, i / kol * RUTA);
+            let (x, y) = xy(i);
             ram.ruta(x, y, &mut bit);
             self.forra.lagg(x, y, &bit);
         }
+
+        let mut ra: Vec<u8> = [(nya.len() / 3) as u16, karta.len() as u16].iter().chain(&nya).chain(&karta).flat_map(|v| v.to_le_bytes()).collect();
+        ra.extend(masker);
+        ra.extend(punkter);
         let m = TillKlient::Rutor {
-            efter: 0,
-            borja_om: std::mem::take(&mut self.borja_om),
-            bredd: ram.b as u16,
-            hojd: ram.h as u16,
-            nya,
-            karta,
-            png: packa(&ark)?,
+            efter: 0, id: self.id, serie: self.serie, bredd: ram.b as u16, hojd: ram.h as u16, langd: ra.len() as u32, data: self.packa(&ra)?,
         };
-        Ok(Svar { m, kvar, nya: ark.len(), kopior })
+        Ok(Svar { m, kvar, nya: antal, kopior })
+    }
+
+    /// Stället i förra bilden som delar flest punkter med rutan, och en mask
+    /// över dem som skiljer. Provar samma plats och de vanligaste flyttarna.
+    fn likast(&self, bit: &Bitar, (x, y): (usize, usize), flyttar: &[(i32, i32)]) -> Option<((u16, u16), [u8; MASK])> {
+        let mut bast = None;
+        let mut minst = RUTA * RUTA * 7 / 8;
+        let mut b: Bitar = [0; RUTA * RUTA];
+        for (dx, dy) in [(0, 0)].iter().chain(flyttar) {
+            let (sx, sy) = (x as i32 - dx, y as i32 - dy);
+            if sx < 0 || sy < 0 || sx as usize >= self.forra.b || sy as usize >= self.forra.h {
+                continue;
+            }
+            self.forra.ruta(sx as usize, sy as usize, &mut b);
+            let skiljer = bit.iter().zip(&b).filter(|(a, b)| a != b).count();
+            if skiljer < minst {
+                minst = skiljer;
+                let mut mask = [0; MASK];
+                for (i, _) in bit.iter().zip(&b).enumerate().filter(|(_, (a, b))| a != b) {
+                    mask[i / 8] |= 1 << (i % 8);
+                }
+                bast = Some(((sx as u16, sy as u16), mask));
+            }
+        }
+        bast
+    }
+
+    fn packa(&mut self, ra: &[u8]) -> io::Result<Vec<u8>> {
+        if self.zstd.is_none() {
+            let mut z = Encoder::new(NIVA)?;
+            z.set_parameter(CParameter::WindowLog(FONSTER))?;
+            z.set_parameter(CParameter::EnableLongDistanceMatching(true))?;
+            self.zstd = Some(z);
+        }
+        let z = self.zstd.as_mut().unwrap();
+        let mut ut = Vec::with_capacity(ra.len() / 4 + 1024);
+        let mut del = vec![0; 128 * 1024];
+        let mut i = InBuffer::around(ra);
+        loop {
+            let klart = i.pos() == ra.len();
+            let mut o = OutBuffer::around(&mut del[..]);
+            // Efter sista biten: tvinga ut allt, men behåll ordboken.
+            let kvar = if klart { z.flush(&mut o)? } else { z.run(&mut i, &mut o)? };
+            ut.extend_from_slice(o.as_slice());
+            if klart && kvar == 0 {
+                return Ok(ut);
+            }
+        }
     }
 
     fn ta_plats(&mut self) -> u16 {
         if self.lediga.is_empty() {
             // Släng den äldsta åttondelen. Rutor i den här bilden är yngst
             // och en bild ryms alltid, så de rörs aldrig.
-            let mut a: Vec<(u32, u64)> = self.platser.iter().filter(|(_, v)| v.1 != self.tid).map(|(k, v)| (v.1, *k)).collect();
+            let mut a: Vec<(u32, u64)> = self.platser.iter().filter(|(_, v)| v.1 != self.serie).map(|(k, v)| (v.1, *k)).collect();
             a.sort_unstable();
             for (_, k) in a.iter().take(PLATSER / 8) {
                 self.lediga.push(self.platser.remove(k).unwrap().0);
@@ -157,19 +215,46 @@ impl Rutminne {
     }
 }
 
+fn tom_band(band: &mut Vec<(&Bitar, Option<[u8; MASK]>)>, ut: &mut Vec<u8>) {
+    for rad in 0..RUTA {
+        for (bit, mask) in band.iter() {
+            for p in rad * RUTA..(rad + 1) * RUTA {
+                if mask.as_ref().is_none_or(|m| protokoll::rutor::i_mask(m, p)) {
+                    ut.extend_from_slice(&bit[p].to_le_bytes()[..3]);
+                }
+            }
+        }
+    }
+    band.clear();
+}
+
+/// De två vanligaste förflyttningarna bland rutorna som hittades.
+fn flyttar(saknas: &[Saknad], fynd: &[Option<(u16, u16)>], xy: impl Fn(usize) -> (usize, usize)) -> Vec<(i32, i32)> {
+    let mut n: HashMap<(i32, i32), usize> = HashMap::new();
+    for (s, f) in saknas.iter().zip(fynd) {
+        if let Some((fx, fy)) = f {
+            let (x, y) = xy(s.var[0]);
+            *n.entry((x as i32 - *fx as i32, y as i32 - *fy as i32)).or_default() += 1;
+        }
+    }
+    let mut v: Vec<_> = n.into_iter().filter(|(d, _)| *d != (0, 0)).map(|(d, n)| (n, d)).collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.into_iter().take(2).map(|(_, d)| d).collect()
+}
+
 const A: u64 = 0x9E37_79B9_7F4A_7C15;
 const B: u64 = 0xC2B2_AE3D_27D4_EB4F;
 
 /// Var i `forra` finns rutorna, på valfri bildpunkt? Ett rullande
 /// fingeravtryck räknas ut för varje läge, och en träff jämförs punkt för punkt.
-fn hitta(forra: &Ram, saknas: &[(u64, Box<Bitar>, Vec<usize>)]) -> Vec<Option<(u16, u16)>> {
+fn hitta(forra: &Ram, saknas: &[Saknad]) -> Vec<Option<(u16, u16)>> {
     let mut ut = vec![None; saknas.len()];
     if forra.b < RUTA || forra.h < RUTA {
         return ut;
     }
     let mut sokta: HashMap<u64, usize> = HashMap::new();
     let mut filter = vec![0u64; 1024];
-    for (i, (_, bit, _)) in saknas.iter().enumerate() {
+    for (i, Saknad { bit, .. }) in saknas.iter().enumerate() {
         let f = bit.chunks_exact(RUTA).fold(0u64, |v, rad| {
             v.wrapping_mul(B).wrapping_add(rad.iter().fold(0u64, |h, &p| h.wrapping_mul(A).wrapping_add(p as u64 + 1)))
         });
@@ -202,7 +287,7 @@ fn hitta(forra: &Ram, saknas: &[(u64, Box<Bitar>, Vec<usize>)]) -> Vec<Option<(u
             let Some(&i) = sokta.get(f).filter(|i| ut[**i].is_none()) else { continue };
             let lika = (0..RUTA).all(|r| {
                 let k = (topp + r) * forra.b + x;
-                forra.px[k..k + RUTA] == saknas[i].1[r * RUTA..(r + 1) * RUTA]
+                forra.px[k..k + RUTA] == saknas[i].bit[r * RUTA..(r + 1) * RUTA]
             });
             if lika {
                 ut[i] = Some((x as u16, topp as u16));
@@ -212,79 +297,20 @@ fn hitta(forra: &Ram, saknas: &[(u64, Box<Bitar>, Vec<usize>)]) -> Vec<Option<(u
     ut
 }
 
-/// Nya rutor läggs på ett ark, `ARK` i bredd, och blir en PNG.
-fn packa(ark: &[&Box<Bitar>]) -> Result<Vec<u8>, png::EncodingError> {
-    if ark.is_empty() {
-        return Ok(Vec::new());
-    }
-    let b = ark.len().min(ARK) * RUTA;
-    let h = ark.len().div_ceil(ARK) * RUTA;
-    let mut rgb = vec![0u8; b * h * 3];
-    for (i, bit) in ark.iter().enumerate() {
-        let (x, y) = (i % ARK * RUTA, i / ARK * RUTA);
-        for (r, rad) in bit.chunks_exact(RUTA).enumerate() {
-            let start = ((y + r) * b + x) * 3;
-            for (ut, p) in rgb[start..start + RUTA * 3].chunks_exact_mut(3).zip(rad) {
-                ut.copy_from_slice(&p.to_le_bytes()[..3]);
-            }
-        }
-    }
-    let mut png = Vec::new();
-    let mut e = png::Encoder::new(&mut png, b as u32, h as u32);
-    e.set_color(png::ColorType::Rgb);
-    e.set_compression(png::Compression::Balanced);
-    e.write_header()?.write_image_data(&rgb)?;
-    Ok(png)
-}
-
 #[cfg(test)]
 mod prov {
     use super::*;
+    use protokoll::rutor::Mottagare;
 
-    /// Gör det webbläsaren gör, med vanliga minnesrutor.
-    #[derive(Default)]
-    struct Klient {
-        forrad: Vec<Bitar>,
-        forra: Ram,
+    /// Genom hela protokollet, som till webbläsaren.
+    fn skicka(k: &mut Mottagare, m: &TillKlient) -> Result<Vec<u16>, String> {
+        let TillKlient::Rutor { id, serie, bredd, hojd, langd, data, .. } = TillKlient::avkoda(&m.koda()).unwrap() else { panic!() };
+        k.ta(id, serie, bredd as usize, hojd as usize, langd as usize, &data)
     }
-    impl Klient {
-        fn ta(&mut self, m: &TillKlient) {
-            let m = TillKlient::avkoda(&m.koda()).unwrap();
-            let TillKlient::Rutor { borja_om, bredd, hojd, nya, karta, png, .. } = m else { panic!() };
-            let (b, h) = (bredd as usize, hojd as usize);
-            if borja_om || (self.forra.b, self.forra.h) != (b, h) {
-                self.forra = Ram::svart(b, h);
-            }
-            if borja_om {
-                self.forrad = vec![[0xdead; RUTA * RUTA]; PLATSER];
-            }
-            let mut ark = Ram::default();
-            if !png.is_empty() {
-                let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
-                let mut d = vec![0; r.output_buffer_size().unwrap()];
-                let i = r.next_frame(&mut d).unwrap();
-                let px = d.chunks_exact(3).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])).collect();
-                ark = Ram { b: i.width as usize, h: i.height as usize, px };
-            }
-            let mut n = 0;
-            for (plats, x, y) in nya {
-                let bit = &mut self.forrad[plats as usize];
-                if x == TOM {
-                    ark.ruta(n % ARK * RUTA, n / ARK * RUTA, bit);
-                    n += 1;
-                } else {
-                    self.forra.ruta(x as usize, y as usize, bit);
-                }
-            }
-            let kol = b.div_ceil(RUTA);
-            for (i, k) in karta.iter().enumerate().filter(|(_, k)| **k != TOM) {
-                self.forra.lagg(i % kol * RUTA, i / kol * RUTA, &self.forrad[*k as usize]);
-            }
-        }
-    }
+
     fn brus(b: usize, h: usize, fro: u32) -> Ram {
         let mut s = fro | 1;
-        let px = (0..b * h).map(|_| { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s & 0xffffff }).collect();
+        let px = (0..b * h).map(|_| { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s | 0xff00_0000 }).collect();
         Ram { b, h, px }
     }
     fn klistra(mal: &mut Ram, kalla: &Ram, x: usize, y: usize) {
@@ -293,23 +319,23 @@ mod prov {
             mal.px[i..i + kalla.b].copy_from_slice(&kalla.px[r * kalla.b..(r + 1) * kalla.b]);
         }
     }
-    fn visa(m: &mut Rutminne, k: &mut Klient, r: &Ram, max: usize) -> (usize, usize) {
+    fn visa(m: &mut Rutminne, k: &mut Mottagare, r: &Ram, max: usize) -> (usize, usize) {
         let (mut nya, mut kopior, mut sok) = (0, 0, true);
         loop {
             let s = m.nasta(r, max, sok).unwrap();
-            k.ta(&s.m);
+            skicka(k, &s.m).unwrap();
             (nya, kopior, sok) = (nya + s.nya, kopior + s.kopior, false);
             if s.kvar == 0 {
                 break;
             }
         }
-        assert!(k.forra.px == r.px, "klienten visar inte samma bild");
+        assert!(k.bild.px == r.px, "klienten visar inte samma bild");
         (nya, kopior)
     }
 
     #[test]
     fn exakt_bild_och_inget_i_onodan() {
-        let (mut m, mut k) = (Rutminne::ny(), Klient::default());
+        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
         let bakgrund = brus(1000, 700, 1);
         let fonster = brus(400, 300, 2);
         let mut ett = bakgrund.clone();
@@ -330,18 +356,62 @@ mod prov {
 
     #[test]
     fn storleksbyte_avbrott_och_fullt_forrad() {
-        let (mut m, mut k) = (Rutminne::ny(), Klient::default());
+        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
         for i in 0..12 {
             let r = brus(1920 - i * 50, 1080 + i * 30, 100 + i as u32);
             // Avbruten halvvägs: nästa bild ska ändå bli rätt.
-            k.ta(&m.nasta(&r, 100, true).unwrap().m);
+            skicka(&mut k, &m.nasta(&r, 100, true).unwrap().m).unwrap();
             visa(&mut m, &mut k, &brus(1920 - i * 50, 1080 + i * 30, 200 + i as u32), 4096);
         }
         assert!(m.platser.len() <= PLATSER);
-        // Klienten byts ut: agenten börjar om.
-        visa(&mut Rutminne::ny(), &mut k, &brus(640, 480, 9), 4096);
         // Största möjliga skärm fyller förrådet precis.
         visa(&mut m, &mut k, &brus(4096, 4096, 7), 4096);
+        // Klienten byts ut: agenten börjar om.
+        visa(&mut Rutminne::ny(), &mut k, &brus(640, 480, 9), 4096);
+    }
+
+    #[test]
+    fn liknande_innehall_kostar_lite() {
+        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let a = brus(1280, 720, 3);
+        visa(&mut m, &mut k, &a, 4096);
+        let storlek = |m: &mut Rutminne, k: &mut Mottagare, r: &Ram| {
+            let s = m.nasta(r, 4096, true).unwrap();
+            skicka(k, &s.m).unwrap();
+            assert!(k.bild.px == r.px);
+            s.m.koda().len()
+        };
+        // Ett streck tvärs över tio rutor: bara strecket skickas.
+        let mut b = a.clone();
+        b.px[1280 * 100 + 5..1280 * 100 + 600].fill(0xff00_00ff);
+        let n = storlek(&mut m, &mut k, &b);
+        assert!(n < 700, "{n} byte");
+        // Rullning med ny rad: kanterna fylls ur flytten.
+        let mut c = brus(1280, 720, 4);
+        c.px[..1280 * 700].copy_from_slice(&b.px[1280 * 20..]);
+        let n = storlek(&mut m, &mut k, &c);
+        assert!(n < 1280 * 20 * 3 * 12 / 10, "{n} byte");
+    }
+
+    #[test]
+    fn tappade_meddelanden_upptacks_och_minnet_kan_fortsatta() {
+        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (a, b) = (brus(640, 480, 1), brus(640, 480, 2));
+        visa(&mut m, &mut k, &a, 4096);
+        // Avbrott där allt hunnit fram: samma läge, så minnet gäller.
+        assert_eq!((k.id, k.serie), m.lage());
+        assert_eq!(visa(&mut m, &mut k, &a, 4096), (0, 0));
+        // Ett meddelande försvinner.
+        m.nasta(&b, 4096, true).unwrap();
+        assert_ne!((k.id, k.serie), m.lage());
+        assert!(skicka(&mut k, &m.nasta(&a, 4096, true).unwrap().m).is_err());
+        visa(&mut Rutminne::ny(), &mut k, &b, 4096);
+        // Skräp får aldrig ge panik.
+        let mut s = Rutminne::ny().nasta(&a, 4096, true).unwrap().m;
+        if let TillKlient::Rutor { data, .. } = &mut s {
+            data.iter_mut().skip(40).step_by(97).for_each(|b| *b ^= 0x5a);
+        }
+        let _ = skicka(&mut k, &s);
     }
 
     /// `cargo test --release -- --ignored --nocapture tid`

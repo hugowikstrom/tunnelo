@@ -4,20 +4,14 @@
 //! Första byten är typen, resten fält i little endian. Över websocket är ett
 //! meddelande en ram. Över unix-socketen föregås det av längden som u32.
 
+pub mod rutor;
 pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
-/// Rutminnet: sidan på en ruta, antal platser i klientens förråd (64 × 64
-/// rutor), och hur många nya rutor som ligger i bredd på arket.
-pub const RUTA: usize = 64;
-pub const PLATSER: usize = 4096;
-pub const ARK: usize = 32;
-/// Ingen ruta, eller "kommer på arket".
-pub const TOM: u16 = u16::MAX;
 /// Klienten skickar aldrig något större än urklippet.
 pub const MAX_FRAN_KLIENT: usize = 1024 * 1024 + 64;
 
@@ -26,11 +20,9 @@ pub enum TillKlient {
     /// Ny ström: kommande bilder har den här storleken och börjar med nyckelbild.
     Strom { bredd: u16, hojd: u16 },
     Bild { nyckel: bool, nr: u32, data: Vec<u8> },
-    /// Förlustfri bild av samma skärm som video nr `efter`. Först fylls `nya`
-    /// platser `(plats, x, y)`: från x,y i förra stillbilden, eller från nästa
-    /// ruta på arket `png` om x är TOM. Sedan ritas `karta`, en plats per
-    /// skärmruta. TOM i kartan: videon får stå kvar tills vidare.
-    Rutor { efter: u32, borja_om: bool, bredd: u16, hojd: u16, nya: Vec<(u16, u16, u16)>, karta: Vec<u16>, png: Vec<u8> },
+    /// Förlustfri bild av samma skärm som video nr `efter`, se `rutor`. `id` är
+    /// minnet och `serie` räknar meddelandena i det från 1.
+    Rutor { efter: u32, id: u32, serie: u32, bredd: u16, hojd: u16, langd: u32, data: Vec<u8> },
     Ljud(Vec<u8>),
     Urklipp(String),
     Pong(u32),
@@ -42,7 +34,8 @@ pub enum TillKlient {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FranKlient {
-    Start { version: u8, bredd: u16, hojd: u16, skala100: u16 },
+    /// `minne` är rutminnet klienten har kvar sedan ett avbrott: (id, serie).
+    Start { version: u8, bredd: u16, hojd: u16, skala100: u16, minne: (u32, u32) },
     Storlek { bredd: u16, hojd: u16, skala100: u16 },
     Kvitto(u32),
     Tangent { kod: u16, ner: bool },
@@ -114,14 +107,10 @@ impl TillKlient {
         match self {
             Strom { bredd, hojd } => med(1, &[&bredd.to_le_bytes(), &hojd.to_le_bytes()]),
             Bild { nyckel, nr, data } => med(2, &[&[*nyckel as u8], &nr.to_le_bytes(), data]),
-            Rutor { efter, borja_om, bredd, hojd, nya, karta, png } => {
-                let n: Vec<u8> = nya.iter().flat_map(|n| [n.0, n.1, n.2]).flat_map(u16::to_le_bytes).collect();
-                let k: Vec<u8> = karta.iter().copied().flat_map(u16::to_le_bytes).collect();
-                med(3, &[
-                    &efter.to_le_bytes(), &[*borja_om as u8], &bredd.to_le_bytes(), &hojd.to_le_bytes(),
-                    &(nya.len() as u16).to_le_bytes(), &(karta.len() as u16).to_le_bytes(), &n, &k, png,
-                ])
-            }
+            Rutor { efter, id, serie, bredd, hojd, langd, data } => med(3, &[
+                &efter.to_le_bytes(), &id.to_le_bytes(), &serie.to_le_bytes(), &bredd.to_le_bytes(), &hojd.to_le_bytes(),
+                &langd.to_le_bytes(), data,
+            ]),
             Ljud(d) => med(4, &[d]),
             Urklipp(t) => med(5, &[t.as_bytes()]),
             Pong(t) => med(6, &[&t.to_le_bytes()]),
@@ -135,12 +124,9 @@ impl TillKlient {
         Some(match l.u8()? {
             1 => Strom { bredd: l.u16()?, hojd: l.u16()? },
             2 => Bild { nyckel: l.bool()?, nr: l.u32()?, data: l.rest() },
-            3 => {
-                let (efter, borja_om, bredd, hojd) = (l.u32()?, l.bool()?, l.u16()?, l.u16()?);
-                let (n, k) = (l.u16()? as usize, l.u16()? as usize);
-                let nya = l.u16n(n * 3)?.chunks_exact(3).map(|c| (c[0], c[1], c[2])).collect();
-                Rutor { efter, borja_om, bredd, hojd, nya, karta: l.u16n(k)?, png: l.rest() }
-            }
+            3 => Rutor {
+                efter: l.u32()?, id: l.u32()?, serie: l.u32()?, bredd: l.u16()?, hojd: l.u16()?, langd: l.u32()?, data: l.rest(),
+            },
             4 => Ljud(l.rest()),
             5 => Urklipp(l.text()?),
             6 => Pong(l.u32()?),
@@ -155,9 +141,12 @@ impl FranKlient {
     pub fn koda(&self) -> Vec<u8> {
         use FranKlient::*;
         match self {
-            Start { version, bredd, hojd, skala100 } => med(
+            Start { version, bredd, hojd, skala100, minne } => med(
                 1,
-                &[&[*version], &bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes()],
+                &[
+                    &[*version], &bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes(),
+                    &minne.0.to_le_bytes(), &minne.1.to_le_bytes(),
+                ],
             ),
             Storlek { bredd, hojd, skala100 } => {
                 med(2, &[&bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes()])
@@ -182,7 +171,11 @@ impl FranKlient {
         use FranKlient::*;
         let mut l = Las(b);
         Some(match l.u8()? {
-            1 => Start { version: l.u8()?, bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()? },
+            1 => Start {
+                // Äldre klienter saknar minnet. De ska få besked, inte ett fel.
+                version: l.u8()?, bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()?,
+                minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)),
+            },
             2 => Storlek { bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()? },
             3 => Kvitto(l.u32()?),
             4 => Tangent { kod: l.u16()?, ner: l.bool()? },
@@ -211,7 +204,7 @@ mod prov {
     fn fram_och_tillbaka() {
         use FranKlient as F;
         for m in [
-            F::Start { version: VERSION, bredd: 1920, hojd: 1080, skala100: 125 },
+            F::Start { version: VERSION, bredd: 1920, hojd: 1080, skala100: 125, minne: (5, 6) },
             F::Storlek { bredd: 1, hojd: 65535, skala100: 200 },
             F::Kvitto(u32::MAX),
             F::Tangent { kod: 125, ner: true },
@@ -234,7 +227,7 @@ mod prov {
         for m in [
             T::Strom { bredd: 1366, hojd: 768 },
             T::Bild { nyckel: true, nr: 9, data: vec![0, 0, 0, 1] },
-            T::Rutor { efter: 9, borja_om: true, bredd: 100, hojd: 64, nya: vec![(1, TOM, TOM), (7, 3, 4)], karta: vec![7, TOM], png: vec![1, 2] },
+            T::Rutor { efter: 9, id: 77, serie: 1, bredd: 100, hojd: 64, langd: 5, data: vec![1, 2] },
             T::Ljud(vec![5]),
             T::Urklipp("å".into()),
             T::Pong(1),

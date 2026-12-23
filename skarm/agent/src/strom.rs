@@ -8,7 +8,8 @@
 
 use crate::flode::Flode;
 use crate::mutter::{Fel, Mutter};
-use crate::rutor::{Ram, Rutminne};
+use crate::rutor::Rutminne;
+use protokoll::rutor::Ram;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_video::prelude::*;
@@ -59,6 +60,8 @@ struct Inre {
     still_ram: Option<Ram>,
     rut_kvitto: bool,
     glom: bool,
+    /// Minnet en återvändande klient säger sig ha.
+    minne: (u32, u32),
     nr: u32,
     i_kodaren: VecDeque<u32>,
     vill_nyckel: bool,
@@ -101,7 +104,7 @@ impl Strom {
         let s = Strom(Arc::new((
             Mutex::new(Inre {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu, putsat: PUTS,
-                pushad: nu, still: true, still_nr: 0, still_ram: None, rut_kvitto: false, glom: true, nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true, pts: 0, rakna: Rakna::default(),
+                pushad: nu, still: true, still_nr: 0, still_ram: None, rut_kvitto: false, glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true, pts: 0, rakna: Rakna::default(),
             }),
             Condvar::new(),
         )));
@@ -264,7 +267,7 @@ impl Strom {
         let data = ram.plane_data(0)?;
         let mut px = Vec::with_capacity(br * ho);
         for rad in data.chunks(steg).take(ho) {
-            px.extend(rad[..br * 4].chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])));
+            px.extend(rad[..br * 4].chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255])));
         }
         self.med(|i| {
             if i.slakt == slakt && i.still && !i.ny {
@@ -287,7 +290,8 @@ impl Strom {
             };
             let mut sok = true;
             loop {
-                if self.med(|i| std::mem::take(&mut i.glom)) {
+                let har = self.med(|i| std::mem::take(&mut i.glom).then_some(i.minne));
+                if har.is_some_and(|har| har != minne.lage()) {
                     minne = Rutminne::ny();
                     sok = false;
                 }
@@ -297,15 +301,15 @@ impl Strom {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("rutor: {e}");
-                        self.med(|i| i.glom = true);
+                        self.med(|i| (i.glom, i.minne) = (true, (0, 0)));
                         break;
                     }
                 };
                 let mut medd = s.m;
-                if let TillKlient::Rutor { efter, png, .. } = &mut medd {
+                if let TillKlient::Rutor { efter, data, .. } = &mut medd {
                     *efter = nr;
                     if s.nya > 0 {
-                        per_ruta = (per_ruta + png.len() / s.nya) / 2 + 1;
+                        per_ruta = (per_ruta + data.len() / s.nya) / 2 + 1;
                     }
                 }
                 let b = medd.koda();
@@ -401,7 +405,7 @@ impl Strom {
     // --- Klienten --------------------------------------------------------
 
     /// En i taget. Den nya tar över och den gamla får veta varför.
-    pub fn anslut(&self, k: Klient) {
+    pub fn anslut(&self, k: Klient, minne: (u32, u32)) {
         self.med(|i| {
             if let Some(g) = i.klient.take() {
                 let _ = g.ut.send(TillKlient::Hejda("Skrivbordet öppnades i ett annat fönster.".into()).koda());
@@ -411,6 +415,7 @@ impl Strom {
             }
             i.klient = Some(k);
             i.glom = true;
+            i.minne = minne;
             i.putsat = 0;
             i.flode = Flode::ny(Instant::now());
             i.vill_nyckel = true;
@@ -452,6 +457,7 @@ impl Strom {
     pub fn glom_rutor(&self) {
         self.med(|i| {
             i.glom = true;
+            i.minne = (0, 0);
             i.still = false;
         });
     }

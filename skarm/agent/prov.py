@@ -34,7 +34,7 @@ def kvittera():
     while True:
         nar, nr = kvitton.get(); time.sleep(max(0, nar - time.monotonic())); skicka(b"\x03" + struct.pack("<I", nr))
 t0 = time.monotonic()
-skicka(struct.pack("<BBHHH", 1, 3, B, H, 100))
+skicka(struct.pack("<BBHHHII", 1, 4, B, H, 100, 0, 0))
 for f in (lasare, kvittera): threading.Thread(target=f, daemon=True).start()
 while not bilder and time.monotonic() - t0 < 5: time.sleep(.005)
 if not bilder: sys.exit(f"ingen bild på 5 s, fick {ovrigt}")
