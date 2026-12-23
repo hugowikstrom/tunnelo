@@ -12,8 +12,9 @@
 
 use crate::flode::Flode;
 use crate::mutter::{Fel, Mutter};
-use crate::rutor::Rutminne;
-use protokoll::rutor::Ram;
+use crate::rutor::{Rutminne, Svar};
+use crate::statistik::{self, Lage, Logg, Sekund, Tid};
+use protokoll::rutor::{Ram, LITET, STORT};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_video::prelude::*;
@@ -61,6 +62,8 @@ pub struct Klient {
     pub id: u64,
     pub ut: Sender<Vec<u8>>,
     pub paus: bool,
+    /// Har råd med det stora rutminnet.
+    pub stort: bool,
 }
 
 struct Ror {
@@ -97,7 +100,7 @@ struct Inre {
     /// Minnet en återvändande klient säger sig ha.
     minne: (u32, u32),
     nr: u32,
-    i_kodaren: VecDeque<u32>,
+    i_kodaren: VecDeque<(u32, Instant)>,
     vill_nyckel: bool,
     omrita: Option<Box<dyn Fn() + Send>>,
     /// Bilden har ändrats sedan senaste granskningen.
@@ -108,6 +111,8 @@ struct Inre {
     vill_facit: bool,
     pts: u64,
     rakna: Rakna,
+    sek: Sekund,
+    lage: Lage,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -120,6 +125,24 @@ pub struct Rakna {
 }
 
 impl Inre {
+    /// En ny skärmbild går iväg.
+    fn ny_bild(&mut self) {
+        self.sek.nya += 1;
+        let (b, h) = self.ror.as_ref().map_or((0, 0), |r| r.matt);
+        self.sek.ra += b as u64 * h as u64 * 3;
+    }
+    /// `forsta`: meddelandet är bildens första, så de orörda är inte räknade.
+    fn rutor_raknade(&mut self, s: &Svar, byte: usize, fyllnad: [u64; 4], forsta: bool, tid: Duration) {
+        let TillKlient::Rutor { langd, .. } = &s.m else { return };
+        self.sek.rutmedd += 1;
+        self.sek.rut_byte += byte as u64;
+        self.sek.rut_upp += *langd as u64;
+        self.sek.glomda += s.glomda;
+        let ut = &mut self.sek.rutor;
+        ut.iter_mut().zip(s.rutor).skip(!forsta as usize).for_each(|(a, b)| *a += b);
+        self.sek.tid(Tid::Rakna, tid);
+        self.lage.minne = fyllnad;
+    }
     fn rutor_ut(&mut self, b: Vec<u8>) {
         let ute = b.len() + self.rut_ute.iter().map(|r| r.0).sum::<usize>();
         self.rut_ute.push_back((b.len(), Instant::now(), ute));
@@ -184,6 +207,7 @@ impl Strom {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu, putsat: PUTS,
                 pushad: nu, still: true, still_nr: 0, still_ram: None, rut_ute: VecDeque::new(), direkt: false, laser: false, glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
                 omrita: None, ogranskad: true, granskad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
+                sek: Sekund::default(), lage: Lage::default(),
             }),
             Condvar::new(),
         )));
@@ -191,7 +215,35 @@ impl Strom {
         std::thread::Builder::new().name("pump".into()).spawn(move || t.pumpa()).unwrap();
         let t = s.clone();
         std::thread::Builder::new().name("rutor".into()).spawn(move || t.rutor()).unwrap();
+        let t = s.clone();
+        std::thread::Builder::new().name("statistik".into()).spawn(move || t.statistik()).unwrap();
         s
+    }
+
+    /// Skriver en rad i sekunden medan någon tittar. Händer inget räcker var
+    /// tionde, så att svarstiden ändå syns.
+    fn statistik(&self) {
+        let Some(mut logg) = Logg::ny() else { return };
+        let mut tysta = 0;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let (s, l) = {
+                let mut i = self.0 .0.lock().unwrap();
+                if i.klient.is_none() {
+                    i.sek = Sekund::default();
+                    continue;
+                }
+                tysta = if i.sek.tyst() { tysta + 1 } else { 0 };
+                if tysta % 10 != 0 {
+                    continue;
+                }
+                let matt = i.ror.as_ref().map_or((0, 0), |r| r.matt);
+                (std::mem::take(&mut i.sek), Lage { matt, kbit: i.flode.kbit, lina: i.flode.lina(), ..i.lage })
+            };
+            if let Err(e) = logg.skriv(&s, &l) {
+                eprintln!("statistik: {e}");
+            }
+        }
     }
 
     fn med<T>(&self, f: impl FnOnce(&mut Inre) -> T) -> T {
@@ -267,6 +319,8 @@ impl Strom {
                     s.med(|i| {
                         if i.slakt == slakt {
                             i.senast = Some(b);
+                            i.sek.fangade += 1;
+                            i.sek.hoppade += i.ny as u32;
                             i.ny = true;
                             i.andrad = Instant::now();
                             i.putsat = 0;
@@ -289,7 +343,11 @@ impl Strom {
                         if i.slakt != slakt {
                             return;
                         }
-                        let Some(nr) = i.i_kodaren.pop_front() else { return };
+                        let Some((nr, borjan)) = i.i_kodaren.pop_front() else { return };
+                        i.sek.tid(Tid::Kod, borjan.elapsed());
+                        i.sek.video += 1;
+                        i.sek.video_byte += data.len() as u64;
+                        i.sek.nycklar += nyckel as u32;
                         i.flode.kodad(data.len());
                         i.rakna.bilder += 1;
                         i.rakna.byte += data.len() as u64;
@@ -365,7 +423,7 @@ impl Strom {
     /// som redan nått klienten ligger kvar i dess minne till nästa gång.
     fn rutor(&self) {
         let (m, cv) = &*self.0;
-        let mut minne = Rutminne::ny();
+        let mut minne = Rutminne::ny(LITET);
         let mut per_ruta = 3000;
         let mut kvot = Kvot { byte: 0.0, tid: Instant::now(), ms: 0.0 };
         loop {
@@ -393,16 +451,20 @@ impl Strom {
                 }
                 continue;
             }
-            let mut sok = true;
+            let (mut sok, mut forsta) = (true, true);
             loop {
-                let har = self.med(|i| std::mem::take(&mut i.glom).then_some(i.minne));
-                if har.is_some_and(|har| har != minne.lage()) {
-                    minne = Rutminne::ny();
+                let har = self.med(|i| {
+                    let stort = i.klient.as_ref().is_some_and(|k| k.stort);
+                    std::mem::take(&mut i.glom).then_some((i.minne, if stort { STORT } else { LITET }))
+                });
+                if let Some((_, storlek)) = har.filter(|har| *har != (minne.lage(), minne.storlek())) {
+                    minne = Rutminne::ny(storlek);
                     sok = false;
                 }
                 let kbit = m.lock().unwrap().flode.lina() as usize;
                 let max = (kbit * PORTION.as_millis() as usize / 8 / per_ruta).clamp(4, 512);
-                let s = match minne.nasta(&ram, max, std::mem::take(&mut sok)) {
+                let borjan = Instant::now();
+                let mut s = match minne.nasta(&ram, max, std::mem::take(&mut sok)) {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("rutor: {e}");
@@ -410,14 +472,14 @@ impl Strom {
                         break;
                     }
                 };
-                let mut medd = s.m;
-                if let TillKlient::Rutor { efter, data, .. } = &mut medd {
+                if let TillKlient::Rutor { efter, data, .. } = &mut s.m {
                     *efter = nr;
                     if s.nya > 0 {
                         per_ruta = (per_ruta + data.len() / s.nya) / 2 + 1;
                     }
                 }
-                let b = medd.koda();
+                let b = s.m.koda();
+                let tid = borjan.elapsed();
                 // Minnet har redan räknat med rutorna, så de ska skickas även
                 // om skärmen hunnit ändras. Undantaget är en ny klient.
                 let mut i = m.lock().unwrap();
@@ -428,6 +490,7 @@ impl Strom {
                     break;
                 }
                 i.rakna.still += b.len() as u64;
+                i.rutor_raknade(&s, b.len(), minne.fyllnad(), std::mem::take(&mut forsta), tid);
                 i.rutor_ut(b);
                 if s.kvar == 0 && i.still && i.still_nr == nr && !i.vill_nyckel {
                     i.direkt = true;
@@ -465,13 +528,14 @@ impl Strom {
         if !far {
             return Ok(());
         }
-        let mut medd = minne.utfor(ram, plan, usize::MAX)?.m;
-        if let TillKlient::Rutor { efter, .. } = &mut medd {
+        let mut s = minne.utfor(ram, plan, usize::MAX)?;
+        if let TillKlient::Rutor { efter, .. } = &mut s.m {
             *efter = nr;
         }
-        let b = medd.koda();
+        let b = s.m.koda();
         kvot.byte -= b.len() as f64;
-        kvot.tog(borjan.elapsed());
+        let tid = borjan.elapsed();
+        kvot.tog(tid);
         self.med(|i| {
             // Minnet har räknat med rutorna. Bara en ny klient slipper dem.
             if i.glom {
@@ -479,6 +543,8 @@ impl Strom {
             }
             i.rakna.still += b.len() as u64;
             i.rakna.direkt += 1;
+            i.ny_bild();
+            i.rutor_raknade(&s, b.len(), minne.fyllnad(), true, tid);
             i.ogranskad = true;
             i.rutor_ut(b);
         });
@@ -577,6 +643,7 @@ impl Strom {
         (i.direkt, i.still_ram) = (false, None);
         if i.ny {
             i.ny = false;
+            i.ny_bild();
         } else {
             i.putsat += 1;
         }
@@ -585,7 +652,7 @@ impl Strom {
         i.still = false; // den nya videobilden ritas över stillbilden
         let nr = i.nr;
         i.nr = i.nr.wrapping_add(1);
-        i.i_kodaren.push_back(nr);
+        i.i_kodaren.push_back((nr, nu));
         i.flode.skickad(nr, nu);
         i.pts += 16_666_667;
         let s = i.senast.as_ref().unwrap();
@@ -624,6 +691,8 @@ impl Strom {
             i.klient = Some(k);
             i.glom = true;
             i.minne = minne;
+            i.sek = Sekund::default();
+            i.lage = Lage { start: statistik::nu(), ..Lage::default() };
             i.ogranskad = true;
             i.direkt = false;
             i.rut_ute.clear();
@@ -653,9 +722,16 @@ impl Strom {
             }
         });
     }
+    pub fn matt(&self, prov: &[(u8, u16)]) {
+        self.0 .0.lock().unwrap().sek.klient(prov);
+    }
     pub fn kvitto(&self, nr: u32) {
         self.med(|i| {
-            if let Some(kbit) = i.flode.kvitto(nr, Instant::now()) {
+            let ny = i.flode.kvitto(nr, Instant::now());
+            if let Some(t) = i.flode.senaste.take() {
+                i.sek.tid(Tid::Video, t);
+            }
+            if let Some(kbit) = ny {
                 if let Some(r) = &i.ror {
                     r.kodare.set_property("bitrate", kbit);
                 }
@@ -669,6 +745,7 @@ impl Strom {
         self.med(|i| {
             if let Some((_, nar, ute)) = i.rut_ute.pop_front() {
                 i.flode.rutor_framme(ute, nar.elapsed());
+                i.sek.tid(Tid::Rutor, nar.elapsed());
             }
         });
     }

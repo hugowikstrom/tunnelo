@@ -9,6 +9,7 @@ mod ljud;
 mod mutter;
 mod pekare;
 mod rutor;
+mod statistik;
 mod strom;
 
 use mutter::{Fel, Mutter};
@@ -60,7 +61,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
     let mut skriv = las.try_clone()?;
     let (ut, ko) = mpsc::channel::<Vec<u8>>();
     let forsta = las_ram(&mut las).and_then(|b| FranKlient::avkoda(&b));
-    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne }) = forsta else {
+    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) = forsta else {
         return Err("första meddelandet var inte Start".into());
     };
     std::thread::spawn(move || {
@@ -77,7 +78,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
     }
     m.slapp_allt();
     let mut skala = anpassa(&s, &m, bredd, hojd, skala100);
-    s.anslut(Klient { id, ut, paus: false }, minne);
+    s.anslut(Klient { id, ut, paus: false, stort }, minne);
     let mut pek = pekare(&s, &m);
     let mut ljud = None;
     while let Some(b) = las_ram(&mut las) {
@@ -94,6 +95,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
                 pek = pekare(&s, &m);
             }
             Some(FranKlient::Kvitto(n)) => s.kvitto(n),
+            Some(FranKlient::Matt(v)) => s.matt(&v),
             Some(FranKlient::Tangent { kod, ner }) => m.tangent(kod, ner),
             // Klienten räknar i bildpunkter, Mutter i skalade punkter.
             Some(FranKlient::Mus { x, y }) => m.mus(x as f64 / skala, y as f64 / skala),

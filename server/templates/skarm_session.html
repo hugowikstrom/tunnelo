@@ -28,6 +28,10 @@
   #tips{position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#161b22ee;border:1px solid #26303d;
     border-radius:10px;padding:.6rem 1rem;font-size:.9rem;pointer-events:none;transition:opacity .5s}
   #tips[hidden]{display:block;opacity:0}
+  /* Ovanpå skrivbordet: en annan flik hade pausat bilden och inget visat. */
+  #statistikram{position:absolute;right:0;top:0;height:calc(100% - 44px);width:min(520px,100%);border:0;border-left:1px solid #26303d;background:#0d1117}
+  #statistikram[hidden]{display:none}
+  :fullscreen #statistikram{height:100%}
 </style>
 </head>
 <body>
@@ -35,6 +39,7 @@
 <div id="status" role="status"><span id="statustext">Startar…</span>
   <button id="igen" data-egen hidden>Anslut igen</button></div>
 <textarea id="skrivfalt" data-egen autocapitalize="off" autocomplete="off" spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
+<iframe id="statistikram" title="Statistik" hidden></iframe>
 <div id="tips" hidden></div>
 <div id="botten" data-egen>
   <span id="matare"></span>
@@ -54,6 +59,7 @@
   <select id="storlek" aria-label="Storlek på text och knappar" title="Storlek på text och knappar"></select>
   <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
   <button id="ljud" aria-pressed="false">Ljud</button>
+  <button id="statistik" aria-pressed="false" title="Fördröjning och komprimering">Statistik</button>
   <button id="helskarm">Helskärm</button>
 </div>
 
@@ -218,6 +224,12 @@ $('ljud').onclick = (e) => {
   try { skarm.ljud(pa); e.currentTarget.ariaPressed = String(pa); } catch(x){ tips('Webbläsaren kan inte spela ljudet.'); }
   duk.focus();
 };
+$('statistik').onclick = (e) => {
+  const pa = e.currentTarget.ariaPressed !== 'true', ram = $('statistikram');
+  e.currentTarget.ariaPressed = String(pa); ram.hidden = !pa;
+  ram.src = pa ? {{ url_for('skarm_statistik')|tojson }} : 'about:blank'; // dold hämtar den inget
+  duk.focus();
+};
 // Skärmtangentbord: ett osynligt fält tar emot tecknen och skickar dem vidare.
 const falt = $('skrivfalt');
 $('skriv').onclick = () => { falt.value = ' '; falt.focus(); };
@@ -242,7 +254,9 @@ setInterval(() => {
 if(!('VideoDecoder' in window)) status('Webbläsaren saknar WebCodecs. Använd en aktuell Chrome, Edge, Safari eller Firefox på datorn.');
 else {
   await start();
-  skarm = new Skarm(duk, handelse);
+  // Det stora minnet tar upp till 400 MB. Telefoner och svaga datorer får det lilla.
+  const stort = (navigator.deviceMemory ?? 8) >= 8 && !matchMedia('(pointer: coarse)').matches;
+  skarm = new Skarm(duk, handelse, stort);
   window.skarm = skarm;
   duk.focus();
   anslut();

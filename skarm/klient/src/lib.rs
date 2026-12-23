@@ -7,9 +7,9 @@
 mod ljud;
 mod rutor;
 
-use protokoll::{tangenter, FranKlient, TillKlient, VERSION};
+use protokoll::{matt, tangenter, FranKlient, TillKlient, VERSION};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -36,6 +36,12 @@ struct App {
     byte: Cell<f64>,
     senast_hord: Cell<f64>,
     pong_ms: Cell<f64>,
+    /// Tider till statistiken sedan förra pulsen, videobilder på väg genom
+    /// avkodaren, och tangenten eller klicket som väntar på en bild.
+    prov: RefCell<Vec<(u8, u16)>>,
+    pa_vag: RefCell<VecDeque<(u32, f64)>>,
+    tryckt: Cell<Option<f64>>,
+    stort: bool,
     onskad: Cell<(u16, u16, u16)>,
     mus: Cell<Option<(u16, u16)>>,
     rulla: Cell<(f32, f32)>,
@@ -67,6 +73,25 @@ impl App {
         let _ = self.beratta.call2(&JsValue::NULL, &vad.into(), &text.into());
     }
 
+    fn mat(&self, vad: u8, ms: f64) {
+        let mut p = self.prov.borrow_mut();
+        if p.len() < matt::MEST {
+            p.push((vad, (ms * 10.0).clamp(0.0, u16::MAX as f64) as u16));
+        }
+    }
+    /// Något nytt syns. Var det svaret på ett tryck? Efter en sekund är det
+    /// inte troligt.
+    fn svarat(&self) {
+        if let Some(ms) = self.tryckt.take().map(|t| nu() - t).filter(|ms| *ms < 1000.0) {
+            self.mat(matt::SVAR, ms);
+        }
+    }
+    fn tryck(&self) {
+        if self.tryckt.get().is_none_or(|t| nu() - t > 1000.0) {
+            self.tryckt.set(Some(nu()));
+        }
+    }
+
     // --- Bild ------------------------------------------------------------
 
     fn ta_emot(self: &Rc<Self>, b: &[u8]) {
@@ -94,7 +119,10 @@ impl App {
                 }
             }
             Some(TillKlient::Urklipp(t)) => self.beratta("urklipp", &t),
-            Some(TillKlient::Pong(t)) => self.pong_ms.set(nu() - t as f64),
+            Some(TillKlient::Pong(t)) => {
+                self.pong_ms.set(nu() - t as f64);
+                self.mat(matt::NAT, nu() - t as f64);
+            }
             Some(TillKlient::Hejda(t)) => {
                 self.koppla_ner();
                 self.beratta("hejdad", &t);
@@ -129,6 +157,12 @@ impl App {
         let init = EncodedVideoChunkInit::new_with_u8_array(&js_sys::Uint8Array::from(data), 0, typ);
         init.set_timestamp_f64(nr as f64);
         let bit = EncodedVideoChunk::new(&init)?;
+        let mut p = self.pa_vag.borrow_mut();
+        while p.len() >= 60 {
+            p.pop_front();
+        }
+        p.push_back((nr, nu()));
+        drop(p);
         self.avkodare.borrow().as_ref().ok_or("ingen avkodare")?.decode(&bit)
     }
 
@@ -178,6 +212,12 @@ impl App {
         let nr = f.timestamp() as u32;
         self.matt(f.display_width(), f.display_height());
         let _ = self.ctx.draw_image_with_video_frame(f, 0.0, 0.0);
+        let borjan = self.pa_vag.borrow().iter().rev().find(|p| p.0 == nr).map(|p| p.1);
+        if let Some(t) = borjan {
+            self.pa_vag.borrow_mut().retain(|p| p.0.wrapping_sub(nr) as i32 > 0);
+            self.mat(matt::AVKODA, nu() - t);
+        }
+        self.svarat();
         self.rutor.duken_andrad();
         self.ritad.set(Some(nr));
         self.rutor.efter_video(self);
@@ -234,6 +274,9 @@ impl App {
         let andrad = if ner { n.insert(kod) } else { n.remove(&kod) };
         drop(n);
         if andrad {
+            if ner {
+                self.tryck();
+            }
             self.skicka(FranKlient::Tangent { kod, ner });
         }
     }
@@ -295,6 +338,7 @@ impl App {
                 self.tom_mus();
                 let ner = typ == "pointerdown";
                 if ner {
+                    self.tryck();
                     let _ = self.canvas.set_pointer_capture(id);
                 }
                 self.skicka(FranKlient::Knapp { knapp: e.button().max(0) as u8, ner });
@@ -382,7 +426,7 @@ pub struct Skarm(Rc<App>);
 #[wasm_bindgen]
 impl Skarm {
     #[wasm_bindgen(constructor)]
-    pub fn new(canvas: HtmlCanvasElement, beratta: js_sys::Function) -> Result<Skarm, JsValue> {
+    pub fn new(canvas: HtmlCanvasElement, beratta: js_sys::Function, stort: bool) -> Result<Skarm, JsValue> {
         let val = js_sys::Object::new();
         js_sys::Reflect::set(&val, &"alpha".into(), &false.into())?;
         // Inte "desynchronized": då visas duken förbi webbläsarens vanliga väg,
@@ -396,7 +440,11 @@ impl Skarm {
             avkodare: Default::default(),
             vantar_nyckel: Cell::new(true),
             vantar_forsta: Cell::new(true),
-            rutor: Default::default(),
+            rutor: rutor::Rutor::ny(stort),
+            stort,
+            prov: Default::default(),
+            pa_vag: Default::default(),
+            tryckt: Cell::new(None),
             ritad: Cell::new(None),
             bilder: Cell::new(0),
             byte: Cell::new(0.0),
@@ -457,8 +505,9 @@ impl Skarm {
             let (bredd, hojd, skala100) = a.onskad.get();
             // Agenten kan ha startat om och räknar då bilderna från noll.
             a.ritad.set(None);
+            a.pa_vag.borrow_mut().clear();
             a.rutor.glom_vantande();
-            a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage() });
+            a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage(), stort: a.stort });
             a.beratta("ansluten", "");
         });
         let a = self.0.clone();
@@ -526,6 +575,10 @@ impl Skarm {
     /// `[bilder, kilobyte, svarstid ms, tystnad ms]` sedan förra anropet.
     pub fn puls(&self) -> Vec<f64> {
         self.0.skicka(FranKlient::Ping(nu() as u32));
+        let prov = self.0.prov.take();
+        if !prov.is_empty() {
+            self.0.skicka(FranKlient::Matt(prov));
+        }
         vec![
             self.0.bilder.take() as f64,
             self.0.byte.take() / 1000.0,

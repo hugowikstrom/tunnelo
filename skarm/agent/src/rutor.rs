@@ -16,9 +16,9 @@
 //! inte glida isär. Meddelandena är numrerade. Kommer en klient tillbaka efter
 //! ett avbrott och har läst allt fortsätter minnet, annars börjar båda om.
 
-use protokoll::rutor::{Bitar, Ram, FOLJER, FONSTER, FORM, MASK, PLATSER, RUTA, TOM};
+use protokoll::rutor::{Bitar, Ram, Storlek, FOLJER, FORM, MASK, RUTA, TOM};
 use protokoll::TillKlient;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::io;
 use zstd::stream::raw::{CParameter, Encoder, InBuffer, Operation, OutBuffer};
@@ -40,6 +40,11 @@ pub struct Rutminne {
     nycklar: Vec<u64>,
     /// Förflyttningarna i den senaste bilden, vanligast först.
     flytt: Vec<(i32, i32)>,
+    storlek: Storlek,
+    /// Byte som gått genom zstd.
+    packat: u64,
+    /// Rutor som trängts ut ur förrådet. Bara för statistiken.
+    utslangda: HashSet<u64>,
 }
 
 pub struct Svar {
@@ -50,6 +55,10 @@ pub struct Svar {
     /// Bara för testerna.
     #[allow(dead_code)]
     pub kopior: usize,
+    /// Skärmrutor: orörda, kända, flyttade, liknande, helt nya.
+    pub rutor: [u32; 5],
+    /// Nya rutor som funnits i förrådet tidigare.
+    pub glomda: u32,
 }
 
 struct Saknad {
@@ -105,16 +114,26 @@ impl Plan {
 }
 
 impl Rutminne {
-    pub fn ny() -> Self {
+    pub fn ny(storlek: Storlek) -> Self {
         // Slumpat, så att en klient aldrig förväxlar två minnen. 0 är "inget".
         let id = RandomState::new().hash_one(0) as u32 | 1;
         Rutminne {
-            id, serie: 0, zstd: None, platser: HashMap::new(), lediga: (0..PLATSER as u16).rev().collect(), forra: Ram::default(),
-            forra_karta: Vec::new(), nycklar: vec![0; PLATSER], flytt: Vec::new(),
+            id, serie: 0, zstd: None, platser: HashMap::new(), lediga: (0..storlek.platser as u16).rev().collect(), forra: Ram::default(),
+            forra_karta: Vec::new(), nycklar: vec![0; storlek.platser], flytt: Vec::new(), storlek,
+            packat: 0, utslangda: HashSet::new(),
         }
     }
     pub fn lage(&self) -> (u32, u32) {
         (self.id, self.serie)
+    }
+
+    pub fn storlek(&self) -> Storlek {
+        self.storlek
+    }
+    /// Använda platser, alla platser, byte i ordboken och dess tak.
+    pub fn fyllnad(&self) -> [u64; 4] {
+        let tak = 1 << self.storlek.fonster;
+        [self.platser.len() as u64, self.storlek.platser as u64, self.packat.min(tak), tak]
     }
 
     /// Hela bilden som klienten har den, enligt oss.
@@ -208,6 +227,11 @@ impl Rutminne {
                 p.1 = self.serie;
             }
         }
+        let mut rutor = [0u32; 5];
+        let mut glomda = 0;
+        for (k, f) in karta.iter().zip(&self.forra_karta).filter(|(k, _)| **k != TOM) {
+            rutor[(k != f) as usize] += 1;
+        }
         let kol = ram.kolumner();
         let (mut nya, mut andra, mut masker, mut punkter) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut antal, mut kopior, mut kvar) = (0, 0, 0);
@@ -250,6 +274,13 @@ impl Rutminne {
                 kvar += 1;
                 continue;
             };
+            rutor[match s.kalla {
+                Kalla::Kopia(_) => 2,
+                Kalla::Form { .. } => 3,
+                Kalla::Punkter => 4,
+            }] += 1;
+            rutor[1] += s.var.len() as u32 - 1;
+            glomda += self.utslangda.remove(&s.nyckel) as u32;
             let plats = self.ta_plats();
             self.platser.insert(s.nyckel, (plats, self.serie));
             self.nycklar[plats as usize] = s.nyckel;
@@ -280,7 +311,7 @@ impl Rutminne {
         let m = TillKlient::Rutor {
             efter: 0, id: self.id, serie: self.serie, bredd: ram.b as u16, hojd: ram.h as u16, langd: ra.len() as u32, data: self.packa(&ra)?,
         };
-        Ok(Svar { m, kvar, nya: antal, kopior })
+        Ok(Svar { m, kvar, nya: antal, kopior, rutor, glomda })
     }
 
     /// Stället i förra bilden som hamnar på x,y efter flytten, om det finns.
@@ -325,10 +356,11 @@ impl Rutminne {
     fn packa(&mut self, ra: &[u8]) -> io::Result<Vec<u8>> {
         if self.zstd.is_none() {
             let mut z = Encoder::new(NIVA)?;
-            z.set_parameter(CParameter::WindowLog(FONSTER))?;
+            z.set_parameter(CParameter::WindowLog(self.storlek.fonster))?;
             z.set_parameter(CParameter::EnableLongDistanceMatching(true))?;
             self.zstd = Some(z);
         }
+        self.packat += ra.len() as u64;
         let z = self.zstd.as_mut().unwrap();
         let mut ut = Vec::with_capacity(ra.len() / 4 + 1024);
         let mut del = vec![0; 128 * 1024];
@@ -347,12 +379,16 @@ impl Rutminne {
 
     fn ta_plats(&mut self) -> u16 {
         if self.lediga.is_empty() {
+            if self.utslangda.len() > 500_000 {
+                self.utslangda.clear();
+            }
             // Släng den äldsta åttondelen. Rutor i den här bilden är yngst
             // och en bild ryms alltid, så de rörs aldrig.
             let mut a: Vec<(u32, u64)> = self.platser.iter().filter(|(_, v)| v.1 != self.serie).map(|(k, v)| (v.1, *k)).collect();
             a.sort_unstable();
-            for (_, k) in a.iter().take(PLATSER / 8) {
+            for (_, k) in a.iter().take(self.storlek.platser / 8) {
                 self.lediga.push(self.platser.remove(k).unwrap().0);
+                self.utslangda.insert(*k);
             }
         }
         self.lediga.pop().expect("en bild har fler rutor än förrådet")
@@ -452,7 +488,7 @@ fn hitta(forra: &Ram, (x0, y0, x1, y1): (usize, usize, usize, usize), saknas: &[
 #[cfg(test)]
 mod prov {
     use super::*;
-    use protokoll::rutor::Mottagare;
+    use protokoll::rutor::{Mottagare, LITET, STORT};
 
     /// Genom hela protokollet, som till webbläsaren.
     fn skicka(k: &mut Mottagare, m: &TillKlient) -> Result<Vec<u16>, String> {
@@ -487,7 +523,7 @@ mod prov {
 
     #[test]
     fn exakt_bild_och_inget_i_onodan() {
-        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
         let bakgrund = brus(1000, 700, 1);
         let fonster = brus(400, 300, 2);
         let mut ett = bakgrund.clone();
@@ -508,23 +544,40 @@ mod prov {
 
     #[test]
     fn storleksbyte_avbrott_och_fullt_forrad() {
-        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
         for i in 0..12 {
             let r = brus(1920 - i * 50, 1080 + i * 30, 100 + i as u32);
             // Avbruten halvvägs: nästa bild ska ändå bli rätt.
             skicka(&mut k, &m.nasta(&r, 100, true).unwrap().m).unwrap();
             visa(&mut m, &mut k, &brus(1920 - i * 50, 1080 + i * 30, 200 + i as u32), 4096);
         }
-        assert!(m.platser.len() <= PLATSER);
+        assert!(m.platser.len() <= LITET.platser);
         // Största möjliga skärm fyller förrådet precis.
         visa(&mut m, &mut k, &brus(4096, 4096, 7), 4096);
         // Klienten byts ut: agenten börjar om.
-        visa(&mut Rutminne::ny(), &mut k, &brus(640, 480, 9), 4096);
+        visa(&mut Rutminne::ny(LITET), &mut k, &brus(640, 480, 9), 4096);
+    }
+
+    #[test]
+    fn det_stora_minnet_minns_langre() {
+        for (st, ater) in [(LITET, false), (STORT, true)] {
+            let (mut m, mut k) = (Rutminne::ny(st), Mottagare::ny(st));
+            let sida = |i: u32| brus(1920, 1080, 50 + 2 * i);
+            // 510 rutor per sida: tolv sidor ryms bara i det stora.
+            (0..12).for_each(|i| { visa(&mut m, &mut k, &sida(i), 4096); });
+            let s = m.nasta(&sida(0), 4096, true).unwrap();
+            skicka(&mut k, &s.m).unwrap();
+            assert!(k.bild.px == sida(0).px);
+            assert_eq!(s.nya == 0, ater, "{st:?}");
+            // Statistiken ska säga samma sak.
+            assert_eq!((s.glomda == 510, s.rutor[1] == 510), (!ater, ater), "{:?} {}", s.rutor, s.glomda);
+            assert_eq!(s.rutor.iter().sum::<u32>(), 510);
+        }
     }
 
     #[test]
     fn liknande_innehall_kostar_lite() {
-        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
         let a = brus(1280, 720, 3);
         visa(&mut m, &mut k, &a, 4096);
         let storlek = |m: &mut Rutminne, k: &mut Mottagare, r: &Ram| {
@@ -547,7 +600,7 @@ mod prov {
 
     #[test]
     fn rullning_och_drag_bild_for_bild() {
-        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
         let (bakgrund, sida, fonster) = (brus(900, 700, 1), brus(500, 3000, 2), brus(310, 270, 3));
         let mut mest = 0;
         for i in 0..60 {
@@ -570,7 +623,7 @@ mod prov {
 
     #[test]
     fn tappade_meddelanden_upptacks_och_minnet_kan_fortsatta() {
-        let (mut m, mut k) = (Rutminne::ny(), Mottagare::default());
+        let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
         let (a, b) = (brus(640, 480, 1), brus(640, 480, 2));
         visa(&mut m, &mut k, &a, 4096);
         // Avbrott där allt hunnit fram: samma läge, så minnet gäller.
@@ -580,9 +633,9 @@ mod prov {
         m.nasta(&b, 4096, true).unwrap();
         assert_ne!((k.id, k.serie), m.lage());
         assert!(skicka(&mut k, &m.nasta(&a, 4096, true).unwrap().m).is_err());
-        visa(&mut Rutminne::ny(), &mut k, &b, 4096);
+        visa(&mut Rutminne::ny(LITET), &mut k, &b, 4096);
         // Skräp får aldrig ge panik.
-        let mut s = Rutminne::ny().nasta(&a, 4096, true).unwrap().m;
+        let mut s = Rutminne::ny(LITET).nasta(&a, 4096, true).unwrap().m;
         if let TillKlient::Rutor { data, .. } = &mut s {
             data.iter_mut().skip(40).step_by(97).for_each(|b| *b ^= 0x5a);
         }
@@ -596,7 +649,7 @@ mod prov {
         let (a, mut c) = (brus(1920, 1080, 1), brus(1920, 1080, 1));
         let f = brus(800, 600, 5);
         klistra(&mut c, &f, 301, 203);
-        let mut m = Rutminne::ny();
+        let mut m = Rutminne::ny(LITET);
         for (namn, r) in [("allt nytt", &a), ("fönster", &c), ("oförändrat", &c)] {
             let t = std::time::Instant::now();
             let s = m.nasta(r, 4096, true).unwrap();

@@ -2,8 +2,8 @@
 //! se `protokoll::rutor`.
 
 use crate::App;
-use protokoll::rutor::{summa, Mottagare, RUTA, TOM};
-use protokoll::{FranKlient, TillKlient};
+use protokoll::rutor::{summa, Mottagare, LITET, RUTA, STORT, TOM};
+use protokoll::{matt, FranKlient, TillKlient};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{prelude::*, Clamped};
 use web_sys::*;
@@ -24,6 +24,10 @@ pub struct Rutor {
 }
 
 impl Rutor {
+    pub fn ny(stort: bool) -> Self {
+        let m = Mottagare::ny(if stort { STORT } else { LITET });
+        Rutor { minne: RefCell::new(m), ..Default::default() }
+    }
     /// Det agenten behöver för att fortsätta efter ett avbrott.
     pub fn lage(&self) -> (u32, u32) {
         let m = self.minne.borrow();
@@ -91,11 +95,13 @@ impl Rutor {
 
     pub fn ta(&self, a: &App, m: TillKlient) {
         let TillKlient::Rutor { efter, id, serie, bredd, hojd, langd, data } = m else { return };
+        let borjan = crate::nu();
         let r = self.minne.borrow_mut().ta(id, serie, bredd as usize, hojd as usize, langd as usize, &data);
         match r {
             Ok(karta) => {
                 *self.vantar.borrow_mut() = Some((efter, karta));
                 self.efter_video(a);
+                a.mat(matt::MALA, crate::nu() - borjan);
             }
             Err(e) => {
                 console::warn_2(&"skarm: rutor".into(), &e.into());
@@ -114,7 +120,10 @@ impl Rutor {
         if let Some((efter, karta)) = v.as_ref().filter(|v| forbi(v.0) >= 0) {
             if forbi(*efter) == 0 {
                 match self.mala(a, karta) {
-                    Ok(()) => a.bilder.set(a.bilder.get() + 1),
+                    Ok(()) => {
+                        a.bilder.set(a.bilder.get() + 1);
+                        a.svarat();
+                    }
                     Err(e) => console::warn_2(&"skarm: rutor".into(), &e),
                 }
             }

@@ -9,7 +9,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 7;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -38,7 +38,8 @@ pub enum TillKlient {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FranKlient {
     /// `minne` är rutminnet klienten har kvar sedan ett avbrott: (id, serie).
-    Start { version: u8, bredd: u16, hojd: u16, skala100: u16, minne: (u32, u32) },
+    /// `stort`: webbläsaren har råd med `rutor::STORT`.
+    Start { version: u8, bredd: u16, hojd: u16, skala100: u16, minne: (u32, u32), stort: bool },
     Storlek { bredd: u16, hojd: u16, skala100: u16 },
     Kvitto(u32),
     Tangent { kod: u16, ner: bool },
@@ -56,6 +57,22 @@ pub enum FranKlient {
     RutKvitto,
     /// Rutminnet gick förlorat i webbläsaren. Börja om.
     GlomRutor,
+    /// Tider sedan förra pulsen: vad, och tiondels millisekunder. Se `matt`.
+    Matt(Vec<(u8, u16)>),
+}
+
+/// Det webbläsaren mäter.
+pub mod matt {
+    /// Fram och tillbaka på linan.
+    pub const NAT: u8 = 0;
+    /// Videobild: från mottagen till ritad.
+    pub const AVKODA: u8 = 1;
+    /// Rutor: från mottagna till målade.
+    pub const MALA: u8 = 2;
+    /// Från tangent eller klick till nästa ritade bild.
+    pub const SVAR: u8 = 3;
+    /// Tak per meddelande.
+    pub const MEST: usize = 500;
 }
 
 struct Las<'a>(&'a [u8]);
@@ -148,11 +165,11 @@ impl FranKlient {
     pub fn koda(&self) -> Vec<u8> {
         use FranKlient::*;
         match self {
-            Start { version, bredd, hojd, skala100, minne } => med(
+            Start { version, bredd, hojd, skala100, minne, stort } => med(
                 1,
                 &[
                     &[*version], &bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes(),
-                    &minne.0.to_le_bytes(), &minne.1.to_le_bytes(),
+                    &minne.0.to_le_bytes(), &minne.1.to_le_bytes(), &[*stort as u8],
                 ],
             ),
             Storlek { bredd, hojd, skala100 } => {
@@ -172,6 +189,10 @@ impl FranKlient {
             Ljud(p) => med(14, &[&[*p as u8]]),
             RutKvitto => med(15, &[]),
             GlomRutor => med(16, &[]),
+            Matt(v) => {
+                let b: Vec<u8> = v.iter().flat_map(|(t, v)| [*t, *v as u8, (*v >> 8) as u8]).collect();
+                med(17, &[&b])
+            }
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -181,7 +202,7 @@ impl FranKlient {
             1 => Start {
                 // Äldre klienter saknar minnet. De ska få besked, inte ett fel.
                 version: l.u8()?, bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()?,
-                minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)),
+                minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)), stort: l.bool().unwrap_or(false),
             },
             2 => Storlek { bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()? },
             3 => Kvitto(l.u32()?),
@@ -198,6 +219,13 @@ impl FranKlient {
             14 => Ljud(l.bool()?),
             15 => RutKvitto,
             16 => GlomRutor,
+            17 => {
+                let r = l.rest();
+                if r.len() % 3 != 0 || r.len() > matt::MEST * 3 {
+                    return None;
+                }
+                Matt(r.chunks_exact(3).map(|p| (p[0], u16::from_le_bytes([p[1], p[2]]))).collect())
+            }
             _ => return None,
         })
     }
@@ -211,7 +239,7 @@ mod prov {
     fn fram_och_tillbaka() {
         use FranKlient as F;
         for m in [
-            F::Start { version: VERSION, bredd: 1920, hojd: 1080, skala100: 125, minne: (5, 6) },
+            F::Start { version: VERSION, bredd: 1920, hojd: 1080, skala100: 125, minne: (5, 6), stort: true },
             F::Storlek { bredd: 1, hojd: 65535, skala100: 200 },
             F::Kvitto(u32::MAX),
             F::Tangent { kod: 125, ner: true },
@@ -227,6 +255,7 @@ mod prov {
             F::Ljud(false),
             F::RutKvitto,
             F::GlomRutor,
+            F::Matt(vec![(0, 123), (3, u16::MAX)]),
         ] {
             assert_eq!(F::avkoda(&m.koda()), Some(m));
         }

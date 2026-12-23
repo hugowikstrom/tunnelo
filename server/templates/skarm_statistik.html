@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statistik för skrivbordet — Tunnelo</title>
+<style>
+  :root{color-scheme:dark;--bg:#0d1117;--kort:#161b22;--linje:#26303d;--bas:#475264;--txt:#e6edf3;--dim:#9aa4af;
+    --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:1rem}
+  main{max-width:1100px;margin:0 auto}
+  header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:.9rem}
+  h1{font-size:1.2rem;margin:0}
+  h2{font-size:.98rem;margin:0}
+  h2+p{margin:.1rem 0 .6rem;color:var(--dim);font-size:.83rem}
+  #val{display:flex;gap:.3rem}
+  button{background:var(--kort);border:1px solid var(--linje);color:var(--txt);border-radius:8px;padding:.35rem .7rem;font:inherit;font-size:.85rem;cursor:pointer}
+  button[aria-pressed=true]{border-color:#3fb6ff;color:#3fb6ff}
+  button:focus-visible,summary:focus-visible,svg:focus-visible{outline:2px solid #3fb6ff;outline-offset:2px}
+  #info{color:var(--dim);font-size:.83rem}
+  .kort{background:var(--kort);border:1px solid var(--linje);border-radius:12px;padding:.9rem 1rem;min-width:0}
+  #tal{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:.7rem;margin-bottom:.7rem}
+  #tal b{display:block;font-size:1.6rem;font-weight:600;line-height:1.25}
+  #tal span{color:var(--dim);font-size:.83rem;display:block}
+  #graf{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:.7rem}
+  svg{display:block;width:100%;height:190px;overflow:visible}
+  svg text{fill:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+  .teck{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.83rem;color:var(--dim);margin-bottom:.35rem}
+  .teck i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:.35rem}
+  .teck i.l{height:2px;width:14px;vertical-align:middle}
+  .stapel{display:grid;grid-template-columns:9.5rem 1fr 7.6rem;gap:.2rem .6rem;align-items:center;font-size:.86rem;margin:.32rem 0}
+  .stapel .spar{height:14px;position:relative}
+  .stapel .spar div{height:100%;min-width:2px;border-radius:0 4px 4px 0;background:var(--s1)}
+  .stapel .spar.matare{background:var(--linje);border-radius:4px;overflow:hidden}
+  .stapel output{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .stapel small{color:var(--dim)}
+  #bubbla{position:fixed;pointer-events:none;background:#0d1117f2;border:1px solid var(--bas);border-radius:8px;padding:.4rem .6rem;font-size:.82rem;z-index:5;white-space:nowrap}
+  #bubbla i{display:inline-block;width:12px;height:2px;vertical-align:middle;margin-right:.4rem}
+  #bubbla span{color:var(--dim)}
+  details{margin-top:.7rem}
+  summary{cursor:pointer}
+  .rulla{overflow:auto;max-height:22rem;margin-top:.6rem}
+  table{border-collapse:collapse;font-size:.82rem;width:100%;font-variant-numeric:tabular-nums}
+  th,td{text-align:right;padding:.25rem .6rem;border-bottom:1px solid var(--linje);white-space:nowrap}
+  th{color:var(--dim);font-weight:500;position:sticky;top:0;background:var(--kort)}
+  th:first-child,td:first-child{text-align:left}
+  #tomt{text-align:center;color:var(--dim);padding:3rem 1rem}
+  [hidden]{display:none!important}
+  @media(max-width:480px){.stapel{grid-template-columns:7.4rem 1fr 6.6rem;font-size:.8rem}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Skrivbordets statistik</h1>
+  <div id="val" role="group" aria-label="Period"></div>
+  <span id="info" role="status"></span>
+</header>
+<div id="tomt" class="kort" hidden></div>
+<div id="innehall" hidden>
+  <div id="tal"></div>
+  <div id="graf">
+    <section class="kort"><h2>Data till webbläsaren</h2><p>Mbit/s i snitt medan skrivbordet var öppet</p><div class="teck"></div><svg id="g-data" tabindex="0" role="img" aria-label="Data över tid"></svg></section>
+    <section class="kort"><h2>Fördröjning över tid</h2><p>Millisekunder, median</p><div class="teck"></div><svg id="g-tid" tabindex="0" role="img" aria-label="Fördröjning över tid"></svg></section>
+    <section class="kort"><h2>Var tiden går</h2><p>Median per steg. Inom parentes: 95 av 100 är snabbare än så.</p><div id="steg"></div></section>
+    <section class="kort"><h2>Så mycket mindre blev det</h2><p>Okomprimerad bild delat med skickad data</p><svg id="g-kvot" tabindex="0" role="img" aria-label="Komprimering över tid"></svg></section>
+    <section class="kort"><h2>Vad varje del sparar</h2><p id="spar-text"></p><div id="spar"></div></section>
+    <section class="kort"><h2>Minnet</h2><p>Det webbläsaren har kvar och som inte behöver skickas igen</p><div id="minne"></div></section>
+  </div>
+  <details class="kort"><summary>Visa som tabell</summary><div class="rulla"><table id="tabell"></table></div></details>
+</div>
+</main>
+<div id="bubbla" hidden></div>
+<script>
+const DATA = {{ url_for('skarm_statistik_data')|tojson }};
+const $ = (id) => document.getElementById(id);
+const PERIOD = [[5,'5 min'],[60,'1 timme'],[1440,'1 dygn'],[10080,'7 dagar']];
+let minuter = 5, d = null, fraga = 0;
+
+const el = (typ, egen = {}, ...barn) => { const e = Object.assign(document.createElement(typ), egen); e.append(...barn); return e; };
+const ritat = (typ, egen, ...barn) => { const e = document.createElementNS('http://www.w3.org/2000/svg', typ);
+  for(const k in egen) e.setAttribute(k, egen[k]); e.append(...barn); return e; };
+const tal = (v, dec = 0) => v.toLocaleString('sv-SE', {maximumFractionDigits:dec});
+const byte = (v) => { const e = ['B','kB','MB','GB','TB']; let i = 0; while(v >= 1000 && i < 4){ v /= 1000; i++; } return tal(v, v < 10 && i ? 1 : 0) + ' ' + e[i]; };
+const ms = (v) => v == null ? '–' : tal(v, v < 10 ? 1 : 0) + ' ms';
+const ganger = (v) => v ? tal(v, v < 10 ? 1 : 0) + ' ggr' : '–';
+const klocka = (t, sek) => { const x = new Date(t * 1000);
+  if(minuter > 1440) return x.toLocaleDateString('sv-SE', {weekday:'short', day:'numeric'}) + (sek ? ' ' + x.toLocaleTimeString('sv-SE', {hour:'2-digit', minute:'2-digit'}) : '');
+  return x.toLocaleTimeString('sv-SE', {hour:'2-digit', minute:'2-digit', ...(sek && minuter <= 60 ? {second:'2-digit'} : {})}); };
+const skickat = (x) => x.video_byte + x.rut_byte;
+const kvot = (x) => x.nya && skickat(x) ? x.ra / skickat(x) : null;
+const median = (x, n) => x.tider[n]?.[0] ?? null;
+
+// Jämna steg på axeln, högst fyra.
+function axel(max){ const r = max / 4 || 1, p = 10 ** Math.floor(Math.log10(r)); const s = [1,2,2.5,5,10].map(v => v * p).find(v => v >= r); return Array.from({length:Math.ceil(max / s - 1e-9) + 1}, (_, i) => i * s); }
+
+// Ett diagram över tid. serier: {namn, farg, v(del), text(v)}. stapel: staplas, annars linjer.
+function graf(svg, serier, stapel, log){
+  const teck = svg.previousElementSibling;
+  if(teck.className === 'teck') teck.replaceChildren(...serier.map(s => { const i = el('i', {className:stapel ? '' : 'l'}); i.style.background = s.farg; return el('span', {}, i, s.namn); }));
+  const B = svg.clientWidth || 400, H = 190, V = 44, U = 20, T = 6, b = B - V - 6, h = H - U - T, n = Math.round((d.till - d.fran) / d.steg);
+  svg.setAttribute('viewBox', `0 0 ${B} ${H}`);
+  const rader = d.delar.map(x => ({t:x.t, i:Math.round((x.t - d.fran) / d.steg), v:serier.map(s => s.v(x))}));
+  const varden = rader.map(r => stapel ? r.v.reduce((a, v) => a + v, 0) : Math.max(...r.v.map(v => v ?? 0)));
+  const max = Math.max(...varden, log ? 10 : 0) || 1;
+  const steg = log ? Array.from({length:Math.ceil(Math.log10(max) - 1e-9) + 1}, (_, i) => 10 ** i) : axel(max), topp = steg.at(-1);
+  const y = (v) => T + h - (log ? Math.log10(Math.max(1, v)) / Math.log10(topp) : v / topp) * h;
+  const x = (i) => V + (i + .5) * b / n;
+  const barn = steg.flatMap((v, i) => [ritat('line', {x1:V, x2:B - 6, y1:y(v), y2:y(v), stroke:i ? 'var(--linje)' : 'var(--bas)'}), ritat('text', {x:V - 6, y:y(v) + 4, 'text-anchor':'end'}, tal(v, Math.max(0, 1 - Math.floor(Math.log10(steg[1] || 1)))))]);
+  const antal = B < 380 ? 3 : 5;
+  for(let k = 0; k < antal; k++){ const i = k * n / (antal - 1);
+    barn.push(ritat('text', {x:V + i * b / n, y:H - 4, 'text-anchor':k === 0 ? 'start' : k === antal - 1 ? 'end' : 'middle'}, klocka(d.fran + i * d.steg))); }
+  if(stapel){
+    const br = Math.min(24, Math.max(1, b / n - (b / n > 4 ? 2 : .5)));
+    for(const r of rader){ let sum = 0; r.v.forEach((v, k) => { if(!v) return;
+      const nere = y(sum), uppe = y(sum += v), hh = nere - uppe - (sum > v && nere - uppe > 3 ? 2 : 0), rad = r.v.slice(k + 1).some(Boolean) ? 0 : Math.min(4, br / 2, hh);
+      const l = x(r.i) - br / 2;
+      barn.push(ritat('path', {fill:serier[k].farg, d:`M${l} ${uppe + hh}V${uppe + rad}q0 ${-rad} ${rad} ${-rad}h${br - 2 * rad}q${rad} 0 ${rad} ${rad}V${uppe + hh}z`})); }); }
+  } else serier.forEach((s, k) => {
+    // Linjen bryts där inget mättes, men inte för enstaka tysta steg.
+    let p = '', forra = -99; const glapp = Math.max(3, 15 / d.steg); const ensam = [];
+    const pkt = rader.filter(r => r.v[k] != null);
+    pkt.forEach((r, j) => { const ny = r.i - forra > glapp; p += `${ny ? 'M' : 'L'}${x(r.i).toFixed(1)} ${y(r.v[k]).toFixed(1)}`;
+      if(ny && !(pkt[j + 1]?.i - r.i <= glapp)) ensam.push(r); forra = r.i; });
+    barn.push(ritat('path', {d:p, fill:'none', stroke:s.farg, 'stroke-width':2, 'stroke-linejoin':'round', 'stroke-linecap':'round'}), ...ensam.map(r => ritat('circle', {cx:x(r.i), cy:y(r.v[k]), r:4, fill:s.farg})));
+  });
+  const har = ritat('line', {y1:T, y2:T + h, stroke:'var(--dim)', visibility:'hidden'});
+  svg.replaceChildren(...barn, har);
+  let vald = rader.length - 1;
+  const visa = (r) => { if(!r) return dolj(); const px = x(r.i), m = svg.getBoundingClientRect();
+    har.setAttribute('x1', px); har.setAttribute('x2', px); har.setAttribute('visibility', 'visible');
+    $('bubbla').replaceChildren(el('div', {}, el('span', {textContent:klocka(r.t, true)})), ...serier.map((s, k) => { const i = el('i'); i.style.background = s.farg; return el('div', {}, i, el('b', {textContent:r.v[k] == null ? '–' : s.text(r.v[k])}), ' ', el('span', {textContent:s.namn})); }));
+    $('bubbla').hidden = false; const q = $('bubbla').getBoundingClientRect(), v = m.left + px * m.width / B;
+    $('bubbla').style.left = Math.max(4, v + 12 + q.width > innerWidth ? v - 12 - q.width : v + 12) + 'px'; $('bubbla').style.top = Math.max(4, m.top) + 'px'; };
+  const dolj = () => { $('bubbla').hidden = true; har.setAttribute('visibility', 'hidden'); };
+  svg.onpointermove = (e) => { const m = svg.getBoundingClientRect(), i = ((e.clientX - m.left) * B / m.width - V) / b * n - .5;
+    visa(rader.reduce((a, r) => !a || Math.abs(r.i - i) < Math.abs(a.i - i) ? r : a, null)); };
+  svg.onpointerleave = svg.onblur = dolj;
+  svg.onfocus = () => svg.matches(':focus-visible') && visa(rader[vald]);
+  svg.onkeydown = (e) => { const s = {ArrowLeft:-1, ArrowRight:1}[e.key]; if(!s) return; e.preventDefault(); vald = Math.min(rader.length - 1, Math.max(0, vald + s)); visa(rader[vald]); };
+}
+
+function stapel(namn, andel, text, liten, matare, tips){
+  const f = el('div'); f.style.width = Math.min(100, andel * 100) + '%';
+  return el('div', {className:'stapel', title:tips || ''}, el('span', {textContent:namn}), el('div', {className:'spar' + (matare ? ' matare' : '')}, f), el('output', {}, text, ' ', el('small', {textContent:liten || ''})));
+}
+
+function rita(){
+  const a = d.allt, tomt = !a.sek;
+  $('tomt').hidden = !tomt; $('innehall').hidden = tomt;
+  if(tomt){ $('tomt').textContent = 'Inga mätvärden för perioden. De samlas medan skrivbordet är öppet.'; $('info').textContent = ''; return; }
+  $('info').textContent = `${d.nu.matt.join(' × ')} · linan klarar minst ${tal(d.nu.lina / 1000, 1)} Mbit/s`;
+  const ruta = (rubrik, stort, liten) => el('div', {className:'kort'}, el('span', {textContent:rubrik}), el('b', {textContent:stort}), el('span', {textContent:liten}));
+  const t = (n, i = 0) => a.tider[n]?.[i] ?? null;
+  $('tal').replaceChildren(
+    ruta('Svar på tangent och klick', ms(t('svar')), t('svar') == null ? 'inget tryckt än' : `95 av 100 under ${ms(t('svar', 1))}`),
+    ruta('Nätet fram och tillbaka', ms(t('nat')), `95 av 100 under ${ms(t('nat', 1))}`),
+    ruta('Komprimering', ganger(kvot(a)), `${byte(a.ra)} blev ${byte(skickat(a))}`),
+    ruta('Skärmbilder', tal(a.nya), `${tal(a.fangade ? 100 * a.hoppade / a.fangade : 0, 1)} % hoppades över`));
+  graf($('g-data'), [
+    {namn:'Video', farg:'var(--s1)', v:x => x.video_byte * 8e-6 / x.sek, text:v => tal(v, 2) + ' Mbit/s'},
+    {namn:'Skarpa rutor', farg:'var(--s2)', v:x => x.rut_byte * 8e-6 / x.sek, text:v => tal(v, 2) + ' Mbit/s'}], true);
+  graf($('g-tid'), [
+    {namn:'Svar på tryck', farg:'var(--s1)', v:x => median(x, 'svar'), text:ms},
+    {namn:'Videobild fram och kvitterad', farg:'var(--s2)', v:x => median(x, 'video'), text:ms},
+    {namn:'Nätet', farg:'var(--s3)', v:x => median(x, 'nat'), text:ms}], false);
+  graf($('g-kvot'), [{namn:'mindre', farg:'var(--s1)', v:kvot, text:ganger}], false, true);
+
+  const delar = [['Nätet, tur och retur','nat','Ping mellan webbläsaren och servern'],['Koda video','kod','Grafikkortet i servern'],['Avkoda och rita video','avkoda','I webbläsaren'],
+    ['Räkna ut rutor','rakna','I servern'],['Packa upp och måla rutor','mala','I webbläsaren'],['Rutor fram och kvitterade','rutor','Nätet och målningen tillsammans']];
+  const langst = Math.max(...delar.map(x => t(x[1]) || 0), 1);
+  $('steg').replaceChildren(...delar.map(([n, k, tips]) => stapel(n, (t(k) || 0) / langst, ms(t(k)), t(k) == null ? '' : `(${ms(t(k, 1))})`, false, tips)));
+
+  // Rutornas väg: hela rutor -> efter återanvändning -> efter packning.
+  const [orort, kanda, flytt, lika, nya] = a.rutor, andrade = kanda + flytt + lika + nya, full = andrade * 12288;
+  $('spar-text').textContent = andrade ? `Av ${tal(andrade)} ändrade skärmrutor. ${tal(orort)} till var orörda och kostade inget.` : 'Inga skarpa rutor i perioden.';
+  $('spar').replaceChildren(...(andrade ? [
+    stapel('Kända sedan förut', kanda / andrade, tal(100 * kanda / andrade, 1) + ' %', '', false, 'Bara ett nummer skickas'),
+    stapel('Flyttade', flytt / andrade, tal(100 * flytt / andrade, 1) + ' %', '', false, 'Kopieras inom bilden'),
+    stapel('Delvis ändrade', lika / andrade, tal(100 * lika / andrade, 1) + ' %', '', false, 'Bara punkterna som skiljer skickas'),
+    stapel('Helt nya', nya / andrade, tal(100 * nya / andrade, 1) + ' %', '', false, 'Alla punkter skickas'),
+    el('hr', {style:'border:0;border-top:1px solid var(--linje);margin:.7rem 0'}),
+    stapel('Rutorna i original', 1, byte(full)),
+    stapel('Efter återanvändning', a.rut_upp / full, byte(a.rut_upp)),
+    stapel('Efter packning', a.rut_byte / full, byte(a.rut_byte))] : []));
+
+  const [anv, platser, fyllt, tak] = d.nu.minne;
+  $('minne').replaceChildren(...(platser ? [
+    stapel('Rutor i förrådet', anv / platser, tal(anv), `av ${tal(platser)}`, true),
+    stapel('Packningens minne', fyllt / tak, tal(fyllt / 2 ** 20), `av ${tal(tak / 2 ** 20)} MB`, true),
+    el('p', {textContent:a.glomda > andrade / 100 ? `${tal(100 * a.glomda / andrade)} % av de ändrade rutorna hade funnits i förrådet men hunnit glömmas. Ett större förråd hade sparat dem.` : `${a.glomda ? tal(a.glomda) + ' rutor' : 'Ingen ruta'} hade hunnit glömmas när ${a.glomda ? 'de' : 'den'} behövdes igen. Förrådet räcker.`, style:'color:var(--dim);font-size:.86rem;margin:.7rem 0 0'})] : [el('p', {textContent:'Tomt än så länge.'})]));
+
+  if(document.querySelector('details').open) tabell();
+}
+
+function tabell(){
+  const kol = [['Tid', x => klocka(x.t, true)],['Skärmbilder', x => tal(x.nya)],['Video', x => byte(x.video_byte)],['Rutor', x => byte(x.rut_byte)],['Okomprimerat', x => byte(x.ra)],
+    ['Komprimering', x => ganger(kvot(x))],['Svar', x => ms(median(x, 'svar'))],['Nät', x => ms(median(x, 'nat'))],['Videobild', x => ms(median(x, 'video'))],['Rutor fram', x => ms(median(x, 'rutor'))]];
+  $('tabell').replaceChildren(el('thead', {}, el('tr', {}, ...kol.map(k => el('th', {textContent:k[0]})))),
+    el('tbody', {}, ...d.delar.toReversed().map(x => el('tr', {}, ...kol.map(k => el('td', {textContent:k[1](x)}))))));
+}
+document.querySelector('details').ontoggle = () => d && tabell();
+
+async function hamta(){
+  const nr = ++fraga;
+  try {
+    const r = await fetch(`${DATA}?minuter=${minuter}`);
+    if(r.redirected || r.status === 403){ location.reload(); return; }
+    if(!r.ok) throw new Error(r.status);
+    const svar = await r.json();
+    if(nr !== fraga) return; // en annan period hann väljas
+    d = svar; rita();
+  } catch(e){ if(nr === fraga) $('info').textContent = 'Kunde inte hämta mätvärdena. Försöker igen.'; }
+}
+let klockan;
+async function slinga(){ clearTimeout(klockan); if(!document.hidden) await hamta(); klockan = setTimeout(slinga, minuter <= 5 ? 2000 : 30000); }
+$('val').replaceChildren(...PERIOD.map(([m, namn]) => el('button', {textContent:namn, ariaPressed:String(m === minuter), onclick:(e) => {
+  minuter = m; for(const k of $('val').children) k.ariaPressed = String(k === e.target); slinga(); }})));
+document.addEventListener('visibilitychange', () => document.hidden || slinga());
+addEventListener('resize', () => d && rita());
+slinga();
+</script>
+</body>
+</html>

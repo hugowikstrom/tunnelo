@@ -43,7 +43,8 @@ När skärmen stått still i 0,3 s ersätts videon av en förlustfri bild ur ett
 gemensamt rutminne (`agent/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända
 rutor skickas som nummer, flyttat innehåll som en kopiering, och i rutor som
 liknar något tidigare bara punkterna som skiljer. Resten går genom en zstd-ström
-där de senaste 8 MB är ordbok. Minnet fortsätter efter ett kort avbrott. Stämmer
+där de senaste 128 MB är ordbok, och 16 384 rutor ryms i förrådet. Telefoner och
+datorer med lite minne får 8 MB och 4 096 rutor (`LITET` och `STORT`). Minnet fortsätter efter ett kort avbrott. Stämmer
 det inte börjar båda om från tomt.
 
 Har klienten den skarpa bilden går nästa ändring också som rutor, utan video.
@@ -60,6 +61,12 @@ det lugnat sig, och minst var tredje sekund i rörelse, begär agenten därför 
 omritning. Sedan skickas en kontrollsumma (`Facit`). Webbläsaren jämför den med
 punkterna på duken, målar om vid avvikelse och hämtar allt på nytt om även minnet
 är fel.
+
+Knappen "Statistik" visar fördröjning, datamängd och vad varje del av
+komprimeringen sparar; samma sida finns på `/skarm/statistik`. Agenten skriver en
+rad i sekunden medan skrivbordet är öppet (`agent/src/statistik.rs`), i
+`~/.local/state/tunnelo-skarm`, och städar efter 14 dygn. Raderna innehåller bara
+tal om trafiken.
 
 Bilden visas alltid punkt för punkt, aldrig utdragen: måtten i `matt()` i
 `skarm_session.html` går jämnt upp i GNOME:s skala, och blir det några punkter

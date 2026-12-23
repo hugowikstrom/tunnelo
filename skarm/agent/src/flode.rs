@@ -23,6 +23,8 @@ pub struct Flode {
     bas: Option<Duration>,
     bas_sedan: Instant,
     pub rtt: Duration,
+    /// Det senaste kvittots tid, outjämnad. Hämtas av statistiken.
+    pub senaste: Option<Duration>,
     pub kbit: u32,
     /// Uppmätt hastighet på linan. `kbit` är bara vad videon behövt hittills.
     lina: Option<u32>,
@@ -42,6 +44,7 @@ impl Flode {
             bas: None,
             bas_sedan: nu,
             rtt: Duration::ZERO,
+            senaste: None,
             kbit: START,
             lina: None,
             andrad: nu,
@@ -118,6 +121,7 @@ impl Flode {
             }
         }
         let rtt = tid?;
+        self.senaste = Some(rtt);
         self.rtt = if self.rtt.is_zero() { rtt } else { (self.rtt * 7 + rtt) / 8 };
         // Basen glöms efter 10 s, annars låser ett ovanligt bra ögonblick
         // bithastigheten i botten när vägen blivit längre.

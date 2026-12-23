@@ -51,9 +51,10 @@ export class Skarm {
     /**
      * @param {HTMLCanvasElement} canvas
      * @param {Function} beratta
+     * @param {boolean} stort
      */
-    constructor(canvas, beratta) {
-        const ret = wasm.skarm_new(canvas, beratta);
+    constructor(canvas, beratta, stort) {
+        const ret = wasm.skarm_new(canvas, beratta, stort);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }

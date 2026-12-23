@@ -1625,6 +1625,134 @@ def skarm_session():
     return render_template("skarm_session.html")
 
 
+# Agenten skriver en rad i sekunden med mätvärden, en fil per dygn (UTC). Den
+# räknar bara trafik, aldrig vad som visades. Se skarm/agent/src/statistik.rs.
+SKARM_STATISTIK = os.environ.get("TUNNELO_SKARM_STATISTIK",
+                                 os.path.expanduser("~/.local/state/tunnelo-skarm"))
+SKARM_STAPLAR = 120
+_SKARM_SUMMOR = ("fangade", "hoppade", "nya", "ra", "video", "video_byte", "nycklar",
+                 "rutmedd", "rut_byte", "rut_upp", "glomda")
+_SKARM_NU = ("t", "start", "matt", "kbit", "lina", "minne")
+
+
+def _skarm_rader(fran, till):
+    """Mätraderna i tidsordning. Tiden står först, så gamla rader hoppas över
+    utan att tolkas."""
+    for dygn in range(fran // 86400, till // 86400 + 1):
+        try:
+            with open(os.path.join(SKARM_STATISTIK, f"dygn-{dygn}.jsonl")) as f:
+                for rad in f:
+                    try:
+                        if fran <= int(rad[5:15]) < till:
+                            yield json.loads(rad)
+                    except ValueError:
+                        continue   # avhuggen vid ett strömavbrott
+        except OSError:
+            continue
+
+
+def _skarm_tom():
+    return {"sek": 0, "rutor": [0] * 5, "tider": {}, **dict.fromkeys(_SKARM_SUMMOR, 0)}
+
+
+def _skarm_lagg(d, r):
+    """Lägg en rad, eller en redan hopslagen minut, till summan."""
+    d["sek"] += r.get("sek", 1)
+    for n in _SKARM_SUMMOR:
+        d[n] += r[n]
+    d["rutor"] = [a + b for a, b in zip(d["rutor"], r["rutor"])]
+    for namn, fack in r["tider"].items():
+        h = d["tider"].setdefault(namn, {})
+        for f, n in fack.items():
+            h[int(f)] = h.get(int(f), 0) + n
+
+
+_skarm_dygn = {}   # dygn -> {"last": byte, "minuter": {t: summa}}
+_skarm_dygn_las = threading.Lock()
+
+
+def _skarm_minuter(fran, till):
+    """Som _skarm_rader, men en summa per minut. Det som en gång lästs minns vi:
+    flera dygn tar sekunder att tolka, i samma process som skickar bilden."""
+    with _skarm_dygn_las:
+        nu = int(time.time()) // 86400
+        for dygn in [d for d in _skarm_dygn if d < nu - 8]:
+            del _skarm_dygn[dygn]
+        for dygn in range(fran // 86400, till // 86400 + 1):
+            d = _skarm_dygn.setdefault(dygn, {"last": 0, "minuter": {}})
+            try:
+                with open(os.path.join(SKARM_STATISTIK, f"dygn-{dygn}.jsonl"), "rb") as f:
+                    f.seek(d["last"])
+                    for nr, rad in enumerate(f):
+                        if not rad.endswith(b"\n"):
+                            break   # skrivs just nu
+                        d["last"] += len(rad)
+                        if nr % 200 == 199:
+                            time.sleep(.001)   # släpp fram bildtrådarna
+                        try:
+                            r = json.loads(rad)
+                        except ValueError:
+                            continue
+                        m = d["minuter"].setdefault(r["t"] // 60 * 60, _skarm_tom())
+                        _skarm_lagg(m, r)
+                        m.update((k, r[k]) for k in _SKARM_NU if k != "t")
+            except OSError:
+                pass
+        return [{**m, "t": t} for dygn in range(fran // 86400, till // 86400 + 1)
+                for t, m in _skarm_dygn[dygn]["minuter"].items() if fran <= t < till]
+
+
+def _skarm_percentil(fack, andel):
+    """Facken växer med en fjärdedels oktav från 0,25 ms."""
+    kvar = sum(fack.values()) * andel
+    for f in sorted(fack):
+        kvar -= fack[f]
+        if kvar <= 0:
+            return round(0.25 * 2 ** (f / 4), 1)
+    return None
+
+
+def skarm_sammanstall(rader, fran, till):
+    """Slå ihop sekunderna till högst SKARM_STAPLAR lika långa steg."""
+    steg = max(1, -(-(till - fran) // SKARM_STAPLAR))
+
+    delar, allt, sist = {}, _skarm_tom(), None
+    for r in rader:
+        _skarm_lagg(delar.setdefault((r["t"] - fran) // steg, _skarm_tom()), r)
+        _skarm_lagg(allt, r)
+        sist = r
+    for d in (*delar.values(), allt):
+        d["tider"] = {n: [_skarm_percentil(h, .5), _skarm_percentil(h, .95), sum(h.values())]
+                      for n, h in d["tider"].items()}
+    return {"fran": fran, "till": till, "steg": steg, "allt": allt,
+            "nu": sist and {k: sist[k] for k in _SKARM_NU},
+            "delar": [{"t": fran + i * steg, **delar[i]} for i in sorted(delar)]}
+
+
+@app.route("/skarm/statistik")
+def skarm_statistik():
+    if not ar_admin():
+        return redirect(url_for("home"))
+    return render_template("skarm_statistik.html")
+
+
+@app.route("/skarm/statistik/data")
+def skarm_statistik_data():
+    if not (inloggad() and ar_admin()):
+        return {"fel": "Statistiken kräver administratör."}, 403
+    try:
+        minuter = min(max(int(request.args.get("minuter", 5)), 1), 7 * 1440)
+    except ValueError:
+        minuter = 5
+    till = int(time.time()) + 1
+    # Jämna steg, annars hoppar staplarna mellan två uppdateringar.
+    steg = max(1, -(-minuter * 60 // SKARM_STAPLAR))
+    till = -(-till // steg) * steg
+    fran = till - minuter * 60
+    las = _skarm_rader if steg < 60 else _skarm_minuter
+    return skarm_sammanstall(las(fran, till), fran, till)
+
+
 @sock.route("/skarm/ws")
 def skarm_ws(ws):
     """Brygga: webbläsaren ↔ agenten. En websocketram motsvarar ett

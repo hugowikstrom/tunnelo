@@ -1,7 +1,7 @@
 //! Rutminnet, mottagarens halva. Körs i webbläsaren och i agentens tester.
 //!
 //! `data` är ett stycke av en enda lång zstd-ström per minne. Allt som skickats
-//! de senaste 8 MB fungerar därför som ordbok: samma bokstäver i ny text, eller
+//! de senaste 128 MB (8 på små enheter) fungerar därför som ordbok: samma bokstäver i ny text, eller
 //! samma karta som nyss, kostar nästan inget. Uppackat innehåller det
 //!
 //! 1. antal `nya` och rutor i `karta` (u16, u16)
@@ -18,14 +18,24 @@
 use zstd::stream::raw::{DParameter, Decoder, InBuffer, Operation, OutBuffer};
 
 pub const RUTA: usize = 64;
-/// Platser i förrådet: en skärm på 4096 × 4096 ryms precis.
-pub const PLATSER: usize = 4096;
 pub const TOM: u16 = u16::MAX;
 pub const FOLJER: u16 = 0x8000;
 pub const FORM: u16 = 0x8000;
 pub const MASK: usize = RUTA * RUTA / 8;
-/// Ordbokens storlek som tvåpotens: 8 MB.
-pub const FONSTER: u32 = 23;
+/// Hur mycket båda sidor minns. Uppmätt på 381 bilder från 24 sidor: det stora
+/// gör en växling till en tidigare sida 25 gånger billigare och allt 16 %
+/// mindre, utan att ta längre tid.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Storlek {
+    /// Platser i förrådet, högst 32768. Varje plats tar 16 kB i webbläsaren.
+    pub platser: usize,
+    /// Ordbokens storlek som tvåpotens.
+    pub fonster: u32,
+}
+/// 256 + 128 MB när det är fullt.
+pub const STORT: Storlek = Storlek { platser: 16384, fonster: 27 };
+/// 64 + 8 MB, för telefoner. En skärm på 4096 × 4096 ryms precis.
+pub const LITET: Storlek = Storlek { platser: 4096, fonster: 23 };
 const MAX_UPPACKAT: usize = 80 * 1024 * 1024;
 
 /// Bildpunkter som R, G, B, 255 i minnesordning, alltså som webbläsaren vill ha dem.
@@ -86,11 +96,11 @@ pub fn i_mask(m: &[u8], i: usize) -> bool {
     m[i / 8] >> (i % 8) & 1 == 1
 }
 
-#[derive(Default)]
 pub struct Mottagare {
     pub id: u32,
     pub serie: u32,
     zstd: Option<Decoder<'static>>,
+    storlek: Storlek,
     /// Rutan och numret på meddelandet som fyllde platsen.
     forrad: Vec<Option<(u32, Box<Bitar>)>>,
     pub bild: Ram,
@@ -98,13 +108,24 @@ pub struct Mottagare {
     visar: Vec<u64>,
 }
 
+impl Default for Mottagare {
+    fn default() -> Self {
+        Mottagare::ny(LITET)
+    }
+}
+
 impl Mottagare {
+    /// `storlek` måste vara den som agenten fått veta.
+    pub fn ny(storlek: Storlek) -> Self {
+        Mottagare { id: 0, serie: 0, zstd: None, storlek, forrad: Vec::new(), bild: Ram::default(), visar: Vec::new() }
+    }
+
     /// Returnerar kartan. Vid `Err` är minnet förbrukat och nästa meddelande
     /// måste komma ur ett nytt.
     pub fn ta(&mut self, id: u32, serie: u32, b: usize, h: usize, langd: usize, data: &[u8]) -> Result<Vec<u16>, String> {
         let r = self.forsok(id, serie, b, h, langd, data);
         if r.is_err() {
-            *self = Mottagare::default();
+            *self = Mottagare::ny(self.storlek);
         }
         r
     }
@@ -112,8 +133,8 @@ impl Mottagare {
     fn forsok(&mut self, id: u32, serie: u32, b: usize, h: usize, langd: usize, data: &[u8]) -> Result<Vec<u16>, String> {
         if id != self.id && serie == 1 {
             let mut z = Decoder::new().map_err(|e| e.to_string())?;
-            z.set_parameter(DParameter::WindowLogMax(FONSTER)).map_err(|e| e.to_string())?;
-            *self = Mottagare { id, serie: 0, zstd: Some(z), forrad: vec![None; PLATSER], bild: Ram::default(), visar: Vec::new() };
+            z.set_parameter(DParameter::WindowLogMax(self.storlek.fonster)).map_err(|e| e.to_string())?;
+            *self = Mottagare { id, zstd: Some(z), forrad: vec![None; self.storlek.platser], ..Mottagare::ny(self.storlek) };
         }
         if id != self.id || serie != self.serie + 1 {
             return Err(format!("väntade nummer {}, fick {serie}", self.serie + 1));

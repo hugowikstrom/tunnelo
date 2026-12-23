@@ -4,6 +4,7 @@ Kör den riktiga appen ur en kopia i en tillfällig katalog, så att användare,
 nycklar och sparade anslutningar aldrig rörs. Agenten är en attrapp.
 """
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -49,6 +50,42 @@ class SkarmTests(unittest.TestCase):
         cls.srv.shutdown()
         cls.agent.close()
         cls.tmp.cleanup()
+
+    def test_statistik(self):
+        self.assertEqual(self.klient("b@x.se").get("/skarm/statistik/data").status_code, 403)
+        self.assertEqual(self.klient("b@x.se").get("/skarm/statistik").status_code, 302)
+        a = self.klient("a@x.se", True)
+        self.assertEqual(a.get("/skarm/statistik").status_code, 200)
+        kat = Path(self.tmp.name) / "statistik"
+        kat.mkdir()
+        self.w.SKARM_STATISTIK = str(kat)
+        tom = a.get("/skarm/statistik/data").json
+        self.assertEqual((tom["delar"], tom["nu"], tom["allt"]["sek"]), ([], None, 0))
+        nu = int(time.time())
+
+        def rad(t, **mer):
+            r = {"t": t, "start": 1, "matt": [100, 50], "kbit": 5000, "lina": 9000, "minne": [1, 2, 3, 4],
+                 **dict.fromkeys(self.w._SKARM_SUMMOR, 1), "rutor": [1, 0, 0, 0, 2], "tider": {}, **mer}
+            return json.dumps(r, separators=(",", ":")) + "\n"
+        with open(kat / f"dygn-{nu // 86400}.jsonl", "a") as f:
+            f.write(rad(nu - 100, tider={"nat": {"8": 9, "20": 1}}) + rad(nu - 99, video_byte=500, tider={"nat": {"8": 10}}))
+            f.write("{\"t\":" + str(nu - 98) + ",\"avhug")
+        with open(kat / f"dygn-{(nu - 3 * 86400) // 86400}.jsonl", "a") as f:
+            f.write(rad(nu - 3 * 86400))
+        d = a.get("/skarm/statistik/data?minuter=5").json
+        self.assertEqual((d["allt"]["sek"], d["allt"]["video_byte"], d["allt"]["rutor"]), (2, 501, [2, 0, 0, 0, 4]))
+        self.assertEqual(d["allt"]["tider"]["nat"], [1.0, 1.0, 20])
+        self.assertEqual(sum(x["sek"] for x in d["delar"]), 2)
+        v = a.get("/skarm/statistik/data?minuter=10080").json
+        self.assertEqual(v["allt"]["sek"], 3)
+        self.assertEqual(v["allt"]["tider"]["nat"], [1.0, 1.0, 20])
+        # Den avhuggna raden blir klar, och bara det nya läses.
+        with open(kat / f"dygn-{nu // 86400}.jsonl", "a") as f:
+            f.write("\n" + rad(nu - 97, video_byte=7))
+        for _ in range(2):
+            v = a.get("/skarm/statistik/data?minuter=10080").json
+            self.assertEqual((v["allt"]["sek"], v["allt"]["video_byte"]), (4, 509))
+        self.assertEqual(a.get("/skarm/statistik/data?minuter=x").status_code, 200)
 
     def klient(self, epost=None, admin=False):
         c = self.w.app.test_client()
