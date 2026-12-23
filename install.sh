@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Tunnelo – installationsskript.
-# Installerar ALLA beroenden (tmux, screen, ffmpeg, ev. VNC, KB-Whisper …),
+# Installerar ALLA beroenden (tmux, screen, ffmpeg, KB-Whisper …),
 # drar koden från GitHub och sätter upp systemd-tjänsten. Kör sedan
 # konfigurera.py för admin-inloggning och ev. nycklar.
 #
@@ -31,23 +31,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y git python3 python3-venv python3-pip tmux screen ffmpeg curl
 
-# Grafiskt skrivbord. Två fall, och skillnaden är viktig:
-#
-#   * Vill du nå ett EGET skrivbord (en separat session, inte skärmen på
-#     monitorn) fungerar TigerVNC + xfce, och Tunnelos Grafik-läge kopplar
-#     rakt in i det.
-#   * Vill du se maskinens RIKTIGA skrivbord på en modern GNOME-installation
-#     går det inte via VNC. GNOME kör Wayland och har tagit bort VNC-stödet
-#     till förmån för RDP; x11vnc fungerar inte på Wayland och wayvnc kräver
-#     en wlroots-kompositor. Sätt då upp gnome-remote-desktop (RDP) i stället
-#     och anslut med en RDP-klient — se README.
-say "Grafiskt skrivbord (VNC + xfce) — ger ett SEPARAT skrivbord, inte skärmen på monitorn."
-if fraga "Installera TigerVNC + xfce"; then
-  apt-get install -y tigervnc-standalone-server tigervnc-common xfce4 xfce4-terminal dbus-x11 || true
-  VNC=1
-else
-  VNC=0
-fi
+# Skrivbordet (skarm/) installeras för sig — se README.
 
 fraga "Installera espeak-ng (bara för att testa tal-till-text)" && apt-get install -y espeak-ng || true
 
@@ -130,20 +114,6 @@ StandardError=append:$LOGGDIR/tunnelo-portal.log
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-
-# ---- 7. VNC-skrivbord (om valt) ----
-if [[ "${VNC:-0}" == "1" ]]; then
-  say "Sätter upp VNC-skrivbord (xfce) på :1 / localhost:5901"
-  HOME_DIR=$(getent passwd "$SERVICE_USER" | cut -d: -f6)
-  mkdir -p "$HOME_DIR/.vnc"
-  cat > "$HOME_DIR/.vnc/xstartup" <<'EOF'
-#!/bin/sh
-unset SESSION_MANAGER; unset DBUS_SESSION_BUS_ADDRESS
-exec dbus-launch startxfce4
-EOF
-  chmod +x "$HOME_DIR/.vnc/xstartup"
-  echo "  Starta skrivbordet: vncserver :1 -geometry 1440x900 -localhost yes -SecurityTypes None"
-fi
 
 # ---- 8. Konfiguration (admin-login, ev. nycklar) ----
 say "Kör konfigurationen"

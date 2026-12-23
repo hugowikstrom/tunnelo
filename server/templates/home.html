@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block topphoger %}
 <div style="display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end">
-  {% if is_admin %}<a class="btn ghost" href="{{ url_for('users_sida') }}">{{ t('hantera_anvandare') }}</a>
+  {% if is_admin %}<a class="btn" href="{{ url_for('skarm_session') }}" target="tunnelo_skarm">{{ 'Desktop' if lang=='en' else 'Skrivbord' }}</a>
+  <a class="btn ghost" href="{{ url_for('users_sida') }}">{{ t('hantera_anvandare') }}</a>
   <a class="btn ghost" href="{{ url_for('config_sida') }}">{{ 'Configuration' if lang=='en' else 'Konfiguration' }}</a>{% endif %}
   <a class="btn ghost" href="{{ url_for('hjalp_sida') }}">Hjälp</a>
   <a class="btn ghost" href="{{ url_for('om_sida') }}">{{ t('om') }}</a>

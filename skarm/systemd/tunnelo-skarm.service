@@ -1,0 +1,15 @@
+# Fångar GNOME-skrivbordet åt Tunnelo. Användartjänst: den måste nå GNOME:s
+# sessionsbuss och PipeWire.
+[Unit]
+Description=Tunnelo: skrivbordet som video
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/git/hugowikstrom/tunnelo/skarm/target/release/tunnelo-skarm
+# Agenten avslutar sig när GNOME försvinner och ska komma tillbaka med det.
+Restart=always
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=default.target

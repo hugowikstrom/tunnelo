@@ -1,0 +1,4 @@
+# WebCodecs ligger bakom web-sys "unstable"-flagga: API:t är stabilt i
+# webbläsarna men web-sys lovar inte oförändrade signaturer.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]

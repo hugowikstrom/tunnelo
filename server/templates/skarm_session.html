@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=overlays-content">
+<title>Skrivbord — Tunnelo</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;overflow:hidden;
+    font-family:system-ui,-apple-system,sans-serif;overscroll-behavior:none}
+  #yta{position:absolute;inset:0 0 44px 0;background:#000;display:flex;align-items:center;justify-content:center}
+  :fullscreen #yta{bottom:0}
+  :fullscreen #botten{display:none}
+  /* Pekaren ritas av skrivbordet, i bilden. */
+  #duk{display:block;cursor:none;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
+  #botten{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:.4rem;
+    padding:0 .6rem;background:#161b22;border-top:1px solid #26303d;overflow-x:auto}
+  #matare{color:#8b949e;font-size:.78rem;margin-right:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+  button,select{background:#161b22;border:1px solid #26303d;color:#e6edf3;border-radius:8px;
+    padding:.35rem .7rem;font-size:.85rem;cursor:pointer;flex:0 0 auto}
+  button:hover{background:#0d1117}
+  button:focus-visible,select:focus-visible{outline:2px solid #3fb6ff}
+  button[aria-pressed=true]{border-color:#3fb6ff;color:#3fb6ff}
+  #status{position:absolute;inset:0 0 44px 0;display:flex;align-items:center;justify-content:center;
+    flex-direction:column;gap:.9rem;background:#0d1117cc;color:#c9d1d9;text-align:center;padding:1rem}
+  #status[hidden]{display:none}
+  #skrivfalt{position:absolute;left:0;bottom:44px;width:1px;height:1px;opacity:0;font-size:16px}
+  #tips{position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#161b22ee;border:1px solid #26303d;
+    border-radius:10px;padding:.6rem 1rem;font-size:.9rem;pointer-events:none;transition:opacity .5s}
+  #tips[hidden]{display:block;opacity:0}
+</style>
+</head>
+<body>
+<div id="yta"><canvas id="duk" tabindex="0" aria-label="Skrivbordet"></canvas></div>
+<div id="status" role="status"><span id="statustext">Startar…</span>
+  <button id="igen" data-egen hidden>Anslut igen</button></div>
+<textarea id="skrivfalt" data-egen autocapitalize="off" autocomplete="off" spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
+<div id="tips" hidden></div>
+<div id="botten" data-egen>
+  <span id="matare"></span>
+  <select id="kombo" aria-label="Skicka tangenter">
+    <option value="">Skicka tangenter…</option>
+    <option value="MetaLeft">Super (översikt)</option>
+    <option value="AltLeft Tab">Alt+Tab</option>
+    <option value="AltLeft F4">Alt+F4</option>
+    <option value="ControlLeft KeyW">Ctrl+W</option>
+    <option value="ControlLeft KeyT">Ctrl+T</option>
+    <option value="ControlLeft KeyN">Ctrl+N</option>
+    <option value="Escape">Esc</option>
+    <option value="F11">F11</option>
+    <option value="MetaLeft KeyL">Lås skärmen</option>
+    <option value="ControlLeft AltLeft Delete">Ctrl+Alt+Del</option>
+  </select>
+  <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
+  <button id="ljud" aria-pressed="false">Ljud</button>
+  <button id="helskarm">Helskärm</button>
+</div>
+
+<script type="module">
+import start, { Skarm } from {{ url_for('static', filename='skarm/skarm.js')|tojson }};
+const $ = (id) => document.getElementById(id);
+const duk = $('duk'), yta = $('yta');
+// url_for ger en absolut ws://-adress för websockets, även bakom https.
+const FORBERED = {{ url_for('skarm_prepare')|tojson }}, WS = FORBERED.replace(/prepare$/, 'ws');
+
+let skarm, forsok = 0, omstart = null, ansluten = false, stoppad = false;
+
+function status(text, knapp){
+  $('status').hidden = !text;
+  $('statustext').textContent = text || '';
+  $('igen').hidden = !knapp;
+}
+let tipstid;
+function tips(text){
+  $('tips').textContent = text; $('tips').hidden = false;
+  clearTimeout(tipstid); tipstid = setTimeout(() => { $('tips').hidden = true; }, 4500);
+}
+
+// Skrivbordet får lika många bildpunkter som ytan, så att text blir skarp.
+// Skalan gör den lika stor som på resten av datorn. På en telefon skulle det
+// ge ett skrivbord på 390 punkter, så där hålls bredden uppe på 1024.
+function matt(){
+  const dpr = window.devicePixelRatio || 1, r = yta.getBoundingClientRect();
+  const f = Math.max(1, 1024 / r.width);
+  const px = Math.max(dpr, f);
+  let b = r.width * px, h = r.height * px, tak = Math.min(1, 4096 / Math.max(b, h));
+  return [Math.round(b * tak), Math.round(h * tak), Math.max(100, Math.round(px / f * tak * 100))];
+}
+function passa(){
+  if(!duk.width) return;
+  const r = yta.getBoundingClientRect(), s = Math.min(r.width / duk.width, r.height / duk.height);
+  duk.style.width = duk.width * s + 'px'; duk.style.height = duk.height * s + 'px';
+}
+new MutationObserver(passa).observe(duk, {attributes:true, attributeFilter:['width', 'height']});
+let mattid;
+new ResizeObserver(() => { passa(); clearTimeout(mattid); mattid = setTimeout(() => { if(ansluten) skarm.storlek(...matt()); }, 250); }).observe(yta);
+
+async function anslut(){
+  clearTimeout(omstart); stoppad = false;
+  if(!forsok) status('Ansluter till skrivbordet…');
+  let token;
+  try {
+    const r = await fetch(FORBERED, {method:'POST'});
+    if(r.redirected || r.status === 401){ location.reload(); return; }
+    const d = await r.json();
+    if(!d.token){ stoppad = true; status(d.fel || 'Nekad.', true); return; }
+    token = d.token;
+  } catch(e){ return igen(); }
+  skarm.anslut(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS}?token=${encodeURIComponent(token)}`, ...matt());
+}
+function igen(){
+  ansluten = false;
+  if(stoppad) return;
+  const s = Math.min(8, 0.5 * 2 ** forsok++);
+  status('Anslutningen bröts. Försöker igen…', true);
+  clearTimeout(omstart); omstart = setTimeout(anslut, s * 1000);
+}
+
+let fel = '';
+function handelse(vad, text){
+  if(vad === 'ansluten'){ ansluten = true; fel = ''; if($('ljud').ariaPressed === 'true') skarm.ljud(true); }
+  else if(vad === 'bild'){ status(''); forsok = 0; }
+  else if(vad === 'fel') fel = text;
+  else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + ' Försöker igen…', true); }
+  else if(vad === 'hejdad'){ ansluten = false; stoppad = true; status(text, true); }
+  else if(vad === 'urklipp'){ senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }
+}
+
+// Urklippet skickas när man kommer tillbaka till fönstret. Bara Chromium låter
+// en sida läsa det efter ett enda godkännande; i Firefox och Safari dyker en
+// klistra-in-knapp upp varje gång, så där låter vi bli.
+let senasteUrklipp = null;
+async function lasUrklipp(){
+  try {
+    const p = await navigator.permissions.query({name:'clipboard-read'});
+    if(p.state === 'denied' || !document.hasFocus()) return;
+    const t = await navigator.clipboard.readText();
+    if(ansluten && t && t !== senasteUrklipp){ senasteUrklipp = t; skarm.urklipp(t); }
+  } catch(e){}
+}
+window.addEventListener('focus', lasUrklipp);
+duk.addEventListener('pointerdown', () => { duk.focus(); if(senasteUrklipp === null) lasUrklipp(); });
+
+const kanLasa = 'keyboard' in navigator && 'lock' in navigator.keyboard;
+$('helskarm').onclick = async () => {
+  await document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(() => {});
+  duk.focus();
+  if(!document.fullscreenElement) return;
+  if(!kanLasa) return tips('Esc lämnar helskärm. Den här webbläsaren behåller vissa genvägar själv; Chrome och Edge släpper igenom alla.');
+  try { await navigator.keyboard.lock(); tips('Hela tangentbordet går till skrivbordet. Håll Esc intryckt för att lämna helskärm.'); }
+  catch(e){ tips('Webbläsaren nekade tangentbordslåset. Vissa genvägar stannar här.'); }
+};
+document.addEventListener('fullscreenchange', () => {
+  skarm.slapp();
+  if(!document.fullscreenElement) navigator.keyboard?.unlock?.();
+});
+$('kombo').onchange = (e) => { if(e.target.value) skarm.kombination(e.target.value.split(' ')); e.target.value = ''; duk.focus(); };
+$('igen').onclick = () => { forsok = 0; anslut(); duk.focus(); };
+$('ljud').onclick = (e) => {
+  const pa = e.currentTarget.ariaPressed !== 'true';
+  try { skarm.ljud(pa); e.currentTarget.ariaPressed = String(pa); } catch(x){ tips('Webbläsaren kan inte spela ljudet.'); }
+  duk.focus();
+};
+// Skärmtangentbord: ett osynligt fält tar emot tecknen och skickar dem vidare.
+const falt = $('skrivfalt');
+$('skriv').onclick = () => { falt.value = ' '; falt.focus(); };
+falt.addEventListener('input', (e) => {
+  if(e.inputType === 'deleteContentBackward') skarm.kombination(['Backspace']);
+  else if(e.inputType === 'insertLineBreak') skarm.kombination(['Enter']);
+  else if(!e.isComposing && e.data) skarm.text(e.data);
+  if(!e.isComposing) falt.value = ' ';
+});
+falt.addEventListener('compositionend', (e) => { if(e.data) skarm.text(e.data); falt.value = ' '; });
+
+// En flik i bakgrunden ska inte dra bandbredd.
+document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(document.hidden); });
+
+setInterval(() => {
+  if(!ansluten) return;
+  const [bilder, kb, ms, tyst] = skarm.puls();
+  $('matare').textContent = `${bilder} bilder/s · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms`;
+  if(tyst > 8000 && !document.hidden){ skarm.koppla_ner(); igen(); }
+}, 1000);
+
+if(!('VideoDecoder' in window)) status('Webbläsaren saknar WebCodecs. Använd en aktuell Chrome, Edge, Safari eller Firefox på datorn.');
+else {
+  await start();
+  skarm = new Skarm(duk, handelse);
+  window.skarm = skarm;
+  duk.focus();
+  anslut();
+}
+</script>
+</body>
+</html>

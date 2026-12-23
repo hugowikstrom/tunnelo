@@ -1,0 +1,25 @@
+[package]
+name = "skarm-klient"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+protokoll = { path = "../protokoll" }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "AddEventListenerOptions", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioData",
+  "AudioDataCopyToOptions", "AudioDecoder", "AudioDecoderConfig", "AudioDecoderInit", "AudioDestinationNode",
+  "AudioNode", "AudioParam", "AudioSampleFormat", "BinaryType", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d",
+  "CodecState", "DomRect", "Element", "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType",
+  "EncodedVideoChunk", "EncodedVideoChunkInit", "EncodedVideoChunkType", "Event", "EventTarget",
+  "HtmlCanvasElement", "ImageBitmap", "KeyboardEvent", "MessageEvent", "MouseEvent", "Performance", "PointerEvent",
+  "VideoColorPrimaries", "VideoColorSpaceInit", "VideoMatrixCoefficients", "VideoTransferCharacteristics", "VideoDecoder", "VideoDecoderConfig", "VideoDecoderInit", "VideoFrame", "WebSocket", "WheelEvent", "Window", "console",
+]

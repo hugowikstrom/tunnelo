@@ -1,0 +1,118 @@
+"""Behörighet, engångstoken och brygga för skrivbordet.
+
+Kör den riktiga appen ur en kopia i en tillfällig katalog, så att användare,
+nycklar och sparade anslutningar aldrig rörs. Agenten är en attrapp.
+"""
+import importlib.util
+import os
+import shutil
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+HAR = Path(__file__).parent
+
+
+class SkarmTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        rot = Path(cls.tmp.name)
+        for f in ("webapp.py", "sprak.py"):
+            shutil.copy(HAR / f, rot / f)
+        for d in ("templates", "static"):
+            shutil.copytree(HAR / d, rot / d)
+        cls.sokvag = str(rot / "agent.sock")
+        os.environ["TUNNELO_SKARM_SOCKET"] = cls.sokvag
+        os.environ["TUNNELO_OSAKER_KAKA"] = "1"
+        sys.path.insert(0, str(rot))
+        spec = importlib.util.spec_from_file_location("webapp_prov", rot / "webapp.py")
+        cls.w = importlib.util.module_from_spec(spec)
+        sys.modules["webapp_prov"] = cls.w  # Flask hittar mallarna den vägen
+        spec.loader.exec_module(cls.w)
+        cls.w.spara_anvandare({"a@x.se": {"epost": "a@x.se", "admin": True},
+                               "b@x.se": {"epost": "b@x.se", "admin": False}})
+        cls.agent = socket.socket(socket.AF_UNIX)
+        cls.agent.bind(cls.sokvag)
+        cls.agent.listen()
+        from werkzeug.serving import make_server
+        cls.srv = make_server("127.0.0.1", 0, cls.w.app, threaded=True)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.agent.close()
+        cls.tmp.cleanup()
+
+    def klient(self, epost=None, admin=False):
+        c = self.w.app.test_client()
+        if epost:
+            with c.session_transaction() as s:
+                s.update(inloggad=True, epost=epost, admin=admin)
+        return c
+
+    def ws(self, c, token):
+        from simple_websocket import Client
+        kaka = c.get_cookie("session")
+        return Client(f"ws://127.0.0.1:{self.srv.port}/skarm/ws?token={token}",
+                      headers={"Cookie": f"session={kaka.value}"})
+
+    def nekas(self, ws):
+        from simple_websocket import ConnectionClosed
+        with self.assertRaises(ConnectionClosed):
+            for _ in range(3):
+                self.assertIsNone(ws.receive(timeout=2))
+
+    def test_bara_admin_far_token_och_sida(self):
+        self.assertIn(self.klient().post("/skarm/prepare").status_code, (302, 403))
+        self.assertEqual(self.klient("b@x.se").post("/skarm/prepare").status_code, 403)
+        self.assertEqual(self.klient("b@x.se").get("/skarm/session").status_code, 302)
+        a = self.klient("a@x.se", True)
+        self.assertTrue(a.post("/skarm/prepare").json["token"])
+        self.assertIn(b"skarm.js", a.get("/skarm/session").data)
+
+    def test_token_galler_en_gang_for_ratt_person_och_forfaller(self):
+        ta, p = self.w._skarm_ta_token, self.w._skarm_pending
+        p["t"] = {"tid": time.time(), "epost": "a@x.se"}
+        self.assertTrue(ta("t", "a@x.se"))
+        self.assertFalse(ta("t", "a@x.se"))
+        p["t"] = {"tid": time.time(), "epost": "a@x.se"}
+        self.assertFalse(ta("t", "b@x.se"))
+        p["t"] = {"tid": time.time() - 61, "epost": "a@x.se"}
+        self.assertFalse(ta("t", "a@x.se"))
+        self.assertFalse(ta("", None))
+
+    def test_websocket_nekas_utan_giltig_token_eller_admin(self):
+        self.nekas(self.ws(self.klient("a@x.se", True), "fel"))
+        self.w._skarm_pending["u"] = {"tid": time.time(), "epost": "b@x.se"}
+        self.nekas(self.ws(self.klient("b@x.se"), "u"))
+
+    def test_brygga_bevarar_meddelanden_och_stanger_agenten(self):
+        a = self.klient("a@x.se", True)
+        ws = self.ws(a, a.post("/skarm/prepare").json["token"])
+        s, _ = self.agent.accept()
+        s.settimeout(3)
+        ws.send(b"\x05hej")
+        self.assertEqual(s.recv(8, socket.MSG_WAITALL), struct.pack("<I", 4) + b"\x05hej")
+        stor = os.urandom(3_000_000)
+        s.sendall(struct.pack("<I", 2) + b"ab" + struct.pack("<I", len(stor)) + stor)
+        self.assertEqual(ws.receive(timeout=3), b"ab")
+        self.assertEqual(ws.receive(timeout=5), stor)
+        ws.close()
+        self.assertEqual(s.recv(1), b"")
+        s.close()
+
+    def test_video_komprimeras_inte_av_websocketen(self):
+        environ = {"PATH_INFO": "/skarm/ws", "HTTP_SEC_WEBSOCKET_EXTENSIONS": "permessage-deflate"}
+        self.w.SkarmOkomprimerad(lambda e, s: None)(environ, None)
+        self.assertNotIn("HTTP_SEC_WEBSOCKET_EXTENSIONS", environ)
+
+
+if __name__ == "__main__":
+    unittest.main()

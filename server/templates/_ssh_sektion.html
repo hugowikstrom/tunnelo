@@ -46,8 +46,7 @@
       <option value="standard">Standard SSH – enkel session</option>
       <option value="tmux">tmux – beständig, överlever frånkoppling</option>
       <option value="screen">screen – beständig, överlever frånkoppling</option>
-      <option value="vnc">VNC – annat skrivbord (inte GNOME)</option>
-      <option value="rdp">GNOME-skrivbord – RDP</option>
+      {% if session.get('admin') %}<option value="skarm">Skrivbord – hela skärmen på den här servern</option>{% endif %}
     </select>
     <fieldset id="snabbval" style="flex:1 1 100%"><legend>Snabbtangenter</legend>
       <label><input type="checkbox" name="tset" value="claude" checked> Claude Code</label>
@@ -56,21 +55,6 @@
       <label><input type="checkbox" name="tset" value="tmux"> tmux</label>
       <label><input type="checkbox" name="tset" value="screen"> screen</label>
     </fieldset>
-    <label id="vncportfalt" style="display:none">VNC-port på målservern
-      <input type="number" id="vnc_port" min="1" max="65535" value="5901">
-    </label>
-    <div id="rdpfalt" style="display:none;flex:1 1 100%">
-      <label>RDP-port <input type="number" id="rdp_port" value="3389" min="1" max="65535"></label>
-      <label>RDP-användare <input type="text" id="rdp_user" placeholder="Samma som användaren ovan" autocomplete="off"></label>
-      <label>RDP-lösenord <input type="password" id="rdp_losen" placeholder="Sparas för automatisk anslutning" autocomplete="new-password"></label>
-      <label><input type="checkbox" id="glom_rdp_losen"> Glöm sparat RDP-lösenord</label>
-      <p class="muted">GNOME använder egna RDP-uppgifter. Fjärrinloggning kan därefter visa GNOME:s inloggningsskärm.</p>
-    </div>
-    <div id="vnclosenfalt" style="display:none;flex:1 1 100%">
-      <label for="vnc_losen">VNC-lösenord – sparas för automatisk inloggning</label>
-      <input type="password" id="vnc_losen" autocomplete="new-password" placeholder="Skriv VNC-lösenord">
-      <label><input type="checkbox" id="glom_vnc_losen"> Glöm sparat VNC-lösenord</label>
-    </div>
     <label style="flex:1 1 100%;display:flex;align-items:center;gap:.4rem;font-size:.82rem;color:var(--dim)">
       <input type="checkbox" id="mus" checked> Mus i tmux (scrolla historik, klicka paneler, markera)
     </label>
@@ -178,13 +162,13 @@
     if(s<86400) return Math.floor(s/3600)+' tim'; return Math.floor(s/86400)+' d';
   }
 
+  const sidaFor = (c) => c.klient === 'skarm' ? '/skarm/session?' : '/terminal/session?';
+  const fonsterFor = (c) => c.klient === 'skarm' ? 'tunnelo_skarm' : 'tunnelo_' + idFor(c);
   function oppnaFonster(c){
-    // Grafiska klienter har egna sidor: vnc ritar RFB, rdp går via guacd.
-    // Allt annat är en terminal.
-    const grafisk = {vnc: '/grafik/session?', rdp: '/rdp/session?'};
-    const sida = grafisk[c.klient] || '/terminal/session?';
+    // Skrivbordet har en egen sida. Allt annat är en terminal.
+    const sida = sidaFor(c);
     // Namngivet fönster per anslutning → återanvänds i stället för att dubbleras
-    const namn = 'tunnelo_' + idFor(c) + (grafisk[c.klient] ? '_' + c.klient : '');
+    const namn = fonsterFor(c);
     return window.open(sida + params(c), namn, 'width=1100,height=740');
   }
   async function oppna(c){
@@ -196,20 +180,14 @@
            if(c.klient !== undefined) post.klient = c.klient;
            if(c.mus !== undefined) post.mus = c.mus;
            if(c.tset !== undefined) post.tset = c.tset;
-           if(c.vnc_port !== undefined) post.vnc_port = c.vnc_port;
-           if(c.vnc_losen) post.vnc_losen = c.vnc_losen;
-           if(c.rdp_port !== undefined) post.rdp_port = c.rdp_port;
-           if(c.rdp_user !== undefined) post.rdp_user = c.rdp_user;
-           if(c.rdp_losen) post.rdp_losen = c.rdp_losen;
            if(c.namn !== undefined && c.namn !== '') post.namn = c.namn; }
     else { post = {namn:c.namn||'', host:c.host, user:c.user, port:c.port, losen:c.losen||'',
                    cmd:c.cmd||'', klient:c.klient||'standard', mus:c.mus!==false,
-                   tset:c.tset || ['claude'], vnc_port:c.vnc_port || 5901, vnc_losen:c.vnc_losen || '',
-                   rdp_port:c.rdp_port || 3389, rdp_user:c.rdp_user || '', rdp_losen:c.rdp_losen || '',
+                   tset:c.tset || ['claude'],
                    favorit:false, auto:false, senast:Date.now()}; }
-    const w = window.open('about:blank', 'tunnelo_' + idFor(post) + (['vnc','rdp'].includes(post.klient) ? '_' + post.klient : ''), 'width=1100,height=740');
+    const w = window.open('about:blank', fonsterFor(post), 'width=1100,height=740');
     await sparaEn(post);
-    const sida = {vnc:'/grafik/session?', rdp:'/rdp/session?'}[post.klient] || '/terminal/session?';
+    const sida = sidaFor(post);
     if(w) w.location.href = sida + params(post);
     else location.href = sida + params(post);
   }
@@ -232,15 +210,6 @@
     document.getElementById('klient').value = c.klient || 'standard';
     document.getElementById('mus').checked = c.mus !== false;
     document.querySelectorAll('[name=tset]').forEach(e => { e.checked = (c.tset || [c.klient, 'claude']).includes(e.value); });
-    document.getElementById('rdp_port').value = c.rdp_port || 3389;
-    document.getElementById('rdp_user').value = c.rdp_user || '';
-    document.getElementById('rdp_losen').value = '';
-    document.getElementById('rdp_losen').placeholder = c.rdp_losen ? 'Sparat – lämna tomt för att behålla' : 'Sparas för automatisk anslutning';
-    document.getElementById('glom_rdp_losen').checked = false;
-    document.getElementById('vnc_port').value = c.vnc_port || 5901;
-    document.getElementById('vnc_losen').value = '';
-    document.getElementById('vnc_losen').placeholder = c.vnc_losen ? 'Sparat – lämna tomt för att behålla' : 'Skriv VNC-lösenord';
-    document.getElementById('glom_vnc_losen').checked = false;
     anpassaFalt();
     document.getElementById('formrubrik').textContent = 'Redigera anslutning';
     document.getElementById('anslutknapp').textContent = 'Spara & anslut';
@@ -251,7 +220,6 @@
   function avslutaEdit(){
     redigerar = null;
     document.getElementById('ny').reset();
-    document.getElementById('vnc_losen').placeholder = 'Skriv VNC-lösenord';
     document.getElementById('host').value = 'localhost';
     document.getElementById('port').value = '22';
     document.getElementById('klient').value = 'standard';
@@ -263,35 +231,28 @@
   }
   document.getElementById('avbrytedit').addEventListener('click', avslutaEdit);
 
-  // Dölj startkommando + mus för de grafiska klienterna — båda fälten styr
-  // bara hur en terminal startas och betyder ingenting för ett skrivbord.
+  // Skrivbordet är alltid den här serverns och behöver inga uppgifter alls:
+  // inloggningen i Tunnelo är behörigheten.
   function anpassaFalt(){
-    const grafisk = ['vnc', 'rdp'].includes(document.getElementById('klient').value);
-    document.getElementById('cmd').style.display = grafisk ? 'none' : '';
-    document.getElementById('rdpfalt').style.display = document.getElementById('klient').value === 'rdp' ? '' : 'none';
-    document.getElementById('vnclosenfalt').style.display = document.getElementById('klient').value === 'vnc' ? '' : 'none';
-    document.getElementById('snabbval').style.display = grafisk ? 'none' : '';
-    document.getElementById('vncportfalt').style.display = document.getElementById('klient').value === 'vnc' ? '' : 'none';
-    document.getElementById('mus').closest('label').style.display = grafisk ? 'none' : '';
+    const skarm = document.getElementById('klient').value === 'skarm';
+    for(const id of ['host', 'user', 'port', 'losen', 'cmd', 'snabbval'])
+      document.getElementById(id).style.display = skarm ? 'none' : '';
+    document.getElementById('mus').closest('label').style.display = skarm ? 'none' : '';
   }
   document.getElementById('klient').addEventListener('change', anpassaFalt);
 
   function sessionsFlaggor(c){
     const lage = c.klient || 'standard';
-    const namn = {standard:'SSH', tmux:'tmux', screen:'screen', vnc:'VNC', rdp:'GNOME / RDP'};
+    const namn = {standard:'SSH', tmux:'tmux', screen:'screen', skarm:'Skrivbord'};
     const flaggor = [{text:namn[lage] || lage, title:'Anslutningsläge', klass:'lage'}];
-    if(!['vnc','rdp'].includes(lage)){
+    if(lage !== 'skarm'){
       const tangenter = Array.isArray(c.tset) ? c.tset
         : ['tmux','screen'].includes(lage) ? [lage,'claude'] : ['claude'];
       const etiketter = {claude:'Claude Code', codex:'Codex', cli:'Shell', tmux:'tmux', screen:'screen'};
       [...new Set(tangenter)].forEach(k => {
         if(etiketter[k]) flaggor.push({text:etiketter[k] + ' · tangenter', title:'Aktiva snabbtangenter'});
       });
-    } else if(lage === 'vnc'){
-      flaggor.push({text:'Port ' + (c.vnc_port || 5901), title:'VNC-port på målservern'});
     }
-    if(lage === 'vnc' && c.vnc_losen) flaggor.push({text:'VNC-autoinloggning', title:'Sparat VNC-lösenord används automatiskt'});
-    if(lage === 'rdp' && c.rdp_losen) flaggor.push({text:'RDP-autoinloggning', title:'Sparat RDP-lösenord används automatiskt'});
     if(c.auto) flaggor.push({text:'Autostart', title:'Öppnas automatiskt vid inloggning i Tunnelo'});
     if(c.lokal_nyckel || c.pkey) flaggor.push({text:'SSH-nyckel', title:'Nyckelinloggning'});
     return '<div class="sessionsflaggor">' + flaggor.map(f =>
@@ -310,14 +271,7 @@
     if(c.namn) rader.push(`<span style="font-family:ui-monospace,monospace;color:var(--dim);font-size:.72rem">${idFor(c)}</span>`);
     if(c.cmd) rader.push(`<span style="font-family:ui-monospace,monospace;color:var(--accent);font-size:.72rem">$ ${escapeHtml(c.cmd)}</span>`);
     const undertitel = rader.length ? `<div style="display:flex;flex-direction:column;gap:.1rem;margin-top:.15rem">${rader.join('')}</div>` : '';
-    // VNC: liten skärmdump från hosten (döljs automatiskt om ingen finns ännu)
-    const tumnagel = (c.klient==='vnc')
-      ? `<img class="tumnagel" src="/grafik/tumnagel?id=${encodeURIComponent(idFor(c))}"
-             onerror="this.style.display='none'" title="Öppna grafiskt skrivbord"
-             style="width:64px;height:40px;object-fit:cover;border-radius:6px;border:1px solid var(--rand,#26303d);
-                    margin-right:.6rem;cursor:pointer;flex:0 0 auto">` : '';
     rad.innerHTML = `
-      ${tumnagel}
       <div class="namn" style="display:flex;flex-direction:column">
         <span>${escapeHtml(visaNamn(c))}</span>
         ${sessionsFlaggor(c)}
@@ -332,7 +286,6 @@
       <button class="ikon stjarna ${c.favorit?'pa':''}" title="${T_FAV}">${stjarna(c.favorit)}</button>
       <button class="ikon bort" title="${T_TA_BORT}">${SOPTUNNA}</button>`;
     rad.querySelector('.namn').onclick = () => oppna(c);
-    const tn = rad.querySelector('.tumnagel'); if(tn) tn.onclick = () => oppna(c);
     if(c.losen && !c.pkey) rad.querySelector('.losen').onclick = () => {
       const t = las().find(x => idFor(x)===idFor(c));
       if(t){ const post = Object.assign({}, t); delete post.losen; sparaEn(post); }
@@ -376,27 +329,19 @@
                user:document.getElementById('user').value.trim(),
                port:(document.getElementById('port').value.trim() || '22'),
                losen:document.getElementById('losen').value,
-               vnc_losen:document.getElementById('vnc_losen').value,
-               rdp_port:Number(document.getElementById('rdp_port').value) || 3389,
-               rdp_user:document.getElementById('rdp_user').value.trim(),
-               rdp_losen:document.getElementById('rdp_losen').value,
                cmd:document.getElementById('cmd').value.trim(),
                klient:document.getElementById('klient').value,
                mus:document.getElementById('mus').checked,
-               tset:valdaTangenter(), vnc_port:Number(document.getElementById('vnc_port').value) || 5901};
+               tset:valdaTangenter()};
+    if(c.klient === 'skarm') Object.assign(c, {host:'localhost', user:'skrivbord', port:'22', losen:'', cmd:''});
     if(!c.host || !c.user) return;
 
     if(redigerar){
       // Byt ut den redigerade posten men behåll nyckel/favorit/auto/sparat lösen
       const orig = las().find(x => idFor(x)===redigerar) || {};
       const post = Object.assign({}, orig, {namn:c.namn, host:c.host, user:c.user,
-                                            port:c.port, cmd:c.cmd, klient:c.klient, mus:c.mus, tset:c.tset, vnc_port:c.vnc_port, senast:Date.now()});
+                                            port:c.port, cmd:c.cmd, klient:c.klient, mus:c.mus, tset:c.tset, senast:Date.now()});
       if(c.losen) post.losen = c.losen;   // byt bara lösen om nytt angavs
-      if(document.getElementById('glom_vnc_losen').checked) delete post.vnc_losen;
-      else if(c.vnc_losen) post.vnc_losen = c.vnc_losen;
-      post.rdp_port = c.rdp_port; post.rdp_user = c.rdp_user;
-      if(document.getElementById('glom_rdp_losen').checked) delete post.rdp_losen;
-      else if(c.rdp_losen) post.rdp_losen = c.rdp_losen;
       const gammaltId = redigerar;
       avslutaEdit();
       (async () => {

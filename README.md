@@ -1,26 +1,46 @@
-> GNOME/RDP (2026-09-06): RDP-vyn har rättad prepare-adress, tokenöverföring,
-> websocket-underprotokoll och pinghantering. Separat RDP-användare, lösenord
-> och port kan sparas i anslutningen. GNOME:s systemtjänst på 3389 accepterar
-> testanslutningen men gav svart bild. Delning av den befintliga Wayland-sessionen
-> är ännu inte aktiverad: användarens GNOME-nyckelring behöver låsas upp först.
-> Användarens RDP-port är förberedd som 3390. VNC visar Openbox, inte GNOME.
+> Portal för fjärråtkomst: SSH-terminal, tmux, filer och hela skrivbordet i
+> webbläsaren. Drift på aix-pro: `aiserver-tunnelo` på 127.0.0.1:8090 bakom Caddy.
 >
-> Aktuell fjärråtkomstportal (uppdaterat 2026-09-06): välj snabbtangenter för
-> Claude Code, Codex, Shell, tmux och screen när en anslutning skapas eller
-> redigeras. Valet sparas per anslutning och kan även ändras i terminalen.
-> Codex-knapparna infogar kommandot; Enter kör det. Startkommando anges separat.
-> Historiken visar de fem senast använda anslutningarna; favoriter sparas separat.
-> VNC-porten kan anges i anslutningen (standard 5901). Lokal VNC behöver endast
-> skrivbordets VNC-lösenord; fjärr-VNC tunnlas via SSH.
->
-> Drift på aix-pro: `aiserver-tunnelo` lyssnar på 127.0.0.1:8090 bakom proxyn.
-> `tigervncserver@:2` kör ett separat Openbox-skrivbord på loopback:5901.
-> `~/.config/tigervnc/config` innehåller `noreset` för att behålla skrivbordet
-> när sista X-klienten avslutas. Båda tjänsterna är aktiverade vid uppstart.
-> Verifierat: webbläsartest av historik, Codex-val och VNC-inloggning/bild;
-> dessutom RFB-autentisering och framebufferdata genom Tunnelos websocket.
->
-> Äldre VPN-/WireGuard-instruktioner nedan beskriver den tidigare arkitekturen.
+> VPN- och WireGuard-avsnitten längre ner beskriver en tidigare arkitektur.
+
+## Skrivbordet (`skarm/`)
+
+```
+GNOME utan skärm → Mutter ScreenCast → H.264 i GPU:n → tunnelo-skarm
+  → unix-socket → webapp.py (/skarm/ws, bara admin) → Caddy (HTTPS)
+  → WASM-klient + WebCodecs → canvas
+```
+
+| Del | Uppgift |
+|---|---|
+| `skarm/protokoll` | Meddelandena och tangenttabellen, samma kod i båda ändar |
+| `skarm/agent` | Fångst, kodning, flödeskontroll, inmatning, urklipp och ljud |
+| `skarm/klient` | WASM-klienten. Byggd version ligger i `server/static/skarm` |
+| `skarm/systemd` | `tunnelo-skrivbord` (system) startar GNOME, `tunnelo-skarm` (användare) är agenten |
+
+Bygg och starta om efter en ändring:
+
+```bash
+skarm/bygg.sh && systemctl --user restart tunnelo-skarm
+sudo systemctl restart aiserver-tunnelo      # bara om servern eller mallarna ändrats
+```
+
+Ändras protokollet ska `VERSION` i `skarm/protokoll` höjas. Öppna flikar ber då
+användaren ladda om.
+
+Prova: `skarm/agent/prov.py` mäter agenten utan webbläsare, och
+`python -m unittest test_skarm test_central_auth` i `server/` kör servertesterna.
+
+Beroenden utöver Rust: `gstreamer1.0-plugins-bad` (VA-kodaren),
+`gstreamer1.0-pipewire`, `libgstreamer1.0-dev`,
+`libgstreamer-plugins-base1.0-dev`, `wasm-bindgen-cli` 0.2.130 och `binaryen`.
+
+Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och pekaren
+ritas i bilden så den följer med linans fördröjning. Fullt tangentbordslås finns
+bara i Chrome och Edge. Mutters gränssnitt är interna och kan ändras med GNOME;
+allt som rör dem finns i `agent/src/mutter.rs`.
+
+---
 
 # Tunnelo
 

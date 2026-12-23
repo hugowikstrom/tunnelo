@@ -79,29 +79,21 @@
 </div>
 
 <div class="card">
-  <h2>Grafiskt skrivbord (VNC) — kortkommandon &amp; tips</h2>
-  <p class="muted" style="margin-top:0">Öppnas med <strong>Grafik</strong>-knappen i terminalen.
-    Skrivbordet (xfce) körs på servern och ritas i webbläsaren via noVNC — tunnlat inuti SSH.</p>
+  <h2>Skrivbordet</h2>
+  <p class="muted" style="margin-top:0">Knappen <strong>Skrivbord</strong> på startsidan visar serverns
+    GNOME-skrivbord som video i webbläsaren. Bara administratörer når det.</p>
   <table class="hjtab">
-    <tr><td><strong>Ctrl+Alt+Del</strong></td><td>Knappen längst ned skickar det till servern (inte din dator)</td></tr>
-    <tr><td><strong>Helskärm</strong></td><td>Knappen längst ned; <code>Esc</code> avslutar helskärm</td></tr>
-    <tr><td><strong>Återanslut</strong></td><td>Om bilden fryser/bryts — bygg upp sessionen igen</td></tr>
-    <tr><td><code>Högerklick</code></td><td>Fungerar som vanligt på skrivbordet</td></tr>
-    <tr><td><code>Skrollhjul</code></td><td>Skrollar i fönstret under muspekaren</td></tr>
-    <tr><td>Skalning</td><td>Bilden anpassas automatiskt till fönstrets storlek</td></tr>
+    <tr><td><strong>Helskärm</strong></td><td>I Chrome och Edge går hela tangentbordet till skrivbordet, även
+      <code>Super</code>, <code>Alt+Tab</code> och <code>Ctrl+W</code>. Håll <code>Esc</code> intryckt för att lämna.</td></tr>
+    <tr><td><strong>Skicka tangenter</strong></td><td>För kombinationer som webbläsaren behåller själv, och för
+      Firefox och Safari</td></tr>
+    <tr><td><strong>Ljud</strong></td><td>Slår på skrivbordets ljud</td></tr>
+    <tr><td><strong>Tangentbord</strong></td><td>Öppnar telefonens tangentbord. Två fingrar rullar.</td></tr>
+    <tr><td>Kopiera och klistra</td><td>Text följer med åt båda håll i Chrome och Edge</td></tr>
+    <tr><td>Storlek</td><td>Skrivbordet ändrar upplösning efter fönstret</td></tr>
   </table>
-  <h3 style="font-size:.95rem">xfce-tips</h3>
-  <ul>
-    <li>Öppna en terminal i skrivbordet: <strong>Program → Terminalemulator</strong> (eller
-      högerklicka på skrivbordet → <em>Öppna terminal här</em>).</li>
-    <li>Starta ett grafiskt program från terminalen, t.ex. <code>xterm &amp;</code>,
-      <code>firefox &amp;</code> eller <code>thunar &amp;</code> (filhanterare).</li>
-    <li><code>&amp;</code> i slutet startar programmet i bakgrunden så prompten är kvar.</li>
-    <li>Klistra in text: markera i en app, mittenklick klistrar (X11-stil), eller använd
-      appens egna Ctrl+C/Ctrl+V inuti skrivbordet.</li>
-  </ul>
-  <p class="muted" style="font-size:.82rem">Kräver en VNC-server på målservern (vi använder
-    TigerVNC på <code>localhost:5901</code>).</p>
+  <p class="muted" style="font-size:.82rem">Program ligger kvar när du stänger fliken. Skrivbordet kan
+    visas i ett fönster åt gången.</p>
 </div>
 
 <div class="card">
@@ -113,7 +105,6 @@
     <li><a href="https://www.youtube.com/results?search_query=tmux+tutorial+for+beginners" target="_blank" rel="noopener">tmux — introduktion</a></li>
     <li><a href="https://www.youtube.com/results?search_query=tmux+crash+course" target="_blank" rel="noopener">tmux — snabbkurs</a></li>
     <li><a href="https://www.youtube.com/results?search_query=gnu+screen+tutorial" target="_blank" rel="noopener">GNU screen — introduktion</a></li>
-    <li><a href="https://www.youtube.com/results?search_query=vnc+remote+desktop+linux+tutorial" target="_blank" rel="noopener">VNC fjärrskrivbord på Linux</a></li>
     <li><a href="https://www.youtube.com/results?search_query=linux+terminal+commands+for+beginners" target="_blank" rel="noopener">Linux-terminal — grundkommandon</a></li>
   </ul>
 </div>

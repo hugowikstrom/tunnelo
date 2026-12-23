@@ -1,0 +1,13 @@
+[package]
+name = "tunnelo-skarm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+protokoll = { path = "../protokoll" }
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+png = "0.18"
+gio = { version = "0.22", features = ["v2_74"] }
+glib = "0.22"

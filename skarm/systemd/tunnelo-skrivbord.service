@@ -1,0 +1,20 @@
+# GNOME-skrivbordet som Tunnelo visar, utan inkopplad skärm.
+#
+# Ubuntus egen gnome-headless-session@.service gör samma sak, men dess
+# sandlåda gör att GDM 50.3 stänger anslutningen direkt ("Failed: The
+# connection is closed"). Samma kommando som root fungerar.
+[Unit]
+Description=Tunnelo: headless GNOME-session för hugo
+Requires=gdm.service
+After=gdm.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+ExecStart=/usr/libexec/gdm-new-session hugo --headless
+# always: loggar man ut inifrån skrivbordet ska ett nytt komma tillbaka.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target
