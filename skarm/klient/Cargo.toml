@@ -18,7 +18,7 @@ features = [
   "AddEventListenerOptions", "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioData",
   "AudioDataCopyToOptions", "AudioDecoder", "AudioDecoderConfig", "AudioDecoderInit", "AudioDestinationNode",
   "AudioNode", "AudioParam", "AudioSampleFormat", "BinaryType", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d",
-  "CodecState", "DomRect", "Element", "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType",
+  "CodecState", "Document", "DomRect", "Element", "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType",
   "EncodedVideoChunk", "EncodedVideoChunkInit", "EncodedVideoChunkType", "Event", "EventTarget",
   "HtmlCanvasElement", "ImageBitmap", "KeyboardEvent", "MessageEvent", "MouseEvent", "Performance", "PointerEvent",
   "VideoColorPrimaries", "VideoColorSpaceInit", "VideoMatrixCoefficients", "VideoTransferCharacteristics", "VideoDecoder", "VideoDecoderConfig", "VideoDecoderInit", "VideoFrame", "WebSocket", "WheelEvent", "Window", "console",

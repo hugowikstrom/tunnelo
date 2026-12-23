@@ -225,6 +225,10 @@ function __wbg_get_imports() {
             const ret = arg0.createBuffer(arg1 >>> 0, arg2 >>> 0, arg3);
             return ret;
         }, arguments); },
+        __wbg_createElement_de4a31ed2fb252be: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.createElement(getStringFromWasm0(arg1, arg2));
+            return ret;
+        }, arguments); },
         __wbg_createImageBitmap_540bab0e44380edb: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.createImageBitmap(arg1);
             return ret;
@@ -267,11 +271,18 @@ function __wbg_get_imports() {
             const ret = arg0.displayWidth;
             return ret;
         },
+        __wbg_document_3b5c3071b43e97ee: function(arg0) {
+            const ret = arg0.document;
+            return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
         __wbg_drawImage_59561c31411e4d4c: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             arg0.drawImage(arg1, arg2, arg3);
         }, arguments); },
-        __wbg_drawImage_596676669dfc8054: function() { return handleError(function (arg0, arg1, arg2, arg3) {
-            arg0.drawImage(arg1, arg2, arg3);
+        __wbg_drawImage_f6dcb1e2c24e0cd2: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) {
+            arg0.drawImage(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9);
+        }, arguments); },
+        __wbg_drawImage_fe04922b8f002aa8: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9) {
+            arg0.drawImage(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9);
         }, arguments); },
         __wbg_getBoundingClientRect_329ca748ec918b0c: function(arg0) {
             const ret = arg0.getBoundingClientRect();
@@ -285,10 +296,6 @@ function __wbg_get_imports() {
             const ret = Reflect.get(arg0, arg1);
             return ret;
         }, arguments); },
-        __wbg_height_a587c99454238459: function(arg0) {
-            const ret = arg0.height;
-            return ret;
-        },
         __wbg_height_ac6f1c3f49c13fe2: function(arg0) {
             const ret = arg0.height;
             return ret;
@@ -615,10 +622,6 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_width_d3c8d417d821d2fd: function(arg0) {
-            const ret = arg0.width;
-            return ret;
-        },
-        __wbg_width_f84552448726a9a9: function(arg0) {
             const ret = arg0.width;
             return ret;
         },

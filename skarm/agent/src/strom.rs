@@ -8,6 +8,7 @@
 
 use crate::flode::Flode;
 use crate::mutter::{Fel, Mutter};
+use crate::rutor::{Ram, Rutminne};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_video::prelude::*;
@@ -17,13 +18,15 @@ use std::collections::VecDeque;
 use std::sync::{mpsc::Sender, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// Bilder som kodas om efter att skärmen stannat, så att kodaren hinner lägga
-/// bitar på det som blev grovt under rörelsen.
-const PUTS: u8 = 6;
+/// Bilder som kodas om efter att skärmen stannat. En räcker för att hämta upp
+/// det grövsta; den förlustfria stillbilden kommer strax efter.
+const PUTS: u8 = 1;
 const PUTS_PAUS: Duration = Duration::from_millis(40);
-const STILL_EFTER: Duration = Duration::from_millis(700);
-/// Under den här bithastigheten är en förlustfri bild för dyr.
-const STILL_KBIT: u32 = 5_000;
+/// Kortare än en blinkande textmarkör, annars blir en editor aldrig skarp.
+const STILL_EFTER: Duration = Duration::from_millis(300);
+/// Så lång tid får en portion rutor ta på linan. Rör sig skärmen under tiden
+/// väntar videon som mest så här länge.
+const PORTION: Duration = Duration::from_millis(120);
 
 pub struct Klient {
     pub id: u64,
@@ -51,6 +54,11 @@ struct Inre {
     putsat: u8,
     pushad: Instant,
     still: bool,
+    /// Videobilden som stillbilden hör till, och skärmen på väg till `rutor`.
+    still_nr: u32,
+    still_ram: Option<Ram>,
+    rut_kvitto: bool,
+    glom: bool,
     nr: u32,
     i_kodaren: VecDeque<u32>,
     vill_nyckel: bool,
@@ -62,6 +70,7 @@ struct Inre {
 pub struct Rakna {
     pub bilder: u64,
     pub byte: u64,
+    pub still: u64,
 }
 
 /// De GPU-format som både Mutter och bildomvandlaren klarar. Fångsten slutar i
@@ -92,12 +101,14 @@ impl Strom {
         let s = Strom(Arc::new((
             Mutex::new(Inre {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu, putsat: PUTS,
-                pushad: nu, still: true, nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true, pts: 0, rakna: Rakna::default(),
+                pushad: nu, still: true, still_nr: 0, still_ram: None, rut_kvitto: false, glom: true, nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true, pts: 0, rakna: Rakna::default(),
             }),
             Condvar::new(),
         )));
         let t = s.clone();
         std::thread::Builder::new().name("pump".into()).spawn(move || t.pumpa()).unwrap();
+        let t = s.clone();
+        std::thread::Builder::new().name("rutor".into()).spawn(move || t.rutor()).unwrap();
         s
     }
 
@@ -143,6 +154,9 @@ impl Strom {
         // colorimetry (omfång:matris:kurva:primärfärger): kurvan 4 är samma
         // gamma 2,2 som Mutter lämnar. Med "bt709" räknar grafikkortet om
         // ljusstyrkan, och allt mörkt blir märkbart ljusare.
+        // vbr och min-qp: med cbr fyller kodaren ut till full bithastighet med
+        // nollor. Finare än 22 syns knappt i rörelse, och stillbilden tar vid.
+        // Fler referensbilder sparar några procent men fördubblar kodtiden.
         // async=false: annars väntar hela röret på att varje utgång fått sin
         // första bild, och stillbilden får ingen förrän långt senare.
         let p = gst::parse::launch(&format!(
@@ -151,7 +165,7 @@ impl Strom {
              appsink name=fangst sync=false async=false max-buffers=1 drop=true \
              appsrc name=kod format=time is-live=true max-buffers=2 ! vapostproc ! \
              video/x-raw(memory:VAMemory),format=NV12,colorimetry=2:3:4:1 ! \
-             vah264enc name=kodare target-usage=6 b-frames=0 ref-frames=1 rate-control=cbr key-int-max=1024 cpb-size=2000 ! \
+             vah264enc name=kodare target-usage=6 b-frames=0 ref-frames=1 rate-control=vbr target-percentage=90 min-qp=22 key-int-max=1024 cpb-size=2000 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=ut sync=false async=false \
              appsrc name=still format=time is-live=true max-buffers=1 ! vapostproc ! video/x-raw,format=RGBx,colorimetry=1:1:4:1 ! \
              appsink name=still_ut sync=false async=false max-buffers=1 drop=true"
@@ -193,6 +207,7 @@ impl Strom {
                             return;
                         }
                         let Some(nr) = i.i_kodaren.pop_front() else { return };
+                        i.flode.kodad(data.len());
                         i.rakna.bilder += 1;
                         i.rakna.byte += data.len() as u64;
                         if let Some(k) = &i.klient {
@@ -247,26 +262,74 @@ impl Strom {
         let ram = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buf, &info)?;
         let (br, ho, steg) = (info.width() as usize, info.height() as usize, ram.plane_stride()[0] as usize);
         let data = ram.plane_data(0)?;
-        let mut rgb = Vec::with_capacity(br * ho * 3);
+        let mut px = Vec::with_capacity(br * ho);
         for rad in data.chunks(steg).take(ho) {
-            for px in rad[..br * 4].chunks_exact(4) {
-                rgb.extend_from_slice(&px[..3]);
-            }
+            px.extend(rad[..br * 4].chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])));
         }
-        let mut png = Vec::new();
-        let mut e = png::Encoder::new(&mut png, br as u32, ho as u32);
-        e.set_color(png::ColorType::Rgb);
-        e.set_compression(png::Compression::Fast);
-        e.write_header()?.write_image_data(&rgb)?;
         self.med(|i| {
-            // Har skärmen ändrats sedan dess är bilden redan gammal.
             if i.slakt == slakt && i.still && !i.ny {
-                if let Some(k) = i.klient.as_ref().filter(|k| !k.paus) {
-                    let _ = k.ut.send(TillKlient::Stillbild { efter: i.nr.wrapping_sub(1), png }.koda());
-                }
+                i.still_ram = Some(Ram { b: br, h: ho, px });
             }
         });
         Ok(())
+    }
+
+    /// Skickar stillbilden i portioner. Avbryts så fort skärmen ändras; det
+    /// som redan nått klienten ligger kvar i dess minne till nästa gång.
+    fn rutor(&self) {
+        let (m, cv) = &*self.0;
+        let mut minne = Rutminne::ny();
+        let mut per_ruta = 3000;
+        loop {
+            let (ram, nr) = {
+                let mut i = cv.wait_while(m.lock().unwrap(), |i| i.still_ram.is_none()).unwrap();
+                (i.still_ram.take().unwrap(), i.still_nr)
+            };
+            let mut sok = true;
+            loop {
+                if self.med(|i| std::mem::take(&mut i.glom)) {
+                    minne = Rutminne::ny();
+                    sok = false;
+                }
+                let kbit = m.lock().unwrap().flode.kbit as usize;
+                let max = (kbit * PORTION.as_millis() as usize / 8 / per_ruta).clamp(4, 512);
+                let s = match minne.nasta(&ram, max, std::mem::take(&mut sok)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("rutor: {e}");
+                        self.med(|i| i.glom = true);
+                        break;
+                    }
+                };
+                let mut medd = s.m;
+                if let TillKlient::Rutor { efter, png, .. } = &mut medd {
+                    *efter = nr;
+                    if s.nya > 0 {
+                        per_ruta = (per_ruta + png.len() / s.nya) / 2 + 1;
+                    }
+                }
+                let b = medd.koda();
+                // Minnet har redan räknat med rutorna, så de ska skickas även
+                // om skärmen hunnit ändras. Undantaget är en ny klient.
+                let mut i = m.lock().unwrap();
+                if i.glom {
+                    if i.still_nr == nr && i.still {
+                        continue;
+                    }
+                    break;
+                }
+                i.rakna.still += b.len() as u64;
+                i.rut_kvitto = false;
+                if let Some(k) = &i.klient {
+                    let _ = k.ut.send(b);
+                }
+                let aktuell = |i: &Inre| i.still && i.still_nr == nr && !i.ny && i.klient.is_some();
+                let (i, _) = cv.wait_timeout_while(i, Duration::from_secs(10), |i| !i.rut_kvitto && !i.glom && i.klient.is_some()).unwrap();
+                if s.kvar == 0 || !aktuell(&i) {
+                    break;
+                }
+            }
+        }
     }
 
     fn pumpa(&self) {
@@ -284,10 +347,11 @@ impl Strom {
                 }
                 if i.putsat < PUTS {
                     vanta = PUTS_PAUS;
-                } else if !i.still && i.flode.kbit >= STILL_KBIT {
+                } else if !i.still {
                     let sedan = nu - i.andrad;
                     if sedan >= STILL_EFTER {
                         i.still = true;
+                        i.still_nr = i.nr.wrapping_sub(1);
                         let (r, s) = (i.ror.as_ref().unwrap(), i.senast.as_ref().unwrap());
                         let _ = r.still_in.push_sample(s);
                     } else {
@@ -306,6 +370,7 @@ impl Strom {
             i.putsat += 1;
         }
         i.pushad = nu;
+        i.still = false; // den nya videobilden ritas över stillbilden
         let nr = i.nr;
         i.nr = i.nr.wrapping_add(1);
         i.i_kodaren.push_back(nr);
@@ -345,6 +410,7 @@ impl Strom {
                 let _ = k.ut.send(TillKlient::Strom { bredd: r.matt.0, hojd: r.matt.1 }.koda());
             }
             i.klient = Some(k);
+            i.glom = true;
             i.putsat = 0;
             i.flode = Flode::ny(Instant::now());
             i.vill_nyckel = true;
@@ -378,6 +444,15 @@ impl Strom {
                     r.kodare.set_property("bitrate", kbit);
                 }
             }
+        });
+    }
+    pub fn rut_kvitto(&self) {
+        self.med(|i| i.rut_kvitto = true);
+    }
+    pub fn glom_rutor(&self) {
+        self.med(|i| {
+            i.glom = true;
+            i.still = false;
         });
     }
     pub fn nyckelbild(&self) {

@@ -4,7 +4,7 @@
     prov.py [bredd] [höjd] [sekunder] [fördröjning i ms]
 
 Kvitterar bilderna, rör musen och skriver ut vad som kom. Videon sparas i
-prov.h264 och sista stillbilden i prov.png i aktuell katalog.
+prov.h264 i aktuell katalog.
 """
 import math, os, queue, socket, struct, sys, threading, time
 B, H, SEK, LAGG = (int(a) for a in (sys.argv[1:] + ["1920", "1080", "4", "0"][len(sys.argv) - 1:]))
@@ -26,7 +26,7 @@ def lasare():
             b = las(struct.unpack("<I", las(4))[0]); nu = time.monotonic()
             if b[0] == 2:
                 nr = struct.unpack("<I", b[2:6])[0]; bilder.append((nu, b[1], len(b) - 6)); fil.write(b[6:]); kvitton.put((nu + LAGG / 1000, nr))
-            elif b[0] == 3: stilla.append((nu, len(b) - 5)); open("prov.png", "wb").write(b[5:])
+            elif b[0] == 3: stilla.append((nu, len(b))); skicka(b"\x0f")
             elif b[0] == 6: pong.append(nu)
             else: ovrigt.append((b[0], b[1:40]))
     except (EOFError, OSError): pass
@@ -34,7 +34,7 @@ def kvittera():
     while True:
         nar, nr = kvitton.get(); time.sleep(max(0, nar - time.monotonic())); skicka(b"\x03" + struct.pack("<I", nr))
 t0 = time.monotonic()
-skicka(struct.pack("<BBHHH", 1, 2, B, H, 100))
+skicka(struct.pack("<BBHHH", 1, 3, B, H, 100))
 for f in (lasare, kvittera): threading.Thread(target=f, daemon=True).start()
 while not bilder and time.monotonic() - t0 < 5: time.sleep(.005)
 if not bilder: sys.exit(f"ingen bild på 5 s, fick {ovrigt}")

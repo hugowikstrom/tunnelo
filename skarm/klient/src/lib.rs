@@ -5,6 +5,7 @@
 //! sköter bara menyn och inloggningen.
 
 mod ljud;
+mod rutor;
 
 use protokoll::{tangenter, FranKlient, TillKlient, VERSION};
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,7 @@ struct App {
     /// Hoppar över allt till nästa nyckelbild.
     vantar_nyckel: Cell<bool>,
     vantar_forsta: Cell<bool>,
+    rutor: Rc<rutor::Rutor>,
     ritad: Cell<u32>,
     bilder: Cell<u32>,
     byte: Cell<f64>,
@@ -83,7 +85,7 @@ impl App {
                     self.borja_om(nr);
                 }
             }
-            Some(TillKlient::Stillbild { efter, png }) => self.stillbild(efter, &png),
+            Some(m @ TillKlient::Rutor { .. }) => self.rutor.ta(self, m),
             Some(TillKlient::Ljud(d)) => {
                 if let Some(l) = &*self.ljud.borrow() {
                     l.paket(&d);
@@ -175,6 +177,7 @@ impl App {
         self.matt(f.display_width(), f.display_height());
         let _ = self.ctx.draw_image_with_video_frame(f, 0.0, 0.0);
         self.ritad.set(nr);
+        self.rutor.efter_video(self);
         if self.vantar_forsta.replace(false) {
             self.beratta("bild", "");
         }
@@ -200,24 +203,6 @@ impl App {
         };
         let _ = js_sys::Reflect::get(&self.canvas, &"style".into())
             .and_then(|s| js_sys::Reflect::set(&s, &"cursor".into(), &stil.into()));
-    }
-
-    fn stillbild(self: &Rc<Self>, efter: u32, png: &[u8]) {
-        let typ = BlobPropertyBag::new();
-        typ.set_type("image/png");
-        let delar = js_sys::Array::of1(&js_sys::Uint8Array::from(png));
-        let Ok(b) = Blob::new_with_u8_array_sequence_and_options(&delar, &typ) else { return };
-        let Ok(l) = window().unwrap().create_image_bitmap_with_blob(&b) else { return };
-        let a = self.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let Ok(b) = wasm_bindgen_futures::JsFuture::from(l).await else { return };
-            let b: ImageBitmap = b.unchecked_into();
-            // Har en nyare bild hunnit ritas är den här för gammal.
-            if a.ritad.get() == efter && (a.canvas.width(), a.canvas.height()) == (b.width(), b.height()) {
-                let _ = a.ctx.draw_image_with_image_bitmap(&b, 0.0, 0.0);
-            }
-            b.close();
-        });
     }
 
     fn koppla_ner(&self) {
@@ -407,6 +392,7 @@ impl Skarm {
             avkodare: Default::default(),
             vantar_nyckel: Cell::new(true),
             vantar_forsta: Cell::new(true),
+            rutor: Rc::new(rutor::Rutor::ny()?),
             ritad: Cell::new(0),
             bilder: Cell::new(0),
             byte: Cell::new(0.0),
@@ -420,6 +406,7 @@ impl Skarm {
             ljud: Default::default(),
             pekare: Default::default(),
         });
+        a.rutor.vakta(&a);
         let w = window().unwrap();
         for ner in [true, false] {
             let b = a.clone();

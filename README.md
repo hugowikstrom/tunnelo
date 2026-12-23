@@ -39,6 +39,11 @@ Muspekaren ritas av webbläsaren, så den följer handen utan fördröjning. For
 läses ur en egen PipeWire-ström (`agent/src/pekare.rs`). Fungerar den inte syns
 webbläsarens vanliga pil.
 
+När skärmen stått still i 0,3 s ersätts videon av en förlustfri bild ur ett
+gemensamt rutminne (`agent/src/rutor.rs`, `klient/src/rutor.rs`). Rutor som
+klienten redan har skickas som nummer, flyttat innehåll som en kopiering, och
+bara resten som bild. Tappar webbläsaren minnet börjar båda om från tomt.
+
 Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
 pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en
 stor pekare mot sin egen pil. Fullt tangentbordslås finns

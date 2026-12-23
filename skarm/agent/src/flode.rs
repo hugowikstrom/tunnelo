@@ -27,6 +27,9 @@ pub struct Flode {
     /// Var fönstret fullt sedan sist? Utan det säger en låg fördröjning inget
     /// om att linan tål mer.
     pressad: bool,
+    /// Bilder och byte ur kodaren sedan senaste bedömningen.
+    bilder: u32,
+    byte: usize,
 }
 
 impl Flode {
@@ -39,6 +42,8 @@ impl Flode {
             kbit: START,
             andrad: nu,
             pressad: false,
+            bilder: 0,
+            byte: 0,
         }
     }
 
@@ -61,7 +66,19 @@ impl Flode {
         self.ute.push_back((nr, nu));
     }
 
-    /// Returnerar ny bithastighet om den ändrats.
+    pub fn kodad(&mut self, byte: usize) {
+        self.bilder += 1;
+        self.byte += byte;
+    }
+
+    /// Når kodaren upp mot taket? Den räknar med 60 bilder i sekunden.
+    fn slar_i_taket(&self) -> bool {
+        self.byte * 8 * 60 / self.bilder as usize > self.kbit as usize * 600
+    }
+
+    /// Returnerar ny bithastighet om den ändrats. Varje ändring får kodaren att
+    /// börja om med en hel nyckelbild, ofta över 100 kB. Därför höjs den bara
+    /// när den behövs, och i stora steg.
     pub fn kvitto(&mut self, nr: u32, nu: Instant) -> Option<u32> {
         let mut tid = None;
         // Ett kvitto gäller även alla tidigare bilder.
@@ -85,12 +102,14 @@ impl Flode {
         let ko = self.rtt.saturating_sub(self.bas.unwrap());
         let forr = self.kbit;
         if ko > KO && nu - self.andrad > Duration::from_millis(400) {
-            self.kbit = (self.kbit * 7 / 10).max(LAGST);
+            self.kbit = (self.kbit * 6 / 10).max(LAGST);
+            (self.bilder, self.byte) = (0, 0);
             self.andrad = nu;
-        } else if ko < KO / 2 && nu - self.andrad > Duration::from_millis(1000) {
-            if !self.pressad {
-                self.kbit = (self.kbit + self.kbit / 10).min(HOGST);
+        } else if ko < KO / 2 && self.bilder >= 20 && nu - self.andrad > Duration::from_millis(1500) {
+            if !self.pressad && self.slar_i_taket() {
+                self.kbit = (self.kbit * 8 / 5).min(HOGST);
             }
+            (self.bilder, self.byte) = (0, 0);
             self.pressad = false;
             self.andrad = nu;
         }
@@ -120,6 +139,17 @@ mod prov {
     }
 
     #[test]
+    fn stilla_skarm_byter_aldrig_bithastighet() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        for i in 0..2000 {
+            f.skickad(i, t + ms(i as u64 * 16));
+            f.kodad(300);
+            assert_eq!(f.kvitto(i, t + ms(i as u64 * 16 + 10)), None);
+        }
+    }
+
+    #[test]
     fn kobildning_sanker_och_lugn_lina_hojer() {
         let t = Instant::now();
         let mut f = Flode::ny(t);
@@ -127,6 +157,7 @@ mod prov {
         let mut kor = |f: &mut Flode, antal, rtt| {
             for _ in 0..antal {
                 f.skickad(nr, nu);
+                f.kodad(f.kbit as usize * 1000 / 8 / 60);
                 nu += ms(rtt);
                 f.kvitto(nr, nu);
                 nr += 1;
@@ -149,6 +180,7 @@ mod prov {
         let mut nu = t;
         for nr in 0..400u32 {
             f.skickad(nr, nu);
+            f.kodad(f.kbit as usize * 1000 / 8 / 60);
             nu += ms(if nr < 20 { 10 } else { 120 });
             f.kvitto(nr, nu);
         }

@@ -8,6 +8,7 @@ mod flode;
 mod ljud;
 mod mutter;
 mod pekare;
+mod rutor;
 mod strom;
 
 use mutter::{Fel, Mutter};
@@ -100,6 +101,8 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
             Some(FranKlient::Text(t)) => m.text(&t),
             Some(FranKlient::Urklipp(t)) => m.satt_urklipp(t),
             Some(FranKlient::Ping(t)) => s.skicka(TillKlient::Pong(t)),
+            Some(FranKlient::RutKvitto) => s.rut_kvitto(),
+            Some(FranKlient::GlomRutor) => s.glom_rutor(),
             Some(FranKlient::NyckelbildTack) => s.nyckelbild(),
             Some(FranKlient::Paus(p)) => s.paus(p),
             Some(FranKlient::Ljud(true)) => {
@@ -145,8 +148,8 @@ fn main() -> Result<(), Fel> {
                     }
                     let (r, kbit, rtt) = s.lage();
                     eprintln!(
-                        "klient {id} klar efter {} s: {} bilder, {} kB, {kbit} kbit/s, kvitto {} ms",
-                        start.elapsed().as_secs(), r.bilder - fore.bilder, (r.byte - fore.byte) / 1000, rtt.as_millis()
+                        "klient {id} klar efter {} s: {} bilder, video {} kB, stillbild {} kB, {kbit} kbit/s, kvitto {} ms",
+                        start.elapsed().as_secs(), r.bilder - fore.bilder, (r.byte - fore.byte) / 1000, (r.still - fore.still) / 1000, rtt.as_millis()
                     );
                 });
             }

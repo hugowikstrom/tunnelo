@@ -8,9 +8,16 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
+/// Rutminnet: sidan på en ruta, antal platser i klientens förråd (64 × 64
+/// rutor), och hur många nya rutor som ligger i bredd på arket.
+pub const RUTA: usize = 64;
+pub const PLATSER: usize = 4096;
+pub const ARK: usize = 32;
+/// Ingen ruta, eller "kommer på arket".
+pub const TOM: u16 = u16::MAX;
 /// Klienten skickar aldrig något större än urklippet.
 pub const MAX_FRAN_KLIENT: usize = 1024 * 1024 + 64;
 
@@ -19,8 +26,11 @@ pub enum TillKlient {
     /// Ny ström: kommande bilder har den här storleken och börjar med nyckelbild.
     Strom { bredd: u16, hojd: u16 },
     Bild { nyckel: bool, nr: u32, data: Vec<u8> },
-    /// Förlustfri PNG av samma skärm som video nr `efter`.
-    Stillbild { efter: u32, png: Vec<u8> },
+    /// Förlustfri bild av samma skärm som video nr `efter`. Först fylls `nya`
+    /// platser `(plats, x, y)`: från x,y i förra stillbilden, eller från nästa
+    /// ruta på arket `png` om x är TOM. Sedan ritas `karta`, en plats per
+    /// skärmruta. TOM i kartan: videon får stå kvar tills vidare.
+    Rutor { efter: u32, borja_om: bool, bredd: u16, hojd: u16, nya: Vec<(u16, u16, u16)>, karta: Vec<u16>, png: Vec<u8> },
     Ljud(Vec<u8>),
     Urklipp(String),
     Pong(u32),
@@ -46,6 +56,10 @@ pub enum FranKlient {
     NyckelbildTack,
     Paus(bool),
     Ljud(bool),
+    /// Rutorna är mottagna, nästa portion får komma.
+    RutKvitto,
+    /// Rutminnet gick förlorat i webbläsaren. Börja om.
+    GlomRutor,
 }
 
 struct Las<'a>(&'a [u8]);
@@ -66,6 +80,9 @@ impl<'a> Las<'a> {
     }
     fn u16(&mut self) -> Option<u16> {
         self.ta(2).map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+    }
+    fn u16n(&mut self, n: usize) -> Option<Vec<u16>> {
+        Some(self.ta(n * 2)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect())
     }
     fn u32(&mut self) -> Option<u32> {
         self.ta(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
@@ -97,7 +114,14 @@ impl TillKlient {
         match self {
             Strom { bredd, hojd } => med(1, &[&bredd.to_le_bytes(), &hojd.to_le_bytes()]),
             Bild { nyckel, nr, data } => med(2, &[&[*nyckel as u8], &nr.to_le_bytes(), data]),
-            Stillbild { efter, png } => med(3, &[&efter.to_le_bytes(), png]),
+            Rutor { efter, borja_om, bredd, hojd, nya, karta, png } => {
+                let n: Vec<u8> = nya.iter().flat_map(|n| [n.0, n.1, n.2]).flat_map(u16::to_le_bytes).collect();
+                let k: Vec<u8> = karta.iter().copied().flat_map(u16::to_le_bytes).collect();
+                med(3, &[
+                    &efter.to_le_bytes(), &[*borja_om as u8], &bredd.to_le_bytes(), &hojd.to_le_bytes(),
+                    &(nya.len() as u16).to_le_bytes(), &(karta.len() as u16).to_le_bytes(), &n, &k, png,
+                ])
+            }
             Ljud(d) => med(4, &[d]),
             Urklipp(t) => med(5, &[t.as_bytes()]),
             Pong(t) => med(6, &[&t.to_le_bytes()]),
@@ -111,7 +135,12 @@ impl TillKlient {
         Some(match l.u8()? {
             1 => Strom { bredd: l.u16()?, hojd: l.u16()? },
             2 => Bild { nyckel: l.bool()?, nr: l.u32()?, data: l.rest() },
-            3 => Stillbild { efter: l.u32()?, png: l.rest() },
+            3 => {
+                let (efter, borja_om, bredd, hojd) = (l.u32()?, l.bool()?, l.u16()?, l.u16()?);
+                let (n, k) = (l.u16()? as usize, l.u16()? as usize);
+                let nya = l.u16n(n * 3)?.chunks_exact(3).map(|c| (c[0], c[1], c[2])).collect();
+                Rutor { efter, borja_om, bredd, hojd, nya, karta: l.u16n(k)?, png: l.rest() }
+            }
             4 => Ljud(l.rest()),
             5 => Urklipp(l.text()?),
             6 => Pong(l.u32()?),
@@ -145,6 +174,8 @@ impl FranKlient {
             NyckelbildTack => med(12, &[]),
             Paus(p) => med(13, &[&[*p as u8]]),
             Ljud(p) => med(14, &[&[*p as u8]]),
+            RutKvitto => med(15, &[]),
+            GlomRutor => med(16, &[]),
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -165,6 +196,8 @@ impl FranKlient {
             12 => NyckelbildTack,
             13 => Paus(l.bool()?),
             14 => Ljud(l.bool()?),
+            15 => RutKvitto,
+            16 => GlomRutor,
             _ => return None,
         })
     }
@@ -192,6 +225,8 @@ mod prov {
             F::NyckelbildTack,
             F::Paus(true),
             F::Ljud(false),
+            F::RutKvitto,
+            F::GlomRutor,
         ] {
             assert_eq!(F::avkoda(&m.koda()), Some(m));
         }
@@ -199,7 +234,7 @@ mod prov {
         for m in [
             T::Strom { bredd: 1366, hojd: 768 },
             T::Bild { nyckel: true, nr: 9, data: vec![0, 0, 0, 1] },
-            T::Stillbild { efter: 9, png: vec![1, 2] },
+            T::Rutor { efter: 9, borja_om: true, bredd: 100, hojd: 64, nya: vec![(1, TOM, TOM), (7, 3, 4)], karta: vec![7, TOM], png: vec![1, 2] },
             T::Ljud(vec![5]),
             T::Urklipp("å".into()),
             T::Pong(1),

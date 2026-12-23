@@ -3,7 +3,7 @@
 # checkas in, så att portalen går att köra utan Rust-verktyg.
 set -euo pipefail
 cd "$(dirname "$0")"
-cargo test -q --workspace --exclude skarm-klient
+cargo test --release -q --workspace --exclude skarm-klient
 cargo build --release -p tunnelo-skarm
 cargo build --release -p skarm-klient --target wasm32-unknown-unknown
 ut=../server/static/skarm
