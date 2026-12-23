@@ -31,3 +31,6 @@ konfig.json
 
 # SSH-värdnycklar: maskinspecifikt tillstånd, inte kod
 server/known_hosts
+
+# inbjudningar: hashade tokens och mejladresser
+server/inbjudningar.json
