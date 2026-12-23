@@ -61,8 +61,8 @@ impl Mutter {
             .ok_or("SessionId saknas")?;
         let arg = Variant::tuple_from_iter([uppslag(&[("remote-desktop-session-id", id)])]);
         let sc = vag(&ring(&c, SC, "/org/gnome/Mutter/ScreenCast", SC, "CreateSession", Some(arg))?);
-        // cursor-mode 1: GNOME ritar pekaren i bilden.
-        let arg = Variant::tuple_from_iter([uppslag(&[("cursor-mode", 1u32.to_variant())])]);
+        // cursor-mode 0: ingen pekare i bilden. Webbläsaren ritar den, se pekare.rs.
+        let arg = Variant::tuple_from_iter([uppslag(&[("cursor-mode", 0u32.to_variant())])]);
         let strom = vag(&ring(&c, SC, &sc, &format!("{SC}.Session"), "RecordVirtual", Some(arg))?);
 
         let (tx, rx) = mpsc::channel();
@@ -88,6 +88,34 @@ impl Mutter {
             eprintln!("urklipp av: {e}");
         }
         Ok(m)
+    }
+
+    /// Öppnar en andra ström mot den virtuella skärmen, med pekaren som
+    /// metadata. Returnerar sessionen och PipeWire-noden.
+    pub fn fanga_pekare(&self) -> Result<(String, u32), Fel> {
+        let s = ring(&self.c, DC, "/org/gnome/Mutter/DisplayConfig", DC, "GetCurrentState", None)?;
+        let kontakt: String = s.child_value(1).try_child_value(0).and_then(|m| m.child_value(0).child_value(0).get()).ok_or("ingen skärm")?;
+        let arg = Variant::tuple_from_iter([uppslag(&[])]);
+        let sc = vag(&ring(&self.c, SC, "/org/gnome/Mutter/ScreenCast", SC, "CreateSession", Some(arg))?);
+        let nod = (|| -> Result<u32, Fel> {
+            let arg = Variant::tuple_from_iter([kontakt.to_variant(), uppslag(&[("cursor-mode", 2u32.to_variant())])]);
+            let strom = vag(&ring(&self.c, SC, &sc, &format!("{SC}.Session"), "RecordMonitor", Some(arg))?);
+            let (tx, rx) = mpsc::channel();
+            let _lyssnar = self.c.subscribe_to_signal(
+                Some(SC), Some(&format!("{SC}.Stream")), Some("PipeWireStreamAdded"), Some(&strom), None, gio::DBusSignalFlags::NONE,
+                move |s| { let _ = tx.send(s.parameters.child_value(0).get::<u32>()); },
+            );
+            ring(&self.c, SC, &sc, &format!("{SC}.Session"), "Start", None)?;
+            Ok(rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten().ok_or("ingen PipeWire-nod")?)
+        })();
+        if nod.is_err() {
+            self.stoppa_fangst(&sc);
+        }
+        Ok((sc, nod?))
+    }
+    /// Sessionen kan redan vara borta: Mutter stänger den när skärmen byter storlek.
+    pub fn stoppa_fangst(&self, session: &str) {
+        let _ = ring(&self.c, SC, session, &format!("{SC}.Session"), "Stop", None);
     }
 
     fn rd(&self, metod: &str, a: Option<Variant>) -> Result<Variant, glib::Error> {

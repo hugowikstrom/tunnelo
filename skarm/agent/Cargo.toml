@@ -9,5 +9,6 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 png = "0.18"
+pipewire = "0.10"
 gio = { version = "0.22", features = ["v2_74"] }
 glib = "0.22"

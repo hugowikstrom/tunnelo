@@ -8,7 +8,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -26,6 +26,8 @@ pub enum TillKlient {
     Pong(u32),
     /// Avsluta och återanslut inte av sig självt.
     Hejda(String),
+    /// Muspekarens form och träffpunkt i bildpunkter. Tom PNG: pekaren är gömd.
+    Pekare { x: u16, y: u16, png: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +102,7 @@ impl TillKlient {
             Urklipp(t) => med(5, &[t.as_bytes()]),
             Pong(t) => med(6, &[&t.to_le_bytes()]),
             Hejda(t) => med(7, &[t.as_bytes()]),
+            Pekare { x, y, png } => med(8, &[&x.to_le_bytes(), &y.to_le_bytes(), png]),
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -113,6 +116,7 @@ impl TillKlient {
             5 => Urklipp(l.text()?),
             6 => Pong(l.u32()?),
             7 => Hejda(l.text()?),
+            8 => Pekare { x: l.u16()?, y: l.u16()?, png: l.rest() },
             _ => return None,
         })
     }
@@ -200,6 +204,7 @@ mod prov {
             T::Urklipp("å".into()),
             T::Pong(1),
             T::Hejda("tagen".into()),
+            T::Pekare { x: 4, y: 7, png: vec![1] },
         ] {
             assert_eq!(T::avkoda(&m.koda()), Some(m));
         }

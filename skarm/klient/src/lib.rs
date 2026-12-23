@@ -39,6 +39,13 @@ struct App {
     nere: RefCell<BTreeSet<u16>>,
     fingrar: RefCell<Vec<(i32, f64, f64)>>,
     ljud: RefCell<Option<ljud::Ljud>>,
+    /// Pekarens bild: adress, träffpunkt och bredd i bildpunkter.
+    pekare: RefCell<Option<Form>>,
+}
+
+enum Form {
+    Gomd,
+    Bild { url: String, x: f64, y: f64, sida: f64 },
 }
 
 fn nu() -> f64 {
@@ -87,6 +94,10 @@ impl App {
             Some(TillKlient::Hejda(t)) => {
                 self.koppla_ner();
                 self.beratta("hejdad", &t);
+            }
+            Some(TillKlient::Pekare { x, y, png }) => {
+                *self.pekare.borrow_mut() = Some(if png.is_empty() { Form::Gomd } else { Form::ny(x, y, &png) });
+                self.visa_pekare();
             }
             None => console::warn_1(&"skarm: okänt meddelande".into()),
         }
@@ -171,6 +182,26 @@ impl App {
         self.skicka(FranKlient::Kvitto(nr));
     }
 
+    /// Ger webbläsaren pekaren att rita. Då följer den handen direkt, i stället
+    /// för att vänta på en bild från servern.
+    fn visa_pekare(&self) {
+        let stil = match &*self.pekare.borrow() {
+            None => "default".into(),
+            Some(Form::Gomd) => "none".into(),
+            Some(Form::Bild { url, x, y, sida }) => {
+                // Bildpunkter på skrivbordet per CSS-punkt i fönstret.
+                // Webbläsare vägrar pekare över 128 CSS-punkter.
+                let bredd = self.canvas.get_bounding_client_rect().width();
+                let skala = if bredd > 0.0 { self.canvas.width() as f64 / bredd } else { 1.0 };
+                let skala = skala.max(sida / 128.0);
+                let (x, y) = ((x / skala).floor(), (y / skala).floor());
+                format!("image-set(url({url}) {skala:.4}x) {x} {y}, default")
+            }
+        };
+        let _ = js_sys::Reflect::get(&self.canvas, &"style".into())
+            .and_then(|s| js_sys::Reflect::set(&s, &"cursor".into(), &stil.into()));
+    }
+
     fn stillbild(self: &Rc<Self>, efter: u32, png: &[u8]) {
         let typ = BlobPropertyBag::new();
         typ.set_type("image/png");
@@ -203,6 +234,8 @@ impl App {
         }
         self.nere.borrow_mut().clear();
         self.ljud.borrow_mut().take();
+        self.pekare.borrow_mut().take();
+        self.visa_pekare();
     }
 
     // --- Inmatning -------------------------------------------------------
@@ -331,6 +364,16 @@ impl App {
     }
 }
 
+impl Form {
+    fn ny(x: u16, y: u16, png: &[u8]) -> Self {
+        // Bredd och höjd står på fast plats i en PNG:s huvud.
+        let tal = |i: usize| png.get(i..i + 4).map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()));
+        let binart: String = png.iter().map(|&b| b as char).collect();
+        let url = format!("data:image/png;base64,{}", window().unwrap().btoa(&binart).unwrap_or_default());
+        Form::Bild { url, x: x as f64, y: y as f64, sida: tal(16).max(tal(20)) as f64 }
+    }
+}
+
 /// Kodeknamnet ("avc1.64002a") står i strömmens första parameterblock.
 fn avc_namn(data: &[u8]) -> Option<String> {
     data.windows(7).find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7).map(|w| format!("avc1.{:02x}{:02x}{:02x}", w[4], w[5], w[6]))
@@ -375,6 +418,7 @@ impl Skarm {
             nere: Default::default(),
             fingrar: Default::default(),
             ljud: Default::default(),
+            pekare: Default::default(),
         });
         let w = window().unwrap();
         for ner in [true, false] {
@@ -470,6 +514,11 @@ impl Skarm {
         *self.0.ljud.borrow_mut() = if pa { Some(ljud::Ljud::ny()?) } else { None };
         self.0.skicka(FranKlient::Ljud(pa));
         Ok(())
+    }
+
+    /// Anropas när canvasens storlek på sidan ändrats.
+    pub fn passa_pekare(&self) {
+        self.0.visa_pekare();
     }
 
     /// Pulsen, en gång i sekunden från sidan. Returnerar

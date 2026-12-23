@@ -7,6 +7,7 @@
 mod flode;
 mod ljud;
 mod mutter;
+mod pekare;
 mod strom;
 
 use mutter::{Fel, Mutter};
@@ -47,6 +48,11 @@ fn anpassa(s: &Strom, m: &Mutter, bredd: u16, hojd: u16, skala100: u16) -> f64 {
     1.0
 }
 
+fn pekare(s: &Strom, m: &Mutter) -> Option<pekare::Pekare> {
+    let s = s.clone();
+    pekare::Pekare::starta(m, move |p| s.skicka(p)).inspect_err(|e| eprintln!("pekare: {e}")).ok()
+}
+
 fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel> {
     let mut skriv = las.try_clone()?;
     let (ut, ko) = mpsc::channel::<Vec<u8>>();
@@ -69,6 +75,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
     m.slapp_allt();
     let mut skala = anpassa(&s, &m, bredd, hojd, skala100);
     s.anslut(Klient { id, ut, paus: false });
+    let mut pek = pekare(&s, &m);
     let mut ljud = None;
     while let Some(b) = las_ram(&mut las) {
         // Någon annan har tagit över: sluta styra.
@@ -78,7 +85,10 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
         match FranKlient::avkoda(&b) {
             Some(FranKlient::Storlek { bredd, hojd, skala100 }) => {
                 m.slapp_allt();
+                // Pekarströmmen är bunden till skärmen som den såg ut.
+                drop(pek.take());
                 skala = anpassa(&s, &m, bredd, hojd, skala100);
+                pek = pekare(&s, &m);
             }
             Some(FranKlient::Kvitto(n)) => s.kvitto(n),
             Some(FranKlient::Tangent { kod, ner }) => m.tangent(kod, ner),
@@ -99,7 +109,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
             Some(FranKlient::Start { .. }) | None => return Err("oväntat meddelande".into()),
         }
     }
-    drop(ljud);
+    drop((ljud, pek));
     Ok(())
 }
 

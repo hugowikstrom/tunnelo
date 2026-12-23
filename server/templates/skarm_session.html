@@ -12,7 +12,7 @@
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
-  #duk{display:block;cursor:none;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
+  #duk{display:block;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
   #botten{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:.4rem;
     padding:0 .6rem;background:#161b22;border-top:1px solid #26303d;overflow-x:auto}
   #matare{color:#8b949e;font-size:.78rem;margin-right:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -90,6 +90,7 @@ function passa(){
   if(!duk.width) return;
   const r = yta.getBoundingClientRect(), s = Math.min(r.width / duk.width, r.height / duk.height);
   duk.style.width = duk.width * s + 'px'; duk.style.height = duk.height * s + 'px';
+  if(skarm) skarm.passa_pekare();
 }
 new MutationObserver(passa).observe(duk, {attributes:true, attributeFilter:['width', 'height']});
 let mattid;

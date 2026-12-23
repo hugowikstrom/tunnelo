@@ -33,10 +33,15 @@ Prova: `skarm/agent/prov.py` mäter agenten utan webbläsare, och
 
 Beroenden utöver Rust: `gstreamer1.0-plugins-bad` (VA-kodaren),
 `gstreamer1.0-pipewire`, `libgstreamer1.0-dev`,
-`libgstreamer-plugins-base1.0-dev`, `wasm-bindgen-cli` 0.2.130 och `binaryen`.
+`libgstreamer-plugins-base1.0-dev`, `libpipewire-0.3-dev`, `wasm-bindgen-cli` 0.2.130 och `binaryen`.
 
-Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och pekaren
-ritas i bilden så den följer med linans fördröjning. Fullt tangentbordslås finns
+Muspekaren ritas av webbläsaren, så den följer handen utan fördröjning. Formen
+läses ur en egen PipeWire-ström (`agent/src/pekare.rs`). Fungerar den inte syns
+webbläsarens vanliga pil.
+
+Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
+pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en
+stor pekare mot sin egen pil. Fullt tangentbordslås finns
 bara i Chrome och Edge. Mutters gränssnitt är interna och kan ändras med GNOME;
 allt som rör dem finns i `agent/src/mutter.rs`.
 
