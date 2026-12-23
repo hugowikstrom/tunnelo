@@ -51,6 +51,10 @@ Text som skrivs eller rullas är därför skarp hela tiden. Blir rutorna för dy
 (film, långa fönsterdrag) tar videon över tills skärmen stannat, se `Kvot` i
 `agent/src/strom.rs`.
 
+Bilden visas alltid punkt för punkt, aldrig utdragen: måtten i `matt()` i
+`skarm_session.html` går jämnt upp i GNOME:s skala, och blir det några punkter
+över är de svarta. Menyn "Storlek" ändrar skalan på skrivbordet.
+
 Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
 pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en
 stor pekare mot sin egen pil. Fullt tangentbordslås finns

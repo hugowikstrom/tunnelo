@@ -8,7 +8,7 @@
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;overflow:hidden;
     font-family:system-ui,-apple-system,sans-serif;overscroll-behavior:none}
-  #yta{position:absolute;inset:0 0 44px 0;background:#000;display:flex;align-items:center;justify-content:center}
+  #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden}
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
@@ -51,6 +51,7 @@
     <option value="MetaLeft KeyL">Lås skärmen</option>
     <option value="ControlLeft AltLeft Delete">Ctrl+Alt+Del</option>
   </select>
+  <select id="storlek" aria-label="Storlek på text och knappar" title="Storlek på text och knappar"></select>
   <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
   <button id="ljud" aria-pressed="false">Ljud</button>
   <button id="helskarm">Helskärm</button>
@@ -76,25 +77,72 @@ function tips(text){
   clearTimeout(tipstid); tipstid = setTimeout(() => { $('tips').hidden = true; }, 4500);
 }
 
-// Skrivbordet får lika många bildpunkter som ytan, så att text blir skarp.
-// Skalan gör den lika stor som på resten av datorn. På en telefon skulle det
-// ge ett skrivbord på 390 punkter, så där hålls bredden uppe på 1024.
+// En bildpunkt på skrivbordet är exakt en på skärmen. Dras bilden ut det minsta
+// blir all text suddig, så blir det några punkter över lämnas de svarta.
+// Storleken på text och knappar är GNOME:s egen skala, som ritar allt skarpt.
+// På en telefon skulle det ge ett skrivbord på 390 punkter, så där hålls
+// bredden uppe på 1024.
+let ytaPx = null, zoom = Number(localStorage.getItem('skarm-storlek')) || 100;
+const dpr = () => window.devicePixelRatio || 1;
+// GNOME klarar jämna fjärdedelar, men inte mindre än 1.
+const skalan = (z) => Math.round(dpr() * z / 25) / 4;
+// GNOME vägrar skalor som lämnar mindre plats än 800 × 480.
+const ryms = (b, h, skala) => b * h / skala ** 2 >= 384000;
 function matt(){
-  const dpr = window.devicePixelRatio || 1, r = yta.getBoundingClientRect();
-  const f = Math.max(1, 1024 / r.width);
-  const px = Math.max(dpr, f);
-  let b = r.width * px, h = r.height * px, tak = Math.min(1, 4096 / Math.max(b, h));
-  return [Math.round(b * tak), Math.round(h * tak), Math.max(100, Math.round(px / f * tak * 100))];
+  const r = yta.getBoundingClientRect(), smal = Math.max(1, 1024 / r.width);
+  const [yb, yh] = ytaPx || [r.width * dpr(), r.height * dpr()];
+  // Bildpunkter på skrivbordet per punkt på skärmen: 1 utom på små telefoner
+  // och skärmar som är större än videokodaren klarar.
+  const tathet = Math.min(Math.max(1, smal / dpr()), 4096 / Math.max(yb, yh));
+  let skala = Math.max(1, Math.round(skalan(zoom) / smal * tathet * 4) / 4);
+  while(skala > 1 && !ryms(yb * tathet - 16, yh * tathet - 16, skala)) skala -= .25;
+  // Måtten måste gå jämnt upp i skalan, annars erbjuder GNOME den inte, och
+  // vara jämna för videon. 1,25 = 5/4 ger till exempel steg om 10 punkter.
+  let steg = skala * 4;
+  while(steg % 2 === 0 && steg > skala) steg /= 2;
+  if(steg % 2) steg *= 2;
+  const jamn = (v) => Math.floor(v * tathet / steg + 1e-6) * steg;
+  return {b: jamn(yb), h: jamn(yh), skala: Math.round(skala * 100), css: 1 / (dpr() * tathet)};
 }
+const onskat = () => { const m = matt(); return [m.b, m.h, m.skala]; };
 function passa(){
   if(!duk.width) return;
-  const r = yta.getBoundingClientRect(), s = Math.min(r.width / duk.width, r.height / duk.height);
-  duk.style.width = duk.width * s + 'px'; duk.style.height = duk.height * s + 'px';
+  const k = matt().css;
+  duk.style.width = duk.width * k + 'px'; duk.style.height = duk.height * k + 'px';
   if(skarm) skarm.passa_pekare();
 }
 new MutationObserver(passa).observe(duk, {attributes:true, attributeFilter:['width', 'height']});
 let mattid;
-new ResizeObserver(() => { passa(); clearTimeout(mattid); mattid = setTimeout(() => { if(ansluten) skarm.storlek(...matt()); }, 250); }).observe(yta);
+function andrad(poster){
+  const d = poster?.[0]?.devicePixelContentBoxSize?.[0];
+  const r = yta.getBoundingClientRect();
+  // Med simulerad skärmtäthet stämmer måttet inte. Räkna då själv.
+  ytaPx = d && Math.abs(d.inlineSize - r.width * dpr()) < 2 ? [d.inlineSize, d.blockSize] : null;
+  passa(); storlekar();
+  clearTimeout(mattid); mattid = setTimeout(() => { if(ansluten) skarm.storlek(...onskat()); }, 250);
+}
+const obs = new ResizeObserver(andrad);
+// Exakta skärmpunkter. Safari saknar det och får räkna ut dem.
+try { obs.observe(yta, {box:'device-pixel-content-box'}); }
+catch(e){ obs.observe(yta); window.addEventListener('resize', () => andrad()); }
+
+// Bara storlekar som blir skarpa. Mindre än normalt kräver en tätare skärm.
+function storlekar(){
+  const val = [50, 75, 100, 125, 150, 175, 200].filter(z => z === 100 || dpr() * z >= 100);
+  if(!val.includes(zoom)) zoom = 100;
+  const r = yta.getBoundingClientRect(), k = dpr();
+  $('storlek').replaceChildren(...val.map(z => {
+    const o = new Option(`Storlek ${z} %`, z, false, z === zoom);
+    o.disabled = z > 100 && !ryms(r.width * k - 16, r.height * k - 16, skalan(z)); // fönstret är för litet
+    return o;
+  }));
+}
+storlekar();
+$('storlek').onchange = (e) => {
+  zoom = Number(e.target.value); localStorage.setItem('skarm-storlek', zoom);
+  if(ansluten) skarm.storlek(...onskat());
+  duk.focus();
+};
 
 async function anslut(){
   clearTimeout(omstart); stoppad = false;
@@ -107,7 +155,7 @@ async function anslut(){
     if(!d.token){ stoppad = true; status(d.fel || 'Nekad.', true); return; }
     token = d.token;
   } catch(e){ return igen(); }
-  skarm.anslut(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS}?token=${encodeURIComponent(token)}`, ...matt());
+  skarm.anslut(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS}?token=${encodeURIComponent(token)}`, ...onskat());
 }
 function igen(){
   ansluten = false;
@@ -119,7 +167,8 @@ function igen(){
 
 let fel = '';
 function handelse(vad, text){
-  if(vad === 'ansluten'){ ansluten = true; fel = ''; if($('ljud').ariaPressed === 'true') skarm.ljud(true); }
+  if(vad === 'ansluten'){ ansluten = true; fel = ''; skarm.storlek(...onskat()); // kan ha ändrats under anslutningen
+    if($('ljud').ariaPressed === 'true') skarm.ljud(true); }
   else if(vad === 'bild'){ status(''); forsok = 0; }
   else if(vad === 'fel') fel = text;
   else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + ' Försöker igen…', true); }
