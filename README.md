@@ -68,9 +68,14 @@ rad i sekunden medan skrivbordet är öppet (`agent/src/statistik.rs`), i
 `~/.local/state/tunnelo-skarm`, och städar efter 14 dygn. Raderna innehåller bara
 tal om trafiken.
 
-Bilden visas alltid punkt för punkt, aldrig utdragen: måtten i `matt()` i
+I grundläget visas bilden punkt för punkt, aldrig utdragen: måtten i `matt()` i
 `skarm_session.html` går jämnt upp i GNOME:s skala, och blir det några punkter
-över är de svarta. Menyn "Storlek" ändrar skalan på skrivbordet.
+över är de svarta. Menyn "Text" ändrar skalan på skrivbordet.
+
+Skrivbordet kan vara större än fönstret, upp till 4096 punkter på längsta sidan.
+Det visas då förminskat i sin helhet eller zoomat, och musen vid kanten flyttar
+vyn. Ctrl+Alt+Z växlar mellan hela och skarpt (100 %), och två fingrar som nyper
+zoomar fritt. Allt sker i webbläsaren; agenten får bara en annan storlek.
 
 Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
 pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en

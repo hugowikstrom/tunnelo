@@ -8,11 +8,11 @@
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;overflow:hidden;
     font-family:system-ui,-apple-system,sans-serif;overscroll-behavior:none}
-  #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden}
+  #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden;touch-action:none}
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
-  #duk{display:block;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
+  #duk{display:block;transform-origin:0 0;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
   #botten{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:.4rem;
     padding:0 .6rem;background:#161b22;border-top:1px solid #26303d;overflow-x:auto}
   #matare{color:#8b949e;font-size:.78rem;margin-right:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -56,6 +56,8 @@
     <option value="MetaLeft KeyL">Lås skärmen</option>
     <option value="ControlLeft AltLeft Delete">Ctrl+Alt+Del</option>
   </select>
+  <select id="skarmyta" aria-label="Skrivbordets upplösning" title="Skrivbordets upplösning, jämfört med fönstret"></select>
+  <select id="vy" aria-label="Zoom" title="Zoom. Ctrl+Alt+Z växlar mellan hela skrivbordet och skarpt. Nyp för att zooma fritt."></select>
   <select id="storlek" aria-label="Storlek på text och knappar" title="Storlek på text och knappar"></select>
   <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
   <button id="ljud" aria-pressed="false">Ljud</button>
@@ -83,24 +85,31 @@ function tips(text){
   clearTimeout(tipstid); tipstid = setTimeout(() => { $('tips').hidden = true; }, 4500);
 }
 
-// En bildpunkt på skrivbordet är exakt en på skärmen. Dras bilden ut det minsta
-// blir all text suddig, så blir det några punkter över lämnas de svarta.
+// I grundläget är en bildpunkt på skrivbordet exakt en på skärmen. Dras bilden ut
+// det minsta blir all text suddig, så blir det några punkter över lämnas de svarta.
+// Skrivbordet kan också göras större än fönstret (ytan). Då visas det antingen
+// förminskat i sin helhet eller i en zoom där vyn följer musen.
 // Storleken på text och knappar är GNOME:s egen skala, som ritar allt skarpt.
 // På en telefon skulle det ge ett skrivbord på 390 punkter, så där hålls
 // bredden uppe på 1024.
 let ytaPx = null, zoom = Number(localStorage.getItem('skarm-storlek')) || 100;
+let ytan = Number(localStorage.getItem('skarm-yta')) || 1; // gånger fönstret, 9 = största möjliga
+let vy = Number(localStorage.getItem('skarm-vy')) || 0;    // skärmpunkter per bildpunkt, 0 = visa hela
+let px = 0, py = 0;                                        // hur långt vyn är flyttad, i CSS-punkter
 const dpr = () => window.devicePixelRatio || 1;
 // GNOME klarar jämna fjärdedelar, men inte mindre än 1.
 const skalan = (z) => Math.round(dpr() * z / 25) / 4;
 // GNOME vägrar skalor som lämnar mindre plats än 800 × 480.
 const ryms = (b, h, skala) => b * h / skala ** 2 >= 384000;
-function matt(){
+function matt(y = ytan){
   const r = yta.getBoundingClientRect(), smal = Math.max(1, 1024 / r.width);
   const [yb, yh] = ytaPx || [r.width * dpr(), r.height * dpr()];
-  // Bildpunkter på skrivbordet per punkt på skärmen: 1 utom på små telefoner
-  // och skärmar som är större än videokodaren klarar.
-  const tathet = Math.min(Math.max(1, smal / dpr()), 4096 / Math.max(yb, yh));
-  let skala = Math.max(1, Math.round(skalan(zoom) / smal * tathet * 4) / 4);
+  // Bildpunkter på skrivbordet per punkt på skärmen: 1 utom på små telefoner,
+  // skärmar som är större än videokodaren klarar och när ytan är större.
+  const tak = 4096 / Math.max(yb, yh), bas = Math.min(Math.max(1, smal / dpr()), tak);
+  const tathet = Math.min(bas * y, tak);
+  // Skalan räknas på grundläget: en större yta ska rymma mer, inte växa.
+  let skala = Math.max(1, Math.round(skalan(zoom) / smal * bas * 4) / 4);
   while(skala > 1 && !ryms(yb * tathet - 16, yh * tathet - 16, skala)) skala -= .25;
   // Måtten måste gå jämnt upp i skalan, annars erbjuder GNOME den inte, och
   // vara jämna för videon. 1,25 = 5/4 ger till exempel steg om 10 punkter.
@@ -112,17 +121,38 @@ function matt(){
   const helt = (v) => { const x = v / dpr() * 64; return Math.abs(x - Math.round(x)) < 1e-3; };
   const jamn = (v) => {
     const mest = Math.floor(v * tathet / steg + 1e-6) * steg;
-    if(tathet === 1) for(let n = mest; n > mest - 64; n -= steg) if(helt(n)) return n;
+    if(tathet === 1 || y > 1) for(let n = mest; n > mest - 64; n -= steg) if(helt(n)) return n;
     return mest;
   };
-  return {b: jamn(yb), h: jamn(yh), skala: Math.round(skala * 100), css: 1 / (dpr() * tathet)};
+  return {b: jamn(yb), h: jamn(yh), skala: Math.round(skala * 100), css: 1 / (dpr() * tathet), mest: tak / bas};
 }
 const onskat = () => { const m = matt(); return [m.b, m.h, m.skala]; };
 function passa(){
   if(!duk.width) return;
-  const k = matt().css;
+  const k = punkt();
   duk.style.width = duk.width * k + 'px'; duk.style.height = duk.height * k + 'px';
+  flytta(0, 0);
   if(skarm) skarm.passa_pekare();
+}
+// CSS-punkter per bildpunkt. Hela skrivbordet är det minsta som går att välja.
+const punkt = () => Math.max(matt().css, vy / dpr());
+// Flyttar vyn. Bara hela skärmpunkter, annars blir texten suddig.
+function flytta(dx, dy){
+  const r = yta.getBoundingClientRect(), k = punkt(), fore = px + ' ' + py;
+  px = Math.max(0, Math.min(px + dx, duk.width * k - r.width));
+  py = Math.max(0, Math.min(py + dy, duk.height * k - r.height));
+  const hel = (v) => Math.round(v * dpr()) / dpr();
+  duk.style.transform = px || py ? `translate(${-hel(px)}px,${-hel(py)}px)` : '';
+  return fore !== px + ' ' + py;
+}
+// Zoomar så att punkten (x, y) i fönstret ligger stilla.
+function zooma(ny, x, y){
+  const fore = punkt(), hela = matt().css * dpr();
+  vy = ny <= hela * 1.01 ? 0 : Math.min(4, ny);
+  localStorage.setItem('skarm-vy', vy);
+  const k = punkt() / fore;
+  px = (px + x) * k - x; py = (py + y) * k - y;
+  passa(); vyer();
 }
 new MutationObserver(passa).observe(duk, {attributes:true, attributeFilter:['width', 'height']});
 let mattid;
@@ -139,16 +169,109 @@ const obs = new ResizeObserver(andrad);
 try { obs.observe(yta, {box:'device-pixel-content-box'}); }
 catch(e){ obs.observe(yta); window.addEventListener('resize', () => andrad()); }
 
+// Musen vid kanten drar fram det som ligger utanför, fortare ju närmare kanten.
+let mus = null, drar = 0;
+function dra(nu){
+  const dt = Math.max(1, Math.min(50, nu - drar)) / 1000; drar = 0; // första rutan kan vara stämplad före händelsen
+  if(!mus) return;
+  const r = yta.getBoundingClientRect(), KANT = 32;
+  const fart = (v, langd) => { const d = v < KANT ? v - KANT : Math.max(0, v - langd + KANT);
+    return Math.sign(d) * 2400 * Math.min(1, Math.abs(d) / KANT) ** 2; };
+  if(!flytta(fart(mus.clientX - r.left, r.width) * dt, fart(mus.clientY - r.top, r.height) * dt)) return;
+  // Skrivbordet gled under en stilla mus: tala om var den står nu.
+  duk.dispatchEvent(new PointerEvent('pointermove', {clientX:mus.clientX, clientY:mus.clientY,
+    button:-1, buttons:mus.buttons, pointerId:mus.pointerId, pointerType:mus.pointerType}));
+  drar = nu; requestAnimationFrame(dra);
+}
+yta.addEventListener('pointerleave', () => { mus = null; });
+
+// Två fingrar som går isär eller ihop zoomar; går de åt samma håll rullar de.
+const fingrar = new Map(); let nyp = null;
+const par = () => { const [a, b] = [...fingrar.values()];
+  return {d:Math.hypot(a.x - b.x, a.y - b.y), x:(a.x + b.x) / 2, y:(a.y + b.y) / 2}; };
+for(const typ of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) yta.addEventListener(typ, (e) => {
+  if(e.pointerType !== 'touch'){
+    if(!e.isTrusted) return;
+    mus = e;
+    if(!drar){ drar = performance.now(); requestAnimationFrame(dra); }
+    return;
+  }
+  if(typ === 'pointerup' || typ === 'pointercancel'){ fingrar.delete(e.pointerId); if(!fingrar.size) nyp = null; return; }
+  if(typ === 'pointermove' && !fingrar.has(e.pointerId)) return;
+  fingrar.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if(typ === 'pointerdown'){ if(fingrar.size === 2) nyp = {...par(), lage:'?'}; return; }
+  if(nyp?.lage === '?' && fingrar.size === 2){
+    const p = par();
+    if(Math.abs(p.d - nyp.d) > 24) nyp = {...p, lage:'zoom'};
+    else if(Math.hypot(p.x - nyp.x, p.y - nyp.y) > 24) nyp.lage = 'rulla';
+  }
+  if(nyp?.lage !== 'zoom') return;
+  e.stopPropagation();
+  if(fingrar.size !== 2) return;
+  const p = par(), r = yta.getBoundingClientRect();
+  flytta(nyp.x - p.x, nyp.y - p.y);
+  zooma(punkt() * dpr() * p.d / nyp.d, p.x - r.left, p.y - r.top);
+  nyp = {...p, lage:'zoom'};
+}, true);
+
+// Nyp på en styrplatta kommer som Ctrl+hjul utan att Ctrl är nere.
+let ctrl = false;
+for(const typ of ['keydown', 'keyup']) window.addEventListener(typ, (e) => {
+  if(e.key === 'Control') ctrl = typ === 'keydown';
+  if(e.code !== 'KeyZ' || !e.ctrlKey || !e.altKey || e.getModifierState('AltGraph')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if(typ === 'keyup' || e.repeat) return;
+  const r = yta.getBoundingClientRect();
+  zooma(vy ? 0 : 1, mus ? mus.clientX - r.left : r.width / 2, mus ? mus.clientY - r.top : r.height / 2);
+}, true);
+window.addEventListener('blur', () => { ctrl = false; });
+yta.addEventListener('wheel', (e) => {
+  if(!e.ctrlKey || ctrl) return;
+  e.preventDefault(); e.stopPropagation();
+  const r = yta.getBoundingClientRect();
+  zooma(punkt() * dpr() * Math.exp(-e.deltaY / 100), e.clientX - r.left, e.clientY - r.top);
+}, {capture:true, passive:false});
+
+function vyer(){
+  const hela = matt().css * dpr(), val = [1, 1.5, 2].filter(z => z > hela * 1.01);
+  if(vy && !val.includes(vy)) val.push(vy);
+  const pr = (z) => Math.round(z * 100) + ' %';
+  $('vy').replaceChildren(new Option(hela < .99 ? `Visa hela (${pr(hela)})` : 'Visa hela', 0, false, !vy),
+    ...val.sort((a, b) => a - b).map(z => new Option(z === 1 ? 'Skarpt (100 %)' : `Zoom ${pr(z)}`, z, false, z === vy)));
+}
+$('vy').onchange = (e) => {
+  const r = yta.getBoundingClientRect();
+  zooma(Number(e.target.value), r.width / 2, r.height / 2);
+  if(vy) tips('För musen mot kanten för att se resten av skrivbordet.');
+  duk.focus();
+};
+
+function ytor(){
+  const {mest} = matt(1), val = [1, 1.25, 1.5, 2, 3].filter(y => y === 1 || y <= mest + .001);
+  if(mest > val.at(-1) + .1) val.push(9);
+  const vald = val.includes(ytan) ? ytan : val.at(-1); // fönstret kan ha vuxit
+  $('skarmyta').replaceChildren(...val.map(y => { const m = matt(y);
+    return new Option(`${y === 1 ? 'Som fönstret' : y === 9 ? 'Största' : String(y).replace('.', ',') + '×'} · ${m.b} × ${m.h}`, y, false, y === vald); }));
+}
+$('skarmyta').onchange = (e) => {
+  ytan = Number(e.target.value); localStorage.setItem('skarm-yta', ytan);
+  vy = 0; localStorage.setItem('skarm-vy', 0); // börja med att visa allt
+  passa(); storlekar();
+  if(ansluten) skarm.storlek(...onskat());
+  duk.focus();
+};
+
 // Bara storlekar som blir skarpa. Mindre än normalt kräver en tätare skärm.
 function storlekar(){
   const val = [50, 75, 100, 125, 150, 175, 200].filter(z => z === 100 || dpr() * z >= 100);
   if(!val.includes(zoom)) zoom = 100;
-  const r = yta.getBoundingClientRect(), k = dpr();
+  const r = yta.getBoundingClientRect(), m = matt(), k = 1 / m.css;
   $('storlek').replaceChildren(...val.map(z => {
-    const o = new Option(`Storlek ${z} %`, z, false, z === zoom);
+    const o = new Option(`Text ${z} %`, z, false, z === zoom);
     o.disabled = z > 100 && !ryms(r.width * k - 16, r.height * k - 16, skalan(z)); // fönstret är för litet
     return o;
   }));
+  ytor(); vyer();
 }
 storlekar();
 $('storlek').onchange = (e) => {
