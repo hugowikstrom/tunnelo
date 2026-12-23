@@ -13,6 +13,8 @@ pub struct Rutor {
     minne: RefCell<Mottagare>,
     /// Stillbild som väntar på att videobilden den hör till ska ritas.
     vantar: RefCell<Option<(u32, Vec<u16>)>>,
+    /// Vad duken visar, som `Mottagare::innehall`. Tomt efter en videobild.
+    malat: RefCell<Vec<u64>>,
 }
 
 impl Rutor {
@@ -20,6 +22,9 @@ impl Rutor {
     pub fn lage(&self) -> (u32, u32) {
         let m = self.minne.borrow();
         (m.id, m.serie)
+    }
+    pub fn duken_andrad(&self) {
+        self.malat.borrow_mut().clear();
     }
     pub fn glom_vantande(&self) {
         *self.vantar.borrow_mut() = None;
@@ -51,21 +56,26 @@ impl Rutor {
             return;
         }
         if forbi == 0 {
-            if let Err(e) = self.mala(a, karta) {
-                console::warn_2(&"skarm: rutor".into(), &e);
+            match self.mala(a, karta) {
+                Ok(()) => a.bilder.set(a.bilder.get() + 1),
+                Err(e) => console::warn_2(&"skarm: rutor".into(), &e),
             }
         }
         *v = None;
     }
 
-    /// Målar kända rutor, en rad av rutor i taget.
+    /// Målar kända rutor som inte redan syns, en rad av rutor i taget.
     fn mala(&self, a: &App, karta: &[u16]) -> Result<(), JsValue> {
         let m = self.minne.borrow();
         let bild = &m.bild;
         if (a.canvas.width() as usize, a.canvas.height() as usize) != (bild.b, bild.h) {
             return Ok(());
         }
-        for (rad, rutor) in karta.chunks(bild.kolumner()).enumerate() {
+        let ska = m.innehall();
+        let mut malat = self.malat.borrow_mut();
+        malat.resize(ska.len(), 0);
+        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && malat[i] != ska[i]).collect();
+        for (rad, rutor) in nya.chunks(bild.kolumner()).enumerate().filter(|(_, r)| r.contains(&true)) {
             let y = rad * RUTA;
             let h = RUTA.min(bild.h - y);
             let px = &bild.px[y * bild.b..(y + h) * bild.b];
@@ -75,7 +85,7 @@ impl Rutor {
             let data = ImageData::new_with_u8_clamped_array_and_sh(Clamped(byte), bild.b as u32, h as u32)?;
             let mut i = 0;
             while i < rutor.len() {
-                let j = i + rutor[i..].iter().take_while(|p| **p != TOM).count();
+                let j = i + rutor[i..].iter().take_while(|p| **p).count();
                 if j > i {
                     let (x, b) = ((i * RUTA) as i32, ((j - i) * RUTA) as i32);
                     a.ctx.put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
@@ -85,6 +95,7 @@ impl Rutor {
                 i = j + 1;
             }
         }
+        (0..ska.len()).filter(|&i| nya[i]).for_each(|i| malat[i] = ska[i]);
         Ok(())
     }
 }

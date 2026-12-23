@@ -176,6 +176,7 @@ impl App {
         let nr = f.timestamp() as u32;
         self.matt(f.display_width(), f.display_height());
         let _ = self.ctx.draw_image_with_video_frame(f, 0.0, 0.0);
+        self.rutor.duken_andrad();
         self.ritad.set(nr);
         self.rutor.efter_video(self);
         if self.vantar_forsta.replace(false) {

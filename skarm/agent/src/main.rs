@@ -148,8 +148,8 @@ fn main() -> Result<(), Fel> {
                     }
                     let (r, kbit, rtt) = s.lage();
                     eprintln!(
-                        "klient {id} klar efter {} s: {} bilder, video {} kB, stillbild {} kB, {kbit} kbit/s, kvitto {} ms",
-                        start.elapsed().as_secs(), r.bilder - fore.bilder, (r.byte - fore.byte) / 1000, (r.still - fore.still) / 1000, rtt.as_millis()
+                        "klient {id} klar efter {} s: {} videobilder, {} rutbilder, video {} kB, stillbild {} kB, {kbit} kbit/s, kvitto {} ms",
+                        start.elapsed().as_secs(), r.bilder - fore.bilder, r.direkt - fore.direkt, (r.byte - fore.byte) / 1000, (r.still - fore.still) / 1000, rtt.as_millis()
                     );
                 });
             }

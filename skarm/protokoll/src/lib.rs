@@ -9,7 +9,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.

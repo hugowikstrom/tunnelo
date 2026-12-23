@@ -6,10 +6,12 @@
 //!
 //! 1. antal `nya` och rutor i `karta` (u16, u16)
 //! 2. nya: `(plats | FOLJER, x | FORM, y)`. x = TOM: hela rutan kommer i
-//!    punkterna. Annars kopieras den från x,y i förra bilden, och med FORM byts
-//!    sedan de punkter som masken pekar ut
-//! 3. karta: en plats per skärmruta, TOM = inte känd än
-//! 4. masker, en bit per punkt, för rutor med FORM
+//!    punkterna. Annars kopieras den från x,y i förra bilden. Med FORM på x byts
+//!    sedan punkterna i en mask. Med FORM på y tas de först från ett andra
+//!    ställe, och bara de i en andra mask kommer som punkter
+//! 3. karta: en plats per skärmruta, TOM = inte känd än. Sedan x,y för de andra
+//!    ställena
+//! 4. masker, en bit per punkt: första och eventuell andra för varje ruta
 //! 5. punkter som RGB. Rutor med FOLJER sitter till höger om föregående nya
 //!    ruta med punkter, och skickas rad för rad tillsammans med den
 
@@ -73,8 +75,11 @@ pub struct Mottagare {
     pub id: u32,
     pub serie: u32,
     zstd: Option<Decoder<'static>>,
-    forrad: Vec<Option<Box<Bitar>>>,
+    /// Rutan och numret på meddelandet som fyllde platsen.
+    forrad: Vec<Option<(u32, Box<Bitar>)>>,
     pub bild: Ram,
+    /// Vad `bild` består av, se `innehall`.
+    visar: Vec<u64>,
 }
 
 impl Mottagare {
@@ -92,7 +97,7 @@ impl Mottagare {
         if id != self.id && serie == 1 {
             let mut z = Decoder::new().map_err(|e| e.to_string())?;
             z.set_parameter(DParameter::WindowLogMax(FONSTER)).map_err(|e| e.to_string())?;
-            *self = Mottagare { id, serie: 0, zstd: Some(z), forrad: vec![None; PLATSER], bild: Ram::default() };
+            *self = Mottagare { id, serie: 0, zstd: Some(z), forrad: vec![None; PLATSER], bild: Ram::default(), visar: Vec::new() };
         }
         if id != self.id || serie != self.serie + 1 {
             return Err(format!("väntade nummer {}, fick {serie}", self.serie + 1));
@@ -103,35 +108,45 @@ impl Mottagare {
         self.serie = serie;
         if (self.bild.b, self.bild.h) != (b, h) {
             self.bild = Ram::svart(b, h);
+            self.visar = vec![0; self.bild.antal()];
         }
         let ut = self.packa_upp(langd, data)?;
         let mut l = crate::Las(&ut);
-        let (nya, karta) = (|| {
+        let (nya, karta, andra) = (|| {
             let (n, k) = (l.u16()? as usize, l.u16()? as usize);
-            Some((l.u16n(n * 3)?, l.u16n(k)?))
+            let nya = l.u16n(n * 3)?;
+            let andra = nya.chunks_exact(3).filter(|n| n[1] != TOM && n[2] & FORM != 0).count();
+            Some((nya, l.u16n(k)?, l.u16n(andra * 2)?))
         })()
         .ok_or("avhugget")?;
         if karta.len() != self.bild.antal() {
             return Err("fel antal rutor".into());
         }
         // Rutorna byggs klart först: kopior läser ur den förra bilden.
-        let mut masker = Vec::new();
-        let mut rutor: Vec<(usize, Box<Bitar>, Option<Option<usize>>)> = Vec::new();
+        let mut andra = andra.chunks_exact(2);
+        let mut rutor: Vec<(usize, Box<Bitar>, Option<Option<&[u8]>>)> = Vec::new();
+        let mut tva: Bitar = [0; RUTA * RUTA];
         for n in nya.chunks_exact(3) {
             let mut bit = Box::new([SVART; RUTA * RUTA]);
             let med = if n[1] == TOM {
                 Some(None)
             } else {
-                self.bild.ruta((n[1] & !FORM) as usize, n[2] as usize, &mut bit);
-                (n[1] & FORM != 0).then(|| {
-                    masker.push(());
-                    Some(masker.len() - 1)
-                })
+                self.bild.ruta((n[1] & !FORM) as usize, (n[2] & !FORM) as usize, &mut bit);
+                if n[1] & FORM == 0 {
+                    None
+                } else {
+                    let mut mask = l.ta(MASK).ok_or("avhugget")?;
+                    if n[2] & FORM != 0 {
+                        let fran = andra.next().ok_or("avhugget")?;
+                        self.bild.ruta(fran[0] as usize, fran[1] as usize, &mut tva);
+                        (0..RUTA * RUTA).filter(|&p| i_mask(mask, p)).for_each(|p| bit[p] = tva[p]);
+                        mask = l.ta(MASK).ok_or("avhugget")?;
+                    }
+                    Some(Some(mask))
+                }
             };
             rutor.push(((n[0] & !FOLJER) as usize, bit, med));
         }
-        let masker = l.ta(masker.len() * MASK).ok_or("avhugget")?;
-        let mask = |m: Option<usize>| m.map(|m| &masker[m * MASK..(m + 1) * MASK]);
         let med: Vec<usize> = (0..rutor.len()).filter(|&i| rutor[i].2.is_some()).collect();
         let mut i = 0;
         while i < med.len() {
@@ -142,7 +157,7 @@ impl Mottagare {
             for rad in 0..RUTA {
                 for &k in &med[i..j] {
                     let (_, bit, m) = &mut rutor[k];
-                    let m = mask(m.unwrap());
+                    let m = m.unwrap();
                     for p in rad * RUTA..(rad + 1) * RUTA {
                         if m.is_none_or(|m| i_mask(m, p)) {
                             let c = l.ta(3).ok_or("avhugget")?;
@@ -154,14 +169,23 @@ impl Mottagare {
             i = j;
         }
         for (plats, bit, _) in rutor {
-            *self.forrad.get_mut(plats).ok_or("okänd plats")? = Some(bit);
+            *self.forrad.get_mut(plats).ok_or("okänd plats")? = Some((serie, bit));
         }
         let kol = self.bild.kolumner();
         for (i, k) in karta.iter().enumerate().filter(|(_, k)| **k != TOM) {
-            let bit = self.forrad.get(*k as usize).and_then(|b| b.as_ref()).ok_or("tom plats")?;
-            self.bild.lagg(i % kol * RUTA, i / kol * RUTA, bit);
+            let (nr, bit) = self.forrad.get(*k as usize).and_then(|b| b.as_ref()).ok_or("tom plats")?;
+            let nu = (*nr as u64) << 16 | *k as u64;
+            if self.visar[i] != nu {
+                self.visar[i] = nu;
+                self.bild.lagg(i % kol * RUTA, i / kol * RUTA, bit);
+            }
         }
         Ok(karta)
+    }
+
+    /// Ett tal per skärmruta som ändras när innehållet gör det. 0 = okänt.
+    pub fn innehall(&self) -> &[u64] {
+        &self.visar
     }
 
     fn packa_upp(&mut self, langd: usize, data: &[u8]) -> Result<Vec<u8>, String> {
