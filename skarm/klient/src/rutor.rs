@@ -2,7 +2,7 @@
 //! se `protokoll::rutor`.
 
 use crate::App;
-use protokoll::rutor::{summa, Mottagare, LITET, RUTA, STORT, TOM};
+use protokoll::rutor::{summa, Mottagare, FILM, LITET, RUTA, STORT};
 use protokoll::{matt, FranKlient, TillKlient};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{prelude::*, Clamped};
@@ -11,12 +11,10 @@ use web_sys::*;
 #[derive(Default)]
 pub struct Rutor {
     minne: RefCell<Mottagare>,
-    /// Stillbild som väntar på att videobilden den hör till ska ritas.
-    vantar: RefCell<Option<(u32, Vec<u16>)>>,
-    /// Vad duken visar, som `Mottagare::innehall`. Tomt efter en videobild.
+    /// Där film ska synas: x, y, bredd och höjd.
+    film: RefCell<Vec<[f64; 4]>>,
+    /// Vad duken visar, som `Mottagare::innehall`. 0 är okänt eller film.
     malat: RefCell<Vec<u64>>,
-    /// Kontrollsumma som väntar på samma videobild.
-    facit: Cell<Option<(u32, u64)>>,
     /// Webbläsaren lämnar inte ut dukens riktiga punkter (skydd mot spårning).
     blind: Cell<bool>,
     /// Omtagningar i rad som inte hjälpt.
@@ -36,14 +34,18 @@ impl Rutor {
     pub fn duken_andrad(&self) {
         self.malat.borrow_mut().clear();
     }
-    pub fn glom_vantande(&self) {
-        *self.vantar.borrow_mut() = None;
-        self.facit.set(None);
+
+    /// Ritar videobilden där det spelas film. Falskt om det inte gör det.
+    pub fn rita_film(&self, ctx: &CanvasRenderingContext2d, f: &VideoFrame) -> bool {
+        for &[x, y, b, h] in self.film.borrow().iter() {
+            let _ = ctx.draw_image_with_video_frame_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(f, x, y, b, h, x, y, b, h);
+        }
+        !self.film.borrow().is_empty()
     }
 
     /// Agentens kontrollsumma för hela bilden. Först jämförs minnet och sedan
     /// det som faktiskt ligger på duken.
-    pub fn facit(&self, a: &App, efter: u32, lage: (u32, u32), ska: u64) {
+    pub fn facit(&self, a: &App, lage: (u32, u32), ska: u64) {
         if lage != self.lage() {
             return; // minnet är redan på väg att bytas
         }
@@ -57,15 +59,16 @@ impl Rutor {
             return;
         }
         self.omtag.set(0);
-        self.facit.set(Some((efter, ska)));
-        self.efter_video(a);
+        if let Err(e) = self.granska_duken(a, ska) {
+            console::warn_2(&"skarm: granska".into(), &e);
+        }
     }
 
     /// När webbläsaren kan ha tappat duken: fliken visas igen, eller
     /// grafikkortet startade om.
     pub fn kontrollera(&self, a: &App) {
-        // Tomt: duken visar en videobild, och den skarpa är på väg.
-        if self.malat.borrow().is_empty() || self.malat.borrow().contains(&0) || self.vantar.borrow().is_some() {
+        // Allt är inte framme än, eller så spelas det film.
+        if self.malat.borrow().is_empty() || self.malat.borrow().contains(&0) {
             return;
         }
         let ska = summa(&self.minne.borrow().bild.px);
@@ -94,13 +97,24 @@ impl Rutor {
     }
 
     pub fn ta(&self, a: &App, m: TillKlient) {
-        let TillKlient::Rutor { efter, id, serie, bredd, hojd, langd, data } = m else { return };
+        let TillKlient::Rutor { id, serie, bredd, hojd, langd, foto, data } = m else { return };
         let borjan = crate::nu();
-        let r = self.minne.borrow_mut().ta(id, serie, bredd as usize, hojd as usize, langd as usize, &data);
+        let r = self.minne.borrow_mut().ta(id, serie, bredd as usize, hojd as usize, langd as usize, &foto, &data);
         match r {
             Ok(karta) => {
-                *self.vantar.borrow_mut() = Some((efter, karta));
-                self.efter_video(a);
+                if a.matt(bredd as u32, hojd as u32) {
+                    self.duken_andrad();
+                }
+                match self.mala(a, &karta) {
+                    Ok(()) => {
+                        a.bilder.set(a.bilder.get() + 1);
+                        a.svarat();
+                        if a.vantar_forsta.replace(false) {
+                            a.beratta("bild", "");
+                        }
+                    }
+                    Err(e) => console::warn_2(&"skarm: rutor".into(), &e),
+                }
                 a.mat(matt::MALA, crate::nu() - borjan);
             }
             Err(e) => {
@@ -111,45 +125,14 @@ impl Rutor {
         a.skicka(FranKlient::RutKvitto);
     }
 
-    /// Visar den väntande stillbilden om videon hunnit fram till den. Har
-    /// videon gått förbi är den för gammal.
-    pub fn efter_video(&self, a: &App) {
-        let Some(ritad) = a.ritad.get() else { return };
-        let forbi = |efter: u32| ritad.wrapping_sub(efter) as i32;
-        let mut v = self.vantar.borrow_mut();
-        if let Some((efter, karta)) = v.as_ref().filter(|v| forbi(v.0) >= 0) {
-            if forbi(*efter) == 0 {
-                match self.mala(a, karta) {
-                    Ok(()) => {
-                        a.bilder.set(a.bilder.get() + 1);
-                        a.svarat();
-                    }
-                    Err(e) => console::warn_2(&"skarm: rutor".into(), &e),
-                }
-            }
-            *v = None;
-        }
-        if let Some((efter, ska)) = self.facit.get().filter(|f| forbi(f.0) >= 0) {
-            self.facit.set(None);
-            if forbi(efter) == 0 {
-                if let Err(e) = self.granska_duken(a, ska) {
-                    console::warn_2(&"skarm: granska".into(), &e);
-                }
-            }
-        }
-    }
-
     /// Målar kända rutor som inte redan syns, en rad av rutor i taget.
     fn mala(&self, a: &App, karta: &[u16]) -> Result<(), JsValue> {
         let m = self.minne.borrow();
         let bild = &m.bild;
-        if (a.canvas.width() as usize, a.canvas.height() as usize) != (bild.b, bild.h) {
-            return Ok(());
-        }
         let ska = m.innehall();
         let mut malat = self.malat.borrow_mut();
         malat.resize(ska.len(), 0);
-        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && malat[i] != ska[i]).collect();
+        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] < FILM && malat[i] != ska[i]).collect();
         for (rad, rutor) in nya.chunks(bild.kolumner()).enumerate().filter(|(_, r)| r.contains(&true)) {
             let y = rad * RUTA;
             let h = RUTA.min(bild.h - y);
@@ -170,7 +153,21 @@ impl Rutor {
                 i = j + 1;
             }
         }
-        (0..ska.len()).filter(|&i| nya[i]).for_each(|i| malat[i] = ska[i]);
+        let mut film: Vec<[f64; 4]> = Vec::new();
+        for (i, k) in karta.iter().enumerate() {
+            if *k == FILM {
+                malat[i] = 0;
+                let (x, y) = ((i % bild.kolumner() * RUTA) as f64, (i / bild.kolumner() * RUTA) as f64);
+                let (b, h) = ((bild.b as f64 - x).min(RUTA as f64), (bild.h as f64 - y).min(RUTA as f64));
+                match film.last_mut().filter(|f| f[1] == y && f[0] + f[2] == x) {
+                    Some(f) => f[2] += b,
+                    None => film.push([x, y, b, h]),
+                }
+            } else if nya[i] {
+                malat[i] = ska[i];
+            }
+        }
+        *self.film.borrow_mut() = film;
         Ok(())
     }
 }

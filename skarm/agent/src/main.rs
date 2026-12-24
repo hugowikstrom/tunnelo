@@ -134,6 +134,10 @@ fn main() -> Result<(), Fel> {
             anpassa(&t, &m, 1920, 1080, 100);
             let katalog = std::env::var("XDG_RUNTIME_DIR")?;
             let bana = std::env::var("TUNNELO_SKARM_SOCKET").unwrap_or(format!("{katalog}/tunnelo-skarm.sock"));
+            // Kör redan en agent ska den få vara i fred.
+            if UnixStream::connect(&bana).is_ok() {
+                return Err(format!("en annan agent lyssnar redan på {bana}").into());
+            }
             let _ = std::fs::remove_file(&bana);
             let l = UnixListener::bind(&bana)?;
             std::fs::set_permissions(&bana, std::fs::Permissions::from_mode(0o600))?;
@@ -152,8 +156,8 @@ fn main() -> Result<(), Fel> {
                     }
                     let (r, kbit, rtt) = s.lage();
                     eprintln!(
-                        "klient {id} klar efter {} s: {} videobilder, {} rutbilder, video {} kB, stillbild {} kB, {kbit} kbit/s, kvitto {} ms",
-                        start.elapsed().as_secs(), r.bilder - fore.bilder, r.direkt - fore.direkt, (r.byte - fore.byte) / 1000, (r.still - fore.still) / 1000, rtt.as_millis()
+                        "klient {id} klar efter {} s: {} skarpa bilder, {} filmbilder, rutor {} kB, film {} kB, {kbit} kbit/s, kvitto {} ms",
+                        start.elapsed().as_secs(), r.skarpa - fore.skarpa, r.bilder - fore.bilder, (r.still - fore.still) / 1000, (r.byte - fore.byte) / 1000, rtt.as_millis()
                     );
                 });
             }

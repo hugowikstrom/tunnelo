@@ -55,6 +55,11 @@ pub struct Sekund {
     pub rutor: [u32; 5],
     /// Rutor som förrådet hunnit glömma när de behövdes igen.
     pub glomda: u32,
+    /// Fotorutor och deras byte (ingår i `rut_byte`), och filmrutor.
+    pub foto: [u64; 2],
+    pub film: u32,
+    /// Hur många nya rutor sedan det som behövdes igen låg, se `rutor::BEHOV`.
+    pub behov: [u32; 6],
     tider: [Hist; 8],
 }
 
@@ -62,7 +67,7 @@ impl Default for Sekund {
     fn default() -> Self {
         Sekund {
             fangade: 0, hoppade: 0, nya: 0, ra: 0, video: 0, video_byte: 0, nycklar: 0, rutmedd: 0, rut_byte: 0, rut_upp: 0,
-            rutor: [0; 5], glomda: 0, tider: [Hist([0; FACK]); 8],
+            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], tider: [Hist([0; FACK]); 8],
         }
     }
 }
@@ -74,8 +79,9 @@ pub struct Lage {
     pub matt: (u16, u16),
     pub kbit: u32,
     pub lina: u32,
-    /// Rutminnet: använda platser, alla platser, byte i ordboken och dess tak.
-    pub minne: [u64; 4],
+    /// Rutminnet: använda platser, alla platser, byte i ordboken, dess tak,
+    /// byte i förrådet och dess tak.
+    pub minne: [u64; 6],
 }
 
 impl Sekund {
@@ -95,9 +101,9 @@ impl Sekund {
     fn rad(&self, nu: u64, l: &Lage) -> String {
         let mut s = format!(
             "{{\"t\":{nu},\"start\":{},\"matt\":[{},{}],\"kbit\":{},\"lina\":{},\"minne\":{:?},\"fangade\":{},\"hoppade\":{},\"nya\":{},\
-             \"ra\":{},\"video\":{},\"video_byte\":{},\"nycklar\":{},\"rutmedd\":{},\"rut_byte\":{},\"rut_upp\":{},\"rutor\":{:?},\"glomda\":{},\"tider\":{{",
+             \"ra\":{},\"video\":{},\"video_byte\":{},\"nycklar\":{},\"rutmedd\":{},\"rut_byte\":{},\"rut_upp\":{},\"rutor\":{:?},\"glomda\":{},\"foto\":{:?},\"film\":{},\"behov\":{:?},\"tider\":{{",
             l.start, l.matt.0, l.matt.1, l.kbit, l.lina, l.minne, self.fangade, self.hoppade, self.nya, self.ra, self.video,
-            self.video_byte, self.nycklar, self.rutmedd, self.rut_byte, self.rut_upp, self.rutor, self.glomda
+            self.video_byte, self.nycklar, self.rutmedd, self.rut_byte, self.rut_upp, self.rutor, self.glomda, self.foto, self.film, self.behov
         );
         let mut komma = "";
         for (n, h) in NAMN.iter().zip(&self.tider).filter(|(_, h)| h.0.iter().any(|v| *v > 0)) {

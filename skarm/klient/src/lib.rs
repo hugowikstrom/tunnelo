@@ -1,7 +1,7 @@
 //! Webbläsarens halva av skrivbordet.
 //!
-//! Tar emot H.264 över websocket, avkodar med webbläsarens egen WebCodecs och
-//! ritar på en canvas. Skickar tillbaka tangenter och mus. Sidans JavaScript
+//! Tar emot förlustfria rutor, och H.264 där det spelas film, och ritar på en
+//! canvas. Skickar tillbaka tangenter och mus. Sidans JavaScript
 //! sköter bara menyn och inloggningen.
 
 mod ljud;
@@ -30,8 +30,6 @@ struct App {
     vantar_nyckel: Cell<bool>,
     vantar_forsta: Cell<bool>,
     rutor: rutor::Rutor,
-    /// Senaste videobilden på duken i den här anslutningen.
-    ritad: Cell<Option<u32>>,
     bilder: Cell<u32>,
     byte: Cell<f64>,
     senast_hord: Cell<f64>,
@@ -99,8 +97,7 @@ impl App {
         self.byte.set(self.byte.get() + b.len() as f64);
         match TillKlient::avkoda(b) {
             Some(TillKlient::Strom { bredd, hojd }) => {
-                // Canvasen töms när storleken sätts. Vänta till första bilden,
-                // så syns ingen svart blinkning.
+                // Canvasen töms när storleken sätts. Vänta till första rutorna.
                 self.vantar_nyckel.set(true);
                 self.avkodare.replace(None).map(|a| a.close());
                 let _ = (bredd, hojd);
@@ -112,7 +109,7 @@ impl App {
                 }
             }
             Some(m @ TillKlient::Rutor { .. }) => self.rutor.ta(self, m),
-            Some(TillKlient::Facit { efter, id, serie, summa }) => self.rutor.facit(self, efter, (id, serie), summa),
+            Some(TillKlient::Facit { id, serie, summa }) => self.rutor.facit(self, (id, serie), summa),
             Some(TillKlient::Ljud(d)) => {
                 if let Some(l) = &*self.ljud.borrow() {
                     l.paket(&d);
@@ -201,30 +198,28 @@ impl App {
         Ok(d)
     }
 
-    fn matt(&self, b: u32, h: u32) {
-        if (self.canvas.width(), self.canvas.height()) != (b, h) {
+    /// Ger duken rätt storlek. Sant om den byttes, och då är den tom.
+    fn matt(&self, b: u32, h: u32) -> bool {
+        let ny = (self.canvas.width(), self.canvas.height()) != (b, h);
+        if ny {
             self.canvas.set_width(b);
             self.canvas.set_height(h);
         }
+        ny
     }
 
     fn rita(&self, f: &VideoFrame) {
         let nr = f.timestamp() as u32;
-        self.matt(f.display_width(), f.display_height());
-        let _ = self.ctx.draw_image_with_video_frame(f, 0.0, 0.0);
+        let synlig = (f.display_width(), f.display_height()) == (self.canvas.width(), self.canvas.height()) && self.rutor.rita_film(&self.ctx, f);
         let borjan = self.pa_vag.borrow().iter().rev().find(|p| p.0 == nr).map(|p| p.1);
         if let Some(t) = borjan {
             self.pa_vag.borrow_mut().retain(|p| p.0.wrapping_sub(nr) as i32 > 0);
             self.mat(matt::AVKODA, nu() - t);
         }
-        self.svarat();
-        self.rutor.duken_andrad();
-        self.ritad.set(Some(nr));
-        self.rutor.efter_video(self);
-        if self.vantar_forsta.replace(false) {
-            self.beratta("bild", "");
+        if synlig {
+            self.svarat();
+            self.bilder.set(self.bilder.get() + 1);
         }
-        self.bilder.set(self.bilder.get() + 1);
         self.skicka(FranKlient::Kvitto(nr));
     }
 
@@ -445,7 +440,6 @@ impl Skarm {
             prov: Default::default(),
             pa_vag: Default::default(),
             tryckt: Cell::new(None),
-            ritad: Cell::new(None),
             bilder: Cell::new(0),
             byte: Cell::new(0.0),
             senast_hord: Cell::new(0.0),
@@ -504,9 +498,8 @@ impl Skarm {
         let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| {
             let (bredd, hojd, skala100) = a.onskad.get();
             // Agenten kan ha startat om och räknar då bilderna från noll.
-            a.ritad.set(None);
             a.pa_vag.borrow_mut().clear();
-            a.rutor.glom_vantande();
+            a.rutor.duken_andrad();
             a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage(), stort: a.stort });
             a.beratta("ansluten", "");
         });

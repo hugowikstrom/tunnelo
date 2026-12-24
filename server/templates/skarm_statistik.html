@@ -66,6 +66,7 @@
     <section class="kort"><h2>Var tiden går</h2><p>Median per steg. Inom parentes: 95 av 100 är snabbare än så.</p><div id="steg"></div></section>
     <section class="kort"><h2>Så mycket mindre blev det</h2><p>Okomprimerad bild delat med skickad data</p><svg id="g-kvot" tabindex="0" role="img" aria-label="Komprimering över tid"></svg></section>
     <section class="kort"><h2>Vad varje del sparar</h2><p id="spar-text"></p><div id="spar"></div></section>
+    <section class="kort"><h2>Så stort minne behövs</h2><p id="behov-text"></p><div id="behov"></div></section>
     <section class="kort"><h2>Minnet</h2><p>Det webbläsaren har kvar och som inte behöver skickas igen</p><div id="minne"></div></section>
   </div>
   <details class="kort"><summary>Visa som tabell</summary><div class="rulla"><table id="tabell"></table></div></details>
@@ -159,15 +160,15 @@ function rita(){
     ruta('Komprimering', ganger(kvot(a)), `${byte(a.ra)} blev ${byte(skickat(a))}`),
     ruta('Skärmbilder', tal(a.nya), `${tal(a.fangade ? 100 * a.hoppade / a.fangade : 0, 1)} % hoppades över`));
   graf($('g-data'), [
-    {namn:'Video', farg:'var(--s1)', v:x => x.video_byte * 8e-6 / x.sek, text:v => tal(v, 2) + ' Mbit/s'},
+    {namn:'Film', farg:'var(--s1)', v:x => x.video_byte * 8e-6 / x.sek, text:v => tal(v, 2) + ' Mbit/s'},
     {namn:'Skarpa rutor', farg:'var(--s2)', v:x => x.rut_byte * 8e-6 / x.sek, text:v => tal(v, 2) + ' Mbit/s'}], true);
   graf($('g-tid'), [
     {namn:'Svar på tryck', farg:'var(--s1)', v:x => median(x, 'svar'), text:ms},
-    {namn:'Videobild fram och kvitterad', farg:'var(--s2)', v:x => median(x, 'video'), text:ms},
+    {namn:'Bild fram och kvitterad', farg:'var(--s2)', v:x => median(x, 'rutor'), text:ms},
     {namn:'Nätet', farg:'var(--s3)', v:x => median(x, 'nat'), text:ms}], false);
   graf($('g-kvot'), [{namn:'mindre', farg:'var(--s1)', v:kvot, text:ganger}], false, true);
 
-  const delar = [['Nätet, tur och retur','nat','Ping mellan webbläsaren och servern'],['Koda video','kod','Grafikkortet i servern'],['Avkoda och rita video','avkoda','I webbläsaren'],
+  const delar = [['Nätet, tur och retur','nat','Ping mellan webbläsaren och servern'],['Koda film','kod','Grafikkortet i servern'],['Avkoda och rita film','avkoda','I webbläsaren'],
     ['Räkna ut rutor','rakna','I servern'],['Packa upp och måla rutor','mala','I webbläsaren'],['Rutor fram och kvitterade','rutor','Nätet och målningen tillsammans']];
   const langst = Math.max(...delar.map(x => t(x[1]) || 0), 1);
   $('steg').replaceChildren(...delar.map(([n, k, tips]) => stapel(n, (t(k) || 0) / langst, ms(t(k)), t(k) == null ? '' : `(${ms(t(k, 1))})`, false, tips)));
@@ -180,14 +181,21 @@ function rita(){
     stapel('Flyttade', flytt / andrade, tal(100 * flytt / andrade, 1) + ' %', '', false, 'Kopieras inom bilden'),
     stapel('Delvis ändrade', lika / andrade, tal(100 * lika / andrade, 1) + ' %', '', false, 'Bara punkterna som skiljer skickas'),
     stapel('Helt nya', nya / andrade, tal(100 * nya / andrade, 1) + ' %', '', false, 'Alla punkter skickas'),
+    ...(a.foto[0] ? [stapel('därav foton', a.foto[0] / andrade, tal(100 * a.foto[0] / andrade, 1) + ' %', '', false, 'Packas som PNG, utan förlust: ' + byte(a.foto[1]))] : []),
     el('hr', {style:'border:0;border-top:1px solid var(--linje);margin:.7rem 0'}),
     stapel('Rutorna i original', 1, byte(full)),
     stapel('Efter återanvändning', a.rut_upp / full, byte(a.rut_upp)),
     stapel('Efter packning', a.rut_byte / full, byte(a.rut_byte))] : []));
 
-  const [anv, platser, fyllt, tak] = d.nu.minne;
+  // Hur långt tillbaka låg det som behövdes igen?
+  const igen = a.behov.reduce((x, y) => x + y, 0), G = ['4 096','16 384','32 768','65 536','131 072'];
+  let hittills = 0;
+  $('behov-text').textContent = igen ? `${tal(igen)} gånger behövdes en ruta som lämnat skärmen. Så många nya rutor hade kommit emellan:` : 'Ingen ruta har behövts igen än.';
+  $('behov').replaceChildren(...(igen ? a.behov.map((v, i) => stapel(i < 5 ? `högst ${G[i]}` : 'fler än så', (hittills += v) / igen, tal(100 * hittills / igen, 1) + ' %', '', true, i < 5 ? `Så stor andel hade ett förråd på ${G[i]} rutor klarat` : '')) : []));
+  const [anv, platser, fyllt, tak, lager, lagertak] = d.nu.minne;
   $('minne').replaceChildren(...(platser ? [
     stapel('Rutor i förrådet', anv / platser, tal(anv), `av ${tal(platser)}`, true),
+    ...(lagertak ? [stapel('Rutornas storlek', lager / lagertak, tal(lager / 2 ** 20), `av ${tal(lagertak / 2 ** 20)} MB`, true)] : []),
     stapel('Packningens minne', fyllt / tak, tal(fyllt / 2 ** 20), `av ${tal(tak / 2 ** 20)} MB`, true),
     el('p', {textContent:a.glomda > andrade / 100 ? `${tal(100 * a.glomda / andrade)} % av de ändrade rutorna hade funnits i förrådet men hunnit glömmas. Ett större förråd hade sparat dem.` : `${a.glomda ? tal(a.glomda) + ' rutor' : 'Ingen ruta'} hade hunnit glömmas när ${a.glomda ? 'de' : 'den'} behövdes igen. Förrådet räcker.`, style:'color:var(--dim);font-size:.86rem;margin:.7rem 0 0'})] : [el('p', {textContent:'Tomt än så länge.'})]));
 
@@ -195,8 +203,8 @@ function rita(){
 }
 
 function tabell(){
-  const kol = [['Tid', x => klocka(x.t, true)],['Skärmbilder', x => tal(x.nya)],['Video', x => byte(x.video_byte)],['Rutor', x => byte(x.rut_byte)],['Okomprimerat', x => byte(x.ra)],
-    ['Komprimering', x => ganger(kvot(x))],['Svar', x => ms(median(x, 'svar'))],['Nät', x => ms(median(x, 'nat'))],['Videobild', x => ms(median(x, 'video'))],['Rutor fram', x => ms(median(x, 'rutor'))]];
+  const kol = [['Tid', x => klocka(x.t, true)],['Skärmbilder', x => tal(x.nya)],['Film', x => byte(x.video_byte)],['Rutor', x => byte(x.rut_byte)],['Okomprimerat', x => byte(x.ra)],
+    ['Komprimering', x => ganger(kvot(x))],['Svar', x => ms(median(x, 'svar'))],['Nät', x => ms(median(x, 'nat'))],['Filmbild', x => ms(median(x, 'video'))],['Rutor fram', x => ms(median(x, 'rutor'))]];
   $('tabell').replaceChildren(el('thead', {}, el('tr', {}, ...kol.map(k => el('th', {textContent:k[0]})))),
     el('tbody', {}, ...d.delar.toReversed().map(x => el('tr', {}, ...kol.map(k => el('td', {textContent:k[1](x)}))))));
 }

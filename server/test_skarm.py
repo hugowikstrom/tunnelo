@@ -6,6 +6,7 @@ nycklar och sparade anslutningar aldrig rörs. Agenten är en attrapp.
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -66,6 +67,10 @@ class SkarmTests(unittest.TestCase):
         def rad(t, **mer):
             r = {"t": t, "start": 1, "matt": [100, 50], "kbit": 5000, "lina": 9000, "minne": [1, 2, 3, 4],
                  **dict.fromkeys(self.w._SKARM_SUMMOR, 1), "rutor": [1, 0, 0, 0, 2], "tider": {}, **mer}
+            if t % 2:   # så såg raderna ut före version 8
+                del r["film"]
+            else:
+                r.update(foto=[2, 9], behov=[1, 0, 0, 0, 0, 3])
             return json.dumps(r, separators=(",", ":")) + "\n"
         with open(kat / f"dygn-{nu // 86400}.jsonl", "a") as f:
             f.write(rad(nu - 100, tider={"nat": {"8": 9, "20": 1}}) + rad(nu - 99, video_byte=500, tider={"nat": {"8": 10}}))
@@ -74,6 +79,7 @@ class SkarmTests(unittest.TestCase):
             f.write(rad(nu - 3 * 86400))
         d = a.get("/skarm/statistik/data?minuter=5").json
         self.assertEqual((d["allt"]["sek"], d["allt"]["video_byte"], d["allt"]["rutor"]), (2, 501, [2, 0, 0, 0, 4]))
+        self.assertEqual((d["allt"]["foto"], d["allt"]["behov"], d["allt"]["film"]), ([2, 9], [1, 0, 0, 0, 0, 3], 1))
         self.assertEqual(d["allt"]["tider"]["nat"], [1.0, 1.0, 20])
         self.assertEqual(sum(x["sek"] for x in d["delar"]), 2)
         v = a.get("/skarm/statistik/data?minuter=10080").json
@@ -144,6 +150,26 @@ class SkarmTests(unittest.TestCase):
         ws.close()
         self.assertEqual(s.recv(1), b"")
         s.close()
+
+    def test_samtidiga_skrivningar_flatas_inte(self):
+        a, b = socket.socketpair()
+        s = self.w._HelaSkrivningar(a)
+        stor, liten = b"S" * 3_000_000, b"p" * 50
+
+        def skriv(d, n):
+            for _ in range(n):
+                s.send(d)
+        tradar = [threading.Thread(target=skriv, args=x) for x in ((stor, 5), (liten, 2000))]
+        for t in tradar:
+            t.start()
+        allt = bytearray()
+        while len(allt) < 5 * len(stor) + 2000 * len(liten):
+            allt += b.recv(1 << 16)
+        for t in tradar:
+            t.join()
+        a.close(), b.close()
+        self.assertEqual(sorted({len(x) for x in re.findall(b"S+", bytes(allt))} - {k * len(stor) for k in range(6)}), [])
+        self.assertEqual({len(x) % 50 for x in re.findall(b"p+", bytes(allt))}, {0})
 
     def test_video_komprimeras_inte_av_websocketen(self):
         environ = {"PATH_INFO": "/skarm/ws", "HTTP_SEC_WEBSOCKET_EXTENSIONS": "permessage-deflate"}

@@ -1631,7 +1631,8 @@ SKARM_STATISTIK = os.environ.get("TUNNELO_SKARM_STATISTIK",
                                  os.path.expanduser("~/.local/state/tunnelo-skarm"))
 SKARM_STAPLAR = 120
 _SKARM_SUMMOR = ("fangade", "hoppade", "nya", "ra", "video", "video_byte", "nycklar",
-                 "rutmedd", "rut_byte", "rut_upp", "glomda")
+                 "rutmedd", "rut_byte", "rut_upp", "glomda", "film")
+_SKARM_LISTOR = {"rutor": 5, "foto": 2, "behov": 6}
 _SKARM_NU = ("t", "start", "matt", "kbit", "lina", "minne")
 
 
@@ -1652,15 +1653,17 @@ def _skarm_rader(fran, till):
 
 
 def _skarm_tom():
-    return {"sek": 0, "rutor": [0] * 5, "tider": {}, **dict.fromkeys(_SKARM_SUMMOR, 0)}
+    return {"sek": 0, "tider": {}, **dict.fromkeys(_SKARM_SUMMOR, 0),
+            **{k: [0] * n for k, n in _SKARM_LISTOR.items()}}
 
 
 def _skarm_lagg(d, r):
     """Lägg en rad, eller en redan hopslagen minut, till summan."""
     d["sek"] += r.get("sek", 1)
     for n in _SKARM_SUMMOR:
-        d[n] += r[n]
-    d["rutor"] = [a + b for a, b in zip(d["rutor"], r["rutor"])]
+        d[n] += r.get(n, 0)   # äldre rader saknar det som tillkommit
+    for n in _SKARM_LISTOR:
+        d[n] = [a + b for a, b in zip(d[n], r.get(n, [0] * len(d[n])))]
     for namn, fack in r["tider"].items():
         h = d["tider"].setdefault(namn, {})
         for f, n in fack.items():
@@ -1753,6 +1756,25 @@ def skarm_statistik_data():
     return skarm_sammanstall(las(fran, till), fran, till)
 
 
+class _HelaSkrivningar:
+    """Socketen under en websocket, med ett lås runt varje skrivning.
+
+    simple-websocket skriver från två trådar: vår, och dess egen som svarar på
+    ping. Är linan full delar kärnan upp en stor skrivning, och den andra
+    trådens byte kan då hamna mitt i en bild."""
+
+    def __init__(self, inre):
+        self._inre, self._las = inre, threading.Lock()
+
+    def send(self, data):
+        with self._las:
+            self._inre.sendall(data)
+        return len(data)
+
+    def __getattr__(self, namn):
+        return getattr(self._inre, namn)
+
+
 @sock.route("/skarm/ws")
 def skarm_ws(ws):
     """Brygga: webbläsaren ↔ agenten. En websocketram motsvarar ett
@@ -1763,6 +1785,7 @@ def skarm_ws(ws):
         return
     if not _skarm_ta_token(request.args.get("token", ""), session.get("epost")):
         return
+    ws.sock = _HelaSkrivningar(ws.sock)
     bevaka_central_socket(ws)
     # Utan detta väntar kärnan på att fylla paket, och en musrörelse eller en
     # liten bild kan bli liggande i tiotals millisekunder.

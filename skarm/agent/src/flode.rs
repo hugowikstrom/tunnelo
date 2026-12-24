@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 pub const LAGST: u32 = 800;
 pub const HOGST: u32 = 25_000;
 const START: u32 = 5_000;
-const LINA_HOGST: u32 = 100_000;
+const LINA_HOGST: u32 = 400_000;
 /// Så mycket extra väntan som tyder på att köer byggs upp.
 const KO: Duration = Duration::from_millis(45);
 
@@ -59,10 +59,17 @@ impl Flode {
         self.lina.unwrap_or(self.kbit)
     }
 
+    /// På en snabb lina beror en kö på att webbläsaren är upptagen. Sämre film
+    /// hjälper inte mot det.
+    fn golv(&self) -> u32 {
+        (self.lina() / 8).clamp(LAGST, START)
+    }
+
     /// En skarp portion är framme. `byte` är allt som var på väg när den
     /// skickades, med den själv. Små säger inget: de drunknar i svarstiden.
-    pub fn rutor_framme(&mut self, byte: usize, tid: Duration) {
+    pub fn rutor_framme(&mut self, byte: usize, tid: Duration, nu: Instant) {
         if byte < 16_000 {
+            self.svarstid(tid, nu);
             return;
         }
         let tid = tid.saturating_sub(self.bas.unwrap_or_default()).max(Duration::from_millis(1));
@@ -74,6 +81,21 @@ impl Flode {
             Some(l) => ((l as u64 + nytt as u64) / 2) as u32,
             None => nytt,
         });
+    }
+
+    fn svarstid(&mut self, rtt: Duration, nu: Instant) {
+        self.rtt = if self.rtt.is_zero() { rtt } else { (self.rtt * 7 + rtt) / 8 };
+        // Basen glöms efter 10 s, annars låser ett ovanligt bra ögonblick
+        // bithastigheten i botten när vägen blivit längre.
+        if self.bas.is_none_or(|b| rtt < b) || nu - self.bas_sedan > Duration::from_secs(10) {
+            self.bas = Some(rtt);
+            self.bas_sedan = nu;
+        }
+    }
+
+    /// Efter en paus: inget är på väg, men linan är densamma.
+    pub fn borja_om(&mut self, nu: Instant) {
+        *self = Flode { lina: self.lina, ..Flode::ny(nu) };
     }
 
     /// Bilder som får vara på väg: tillräckligt för 60 b/s över linans
@@ -122,18 +144,15 @@ impl Flode {
         }
         let rtt = tid?;
         self.senaste = Some(rtt);
-        self.rtt = if self.rtt.is_zero() { rtt } else { (self.rtt * 7 + rtt) / 8 };
-        // Basen glöms efter 10 s, annars låser ett ovanligt bra ögonblick
-        // bithastigheten i botten när vägen blivit längre.
-        if self.bas.is_none_or(|b| rtt < b) || nu - self.bas_sedan > Duration::from_secs(10) {
-            self.bas = Some(rtt);
-            self.bas_sedan = nu;
-        }
+        self.svarstid(rtt, nu);
         let ko = self.rtt.saturating_sub(self.bas.unwrap());
         let forr = self.kbit;
         if ko > KO && nu - self.andrad > Duration::from_millis(400) {
-            self.kbit = (self.kbit * 6 / 10).max(LAGST);
-            self.lina = self.lina.map(|l| (l * 6 / 10).max(LAGST));
+            // Kön säger bara något om linan om videon var i närheten av att
+            // fylla den. Annars var det webbläsaren som var upptagen.
+            let takt = self.byte as f64 * 0.008 / (nu - self.andrad).as_secs_f64();
+            self.kbit = (self.kbit * 6 / 10).max(self.golv());
+            self.lina = self.lina.map(|l| if takt * 2.0 > l as f64 { (l * 6 / 10).max(LAGST) } else { l });
             (self.bilder, self.byte) = (0, 0);
             self.andrad = nu;
         } else if ko < KO / 2 && self.bilder >= 20 && nu - self.andrad > Duration::from_millis(1500) {
@@ -225,12 +244,12 @@ mod prov {
         assert_eq!(f.lina(), START);
         f.skickad(0, t);
         f.kvitto(0, t + ms(20));
-        f.rutor_framme(500, ms(21)); // för liten för att säga något
+        f.rutor_framme(500, ms(21), t); // för liten för att säga något
         assert_eq!(f.lina(), START);
-        f.rutor_framme(100_000, ms(40)); // 100 kB på 20 ms = 40 Mbit/s
+        f.rutor_framme(100_000, ms(40), t); // 100 kB på 20 ms = 40 Mbit/s
         assert_eq!(f.lina(), 40_000);
         for _ in 0..20 {
-            f.rutor_framme(100_000, ms(820)); // 1 Mbit/s
+            f.rutor_framme(100_000, ms(820), t); // 1 Mbit/s
         }
         assert!(f.lina() < 1_300, "{}", f.lina());
     }
@@ -240,5 +259,22 @@ mod prov {
         let t = Instant::now();
         let mut f = Flode::ny(t);
         assert_eq!(f.kvitto(99, t), None);
+    }
+
+    #[test]
+    fn en_upptagen_webblasare_gor_inte_linan_smal() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        f.rutor_framme(100_000, ms(10), t);
+        let lina = f.lina();
+        // Små videobilder vars kvitton dröjer.
+        let mut nu = t;
+        for nr in 0..200u32 {
+            f.skickad(nr, nu);
+            f.kodad(500);
+            nu += ms(if nr % 20 < 10 { 10 } else { 200 });
+            f.kvitto(nr, nu);
+        }
+        assert_eq!(f.lina(), lina);
     }
 }

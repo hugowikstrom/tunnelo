@@ -4,12 +4,13 @@
 //! Första byten är typen, resten fält i little endian. Över websocket är ett
 //! meddelande en ram. Över unix-socketen föregås det av längden som u32.
 
+pub mod foto;
 pub mod rutor;
 pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -19,10 +20,11 @@ pub const MAX_FRAN_KLIENT: usize = 1024 * 1024 + 64;
 pub enum TillKlient {
     /// Ny ström: kommande bilder har den här storleken och börjar med nyckelbild.
     Strom { bredd: u16, hojd: u16 },
+    /// Video av hela skärmen. Bara rutorna som kartan anger som film ska visas.
     Bild { nyckel: bool, nr: u32, data: Vec<u8> },
-    /// Förlustfri bild av samma skärm som video nr `efter`, se `rutor`. `id` är
+    /// Förlustfri bild av skärmen, utom rutor med film, se `rutor`. `id` är
     /// minnet och `serie` räknar meddelandena i det från 1.
-    Rutor { efter: u32, id: u32, serie: u32, bredd: u16, hojd: u16, langd: u32, data: Vec<u8> },
+    Rutor { id: u32, serie: u32, bredd: u16, hojd: u16, langd: u32, foto: Vec<u8>, data: Vec<u8> },
     Ljud(Vec<u8>),
     Urklipp(String),
     Pong(u32),
@@ -32,7 +34,7 @@ pub enum TillKlient {
     Pekare { x: u16, y: u16, png: Vec<u8> },
     /// Så här ska hela bilden se ut efter meddelande `serie`, se `rutor::summa`.
     /// Klienten jämför med det den faktiskt visar.
-    Facit { efter: u32, id: u32, serie: u32, summa: u64 },
+    Facit { id: u32, serie: u32, summa: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,17 +129,17 @@ impl TillKlient {
         match self {
             Strom { bredd, hojd } => med(1, &[&bredd.to_le_bytes(), &hojd.to_le_bytes()]),
             Bild { nyckel, nr, data } => med(2, &[&[*nyckel as u8], &nr.to_le_bytes(), data]),
-            Rutor { efter, id, serie, bredd, hojd, langd, data } => med(3, &[
-                &efter.to_le_bytes(), &id.to_le_bytes(), &serie.to_le_bytes(), &bredd.to_le_bytes(), &hojd.to_le_bytes(),
-                &langd.to_le_bytes(), data,
+            Rutor { id, serie, bredd, hojd, langd, foto, data } => med(3, &[
+                &id.to_le_bytes(), &serie.to_le_bytes(), &bredd.to_le_bytes(), &hojd.to_le_bytes(),
+                &langd.to_le_bytes(), &(foto.len() as u32).to_le_bytes(), foto, data,
             ]),
             Ljud(d) => med(4, &[d]),
             Urklipp(t) => med(5, &[t.as_bytes()]),
             Pong(t) => med(6, &[&t.to_le_bytes()]),
             Hejda(t) => med(7, &[t.as_bytes()]),
             Pekare { x, y, png } => med(8, &[&x.to_le_bytes(), &y.to_le_bytes(), png]),
-            Facit { efter, id, serie, summa } => {
-                med(9, &[&efter.to_le_bytes(), &id.to_le_bytes(), &serie.to_le_bytes(), &summa.to_le_bytes()])
+            Facit { id, serie, summa } => {
+                med(9, &[&id.to_le_bytes(), &serie.to_le_bytes(), &summa.to_le_bytes()])
             }
         }
     }
@@ -148,14 +150,15 @@ impl TillKlient {
             1 => Strom { bredd: l.u16()?, hojd: l.u16()? },
             2 => Bild { nyckel: l.bool()?, nr: l.u32()?, data: l.rest() },
             3 => Rutor {
-                efter: l.u32()?, id: l.u32()?, serie: l.u32()?, bredd: l.u16()?, hojd: l.u16()?, langd: l.u32()?, data: l.rest(),
+                id: l.u32()?, serie: l.u32()?, bredd: l.u16()?, hojd: l.u16()?, langd: l.u32()?,
+                foto: { let n = l.u32()? as usize; l.ta(n)?.to_vec() }, data: l.rest(),
             },
             4 => Ljud(l.rest()),
             5 => Urklipp(l.text()?),
             6 => Pong(l.u32()?),
             7 => Hejda(l.text()?),
             8 => Pekare { x: l.u16()?, y: l.u16()?, png: l.rest() },
-            9 => Facit { efter: l.u32()?, id: l.u32()?, serie: l.u32()?, summa: l.u32()? as u64 | (l.u32()? as u64) << 32 },
+            9 => Facit { id: l.u32()?, serie: l.u32()?, summa: l.u32()? as u64 | (l.u32()? as u64) << 32 },
             _ => return None,
         })
     }
@@ -263,13 +266,13 @@ mod prov {
         for m in [
             T::Strom { bredd: 1366, hojd: 768 },
             T::Bild { nyckel: true, nr: 9, data: vec![0, 0, 0, 1] },
-            T::Rutor { efter: 9, id: 77, serie: 1, bredd: 100, hojd: 64, langd: 5, data: vec![1, 2] },
+            T::Rutor { id: 77, serie: 1, bredd: 100, hojd: 64, langd: 5, foto: vec![3], data: vec![1, 2] },
             T::Ljud(vec![5]),
             T::Urklipp("å".into()),
             T::Pong(1),
             T::Hejda("tagen".into()),
             T::Pekare { x: 4, y: 7, png: vec![1] },
-            T::Facit { efter: 1, id: 2, serie: 3, summa: 0x0123_4567_89ab_cdef },
+            T::Facit { id: 2, serie: 3, summa: 0x0123_4567_89ab_cdef },
         ] {
             assert_eq!(T::avkoda(&m.koda()), Some(m));
         }

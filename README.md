@@ -39,22 +39,35 @@ Muspekaren ritas av webbläsaren, så den följer handen utan fördröjning. For
 läses ur en egen PipeWire-ström (`agent/src/pekare.rs`). Fungerar den inte syns
 webbläsarens vanliga pil.
 
-När skärmen stått still i 0,3 s ersätts videon av en förlustfri bild ur ett
-gemensamt rutminne (`agent/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända
-rutor skickas som nummer, flyttat innehåll som en kopiering, och i rutor som
-liknar något tidigare bara punkterna som skiljer. Resten går genom en zstd-ström
-där de senaste 128 MB är ordbok, och 16 384 rutor ryms i förrådet. Telefoner och
-datorer med lite minne får 8 MB och 4 096 rutor (`LITET` och `STORT`). Minnet fortsätter efter ett kort avbrott. Stämmer
-det inte börjar båda om från tomt.
+Allt som visas är förlustfritt, som PNG. Skärmen delas i rutor om 64 × 64 ur ett
+gemensamt rutminne (`agent/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända rutor
+skickas som nummer, flyttat innehåll som en kopiering, och i rutor som liknar
+något tidigare bara punkterna som skiljer. Räcker linan inte till blir det färre
+bilder i sekunden, aldrig suddigt.
 
-Har klienten den skarpa bilden går nästa ändring också som rutor, utan video.
-Text som skrivs eller rullas är därför skarp hela tiden. Blir rutorna för dyra
-(film, långa fönsterdrag) tar videon över tills skärmen stannat, se `Kvot` i
-`agent/src/strom.rs`.
+Text och ytor går genom zstd med en lång ordbok. Foton hittar inget i en ordbok, så
+varje punkt gissas ur grannarna och bara felet skickas, rANS-kodat efter hur
+orolig omgivningen är (`protokoll/src/foto.rs`).
 
-Agenten mäter linan på de skarpa portionernas kvitton. På en snabb lina används
-rutor även när fönster flyttas, och efter video blir bilden skarp efter 60 ms
-stillhet i stället för 300.
+Undantaget är film: foton som byts fyra gånger i rad går som H.264, bara i de
+rutorna. När filmen stått still i 0,2 s blir de också förlustfria (`hitta_film`).
+
+Hur mycket båda sidor minns är mätt på 381 skärmbilder från en arbetsdag och en
+film i ett hörn:
+
+| Rutor | Förråd | Ordbok | Skickat | Glömda som behövdes igen |
+|---|---|---|---|---|
+| 4 096 | 64 MB | 8 MB | 21,4 MB | 30 958 |
+| 16 384 | 256 MB | 128 MB | 17,7 MB | 2 900 |
+| **65 534** | **384 MB** | **128 MB** | **17,4 MB** | **424** |
+| 65 534 | 768 MB | 128 MB | 17,4 MB | 0 |
+
+Telefoner och datorer med lite minne får 8 192 rutor, 64 MB och 8 MB (`LITET` och
+`STORT`). Statistiksidan visar hur stort minne som faktiskt behövts. Minnet
+fortsätter efter ett kort avbrott. Stämmer det inte börjar båda om från tomt.
+
+Skärmbilden läses och filmen kodas i tur och ordning, för samtidigt kraschar
+Mesa 26.2 ibland. En avläsning som aldrig blir klar görs om efter 250 ms.
 
 GNOME ritar bara om det som ändrats och lämnar ibland rester efter fönster. När
 det lugnat sig, och minst var tredje sekund i rörelse, begär agenten därför en hel
