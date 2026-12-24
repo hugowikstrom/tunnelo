@@ -26,6 +26,7 @@ struct App {
     beratta: js_sys::Function,
     ws: RefCell<Option<(WebSocket, Vec<Closure<dyn FnMut(MessageEvent)>>)>>,
     avkodare: RefCell<Option<VideoDecoder>>,
+    avkodarfel: Cell<u8>,
     /// Hoppar över allt till nästa nyckelbild.
     vantar_nyckel: Cell<bool>,
     vantar_forsta: Cell<bool>,
@@ -136,14 +137,14 @@ impl App {
     fn borja_om(&self, nr: u32) {
         self.avkodare.replace(None).map(|a| if a.state() != CodecState::Closed { let _ = a.close(); });
         self.vantar_nyckel.set(true);
-        self.skicka(FranKlient::Kvitto(nr));
+        self.skicka(FranKlient::Kvitto(nr, 0));
         self.skicka(FranKlient::NyckelbildTack);
     }
 
     fn avkoda_bild(self: &Rc<Self>, nyckel: bool, nr: u32, data: &[u8]) -> Result<(), JsValue> {
         if self.vantar_nyckel.get() {
             if !nyckel {
-                self.skicka(FranKlient::Kvitto(nr));
+                self.skicka(FranKlient::Kvitto(nr, 0));
                 return Ok(());
             }
             let kodek = avc_namn(data).ok_or("nyckelbild utan SPS")?;
@@ -176,8 +177,11 @@ impl App {
         let fel = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
             console::warn_2(&"skarm: avkodaren stannade".into(), &e);
             if let Some(a) = a.upgrade() {
-                a.vantar_nyckel.set(true);
-                a.skicka(FranKlient::NyckelbildTack);
+                a.avkodarfel.set(a.avkodarfel.get().saturating_add(1));
+                // Bilderna i avkodaren kommer aldrig ut. Kvittera dem, annars
+                // väntar agenten på dem för evigt.
+                let sist = a.pa_vag.borrow_mut().drain(..).last();
+                a.borja_om(sist.map_or(0, |p| p.0));
             }
         });
         let d = VideoDecoder::new(&VideoDecoderInit::new(
@@ -186,6 +190,10 @@ impl App {
         ))?;
         let k = VideoDecoderConfig::new(kodek);
         k.set_optimize_for_latency(true);
+        // Går det fel gång på gång duger inte grafikkortets avkodare.
+        if self.avkodarfel.get() >= 2 {
+            js_sys::Reflect::set(&k, &"hardwareAcceleration".into(), &"prefer-software".into())?;
+        }
         // Kodaren skriver inte ut färgrymden i strömmen. Utan besked gissar
         // webbläsaren efter upplösningen, och färgerna skiftar med fönstret.
         let f = VideoColorSpaceInit::new();
@@ -220,7 +228,7 @@ impl App {
             self.svarat();
             self.bilder.set(self.bilder.get() + 1);
         }
-        self.skicka(FranKlient::Kvitto(nr));
+        self.skicka(FranKlient::Kvitto(nr, borjan.map_or(0, |t| (nu() - t) as u16)));
     }
 
     /// Ger webbläsaren pekaren att rita. Då följer den handen direkt, i stället
@@ -424,6 +432,9 @@ impl Skarm {
     pub fn new(canvas: HtmlCanvasElement, beratta: js_sys::Function, stort: bool) -> Result<Skarm, JsValue> {
         let val = js_sys::Object::new();
         js_sys::Reflect::set(&val, &"alpha".into(), &false.into())?;
+        // Utan ett uttryckligt nej flyttar Chrome duken till processorn när
+        // kontrollsummorna läst den några gånger. Då tog en filmbild 73 ms.
+        js_sys::Reflect::set(&val, &"willReadFrequently".into(), &false.into())?;
         // Inte "desynchronized": då visas duken förbi webbläsarens vanliga väg,
         // och ändringar i bara en del av den är inte säkra att synas.
         let ctx = canvas.get_context_with_context_options("2d", &val)?.ok_or("ingen 2d-yta")?.unchecked_into();
@@ -433,6 +444,7 @@ impl Skarm {
             beratta,
             ws: Default::default(),
             avkodare: Default::default(),
+            avkodarfel: Cell::new(0),
             vantar_nyckel: Cell::new(true),
             vantar_forsta: Cell::new(true),
             rutor: rutor::Rutor::ny(stort),
@@ -464,7 +476,7 @@ impl Skarm {
         let b = a.clone();
         lyssna(&canvas, "wheel", move |e: WheelEvent| b.hjul(&e));
         let b = a.clone();
-        lyssna(&canvas, "contextrestored", move |_: Event| b.rutor.kontrollera(&b));
+        lyssna(&canvas, "contextrestored", move |_: Event| b.rutor.mala_om(&b));
         let b = a.clone();
         lyssna(&w.document().unwrap(), "visibilitychange", move |_: Event| {
             if !window().unwrap().document().unwrap().hidden() {

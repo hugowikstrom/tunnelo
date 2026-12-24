@@ -66,6 +66,12 @@ Telefoner och datorer med lite minne får 8 192 rutor, 64 MB och 8 MB (`LITET` o
 `STORT`). Statistiksidan visar hur stort minne som faktiskt behövts. Minnet
 fortsätter efter ett kort avbrott. Stämmer det inte börjar båda om från tomt.
 
+Linan mäts på de skarpa portionernas kvitton (`agent/src/flode.rs`): den näst
+högsta av de fem senaste gäller. Kvittot säger hur länge webbläsaren själv
+arbetade, och den tiden räknas bort. Annars ser en långsam avkodare ut som en
+smal lina. Duken måste skapas med `willReadFrequently: false`, annars flyttar
+Chrome den till processorn efter några kontrollsummor och filmen hackar.
+
 Skärmbilden läses och filmen kodas i tur och ordning, för samtidigt kraschar
 Mesa 26.2 ibland. En avläsning som aldrig blir klar görs om efter 250 ms.
 

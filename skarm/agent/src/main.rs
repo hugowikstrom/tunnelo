@@ -94,7 +94,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
                 skala = anpassa(&s, &m, bredd, hojd, skala100);
                 pek = pekare(&s, &m);
             }
-            Some(FranKlient::Kvitto(n)) => s.kvitto(n),
+            Some(FranKlient::Kvitto(n, ms)) => s.kvitto(n, ms),
             Some(FranKlient::Matt(v)) => s.matt(&v),
             Some(FranKlient::Tangent { kod, ner }) => m.tangent(kod, ner),
             // Klienten räknar i bildpunkter, Mutter i skalade punkter.
@@ -105,7 +105,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
             Some(FranKlient::Text(t)) => m.text(&t),
             Some(FranKlient::Urklipp(t)) => m.satt_urklipp(t),
             Some(FranKlient::Ping(t)) => s.skicka(TillKlient::Pong(t)),
-            Some(FranKlient::RutKvitto) => s.rut_kvitto(),
+            Some(FranKlient::RutKvitto(ms)) => s.rut_kvitto(ms),
             Some(FranKlient::GlomRutor) => s.glom_rutor(),
             Some(FranKlient::NyckelbildTack) => s.nyckelbild(),
             Some(FranKlient::Paus(p)) => s.paus(p),

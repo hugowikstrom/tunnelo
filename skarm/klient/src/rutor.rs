@@ -37,10 +37,20 @@ impl Rutor {
 
     /// Ritar videobilden där det spelas film. Falskt om det inte gör det.
     pub fn rita_film(&self, ctx: &CanvasRenderingContext2d, f: &VideoFrame) -> bool {
-        for &[x, y, b, h] in self.film.borrow().iter() {
-            let _ = ctx.draw_image_with_video_frame_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(f, x, y, b, h, x, y, b, h);
+        let film = self.film.borrow();
+        if film.is_empty() {
+            return false;
         }
-        !self.film.borrow().is_empty()
+        // Ett svep: varje ritning kan kosta en flytt av hela videobilden.
+        ctx.save();
+        ctx.begin_path();
+        for &[x, y, b, h] in film.iter() {
+            ctx.rect(x, y, b, h);
+        }
+        ctx.clip();
+        let _ = ctx.draw_image_with_video_frame(f, 0.0, 0.0);
+        ctx.restore();
+        true
     }
 
     /// Agentens kontrollsumma för hela bilden. Först jämförs minnet och sedan
@@ -74,6 +84,24 @@ impl Rutor {
         let ska = summa(&self.minne.borrow().bild.px);
         if let Err(e) = self.granska_duken(a, ska) {
             console::warn_2(&"skarm: granska".into(), &e);
+        }
+    }
+
+    /// Grafikkortet startade om och duken är tom. Filmrutorna fylls av nästa
+    /// videobild.
+    pub fn mala_om(&self, a: &App) {
+        if self.malat.borrow().is_empty() {
+            return;
+        }
+        self.duken_andrad();
+        let karta: Vec<u16> = {
+            let (m, film) = (self.minne.borrow(), self.film.borrow());
+            let kol = m.bild.kolumner();
+            let ar_film = |x: f64, y: f64| film.iter().any(|f| f[1] == y && f[0] <= x && x < f[0] + f[2]);
+            (0..m.bild.antal()).map(|i| if ar_film((i % kol * RUTA) as f64, (i / kol * RUTA) as f64) { FILM } else { 0 }).collect()
+        };
+        if let Err(e) = self.mala(a, &karta) {
+            console::warn_2(&"skarm: måla om".into(), &e);
         }
     }
 
@@ -122,7 +150,7 @@ impl Rutor {
                 a.skicka(FranKlient::GlomRutor);
             }
         }
-        a.skicka(FranKlient::RutKvitto);
+        a.skicka(FranKlient::RutKvitto((crate::nu() - borjan) as u16));
     }
 
     /// Målar kända rutor som inte redan syns, en rad av rutor i taget.

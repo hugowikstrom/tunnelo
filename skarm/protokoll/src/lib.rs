@@ -10,7 +10,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 8;
+pub const VERSION: u8 = 9;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -43,7 +43,9 @@ pub enum FranKlient {
     /// `stort`: webbläsaren har råd med `rutor::STORT`.
     Start { version: u8, bredd: u16, hojd: u16, skala100: u16, minne: (u32, u32), stort: bool },
     Storlek { bredd: u16, hojd: u16, skala100: u16 },
-    Kvitto(u32),
+    /// Bildens nummer, och millisekunderna webbläsaren själv behövde. De säger
+    /// inget om linan.
+    Kvitto(u32, u16),
     Tangent { kod: u16, ner: bool },
     Mus { x: u16, y: u16 },
     Knapp { knapp: u8, ner: bool },
@@ -56,7 +58,8 @@ pub enum FranKlient {
     Paus(bool),
     Ljud(bool),
     /// Rutorna är mottagna, nästa portion får komma.
-    RutKvitto,
+    /// Med webbläsarens egna millisekunder, som `Kvitto`.
+    RutKvitto(u16),
     /// Rutminnet gick förlorat i webbläsaren. Börja om.
     GlomRutor,
     /// Tider sedan förra pulsen: vad, och tiondels millisekunder. Se `matt`.
@@ -178,7 +181,7 @@ impl FranKlient {
             Storlek { bredd, hojd, skala100 } => {
                 med(2, &[&bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes()])
             }
-            Kvitto(n) => med(3, &[&n.to_le_bytes()]),
+            Kvitto(n, ms) => med(3, &[&n.to_le_bytes(), &ms.to_le_bytes()]),
             Tangent { kod, ner } => med(4, &[&kod.to_le_bytes(), &[*ner as u8]]),
             Mus { x, y } => med(5, &[&x.to_le_bytes(), &y.to_le_bytes()]),
             Knapp { knapp, ner } => med(6, &[&[*knapp, *ner as u8]]),
@@ -190,7 +193,7 @@ impl FranKlient {
             NyckelbildTack => med(12, &[]),
             Paus(p) => med(13, &[&[*p as u8]]),
             Ljud(p) => med(14, &[&[*p as u8]]),
-            RutKvitto => med(15, &[]),
+            RutKvitto(ms) => med(15, &[&ms.to_le_bytes()]),
             GlomRutor => med(16, &[]),
             Matt(v) => {
                 let b: Vec<u8> = v.iter().flat_map(|(t, v)| [*t, *v as u8, (*v >> 8) as u8]).collect();
@@ -208,7 +211,7 @@ impl FranKlient {
                 minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)), stort: l.bool().unwrap_or(false),
             },
             2 => Storlek { bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()? },
-            3 => Kvitto(l.u32()?),
+            3 => Kvitto(l.u32()?, l.u16()?),
             4 => Tangent { kod: l.u16()?, ner: l.bool()? },
             5 => Mus { x: l.u16()?, y: l.u16()? },
             6 => Knapp { knapp: l.u8()?, ner: l.bool()? },
@@ -220,7 +223,7 @@ impl FranKlient {
             12 => NyckelbildTack,
             13 => Paus(l.bool()?),
             14 => Ljud(l.bool()?),
-            15 => RutKvitto,
+            15 => RutKvitto(l.u16()?),
             16 => GlomRutor,
             17 => {
                 let r = l.rest();
@@ -244,7 +247,7 @@ mod prov {
         for m in [
             F::Start { version: VERSION, bredd: 1920, hojd: 1080, skala100: 125, minne: (5, 6), stort: true },
             F::Storlek { bredd: 1, hojd: 65535, skala100: 200 },
-            F::Kvitto(u32::MAX),
+            F::Kvitto(u32::MAX, 258),
             F::Tangent { kod: 125, ner: true },
             F::Mus { x: 3, y: 4 },
             F::Knapp { knapp: 2, ner: false },
@@ -256,7 +259,7 @@ mod prov {
             F::NyckelbildTack,
             F::Paus(true),
             F::Ljud(false),
-            F::RutKvitto,
+            F::RutKvitto(513),
             F::GlomRutor,
             F::Matt(vec![(0, 123), (3, u16::MAX)]),
         ] {

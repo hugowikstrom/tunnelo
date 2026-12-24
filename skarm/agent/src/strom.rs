@@ -676,9 +676,9 @@ impl Strom {
     pub fn matt(&self, prov: &[(u8, u16)]) {
         self.0 .0.lock().unwrap().sek.klient(prov);
     }
-    pub fn kvitto(&self, nr: u32) {
+    pub fn kvitto(&self, nr: u32, eget: u16) {
         self.med(|i| {
-            let ny = i.flode.kvitto(nr, Instant::now());
+            let ny = i.flode.kvitto(nr, Duration::from_millis(eget.into()), Instant::now());
             if let Some(t) = i.flode.senaste.take() {
                 i.sek.tid(Tid::Video, t);
             }
@@ -692,10 +692,10 @@ impl Strom {
     pub fn satt_omritare(&self, f: Box<dyn Fn() + Send>) {
         self.med(|i| i.omrita = Some(f));
     }
-    pub fn rut_kvitto(&self) {
+    pub fn rut_kvitto(&self, eget: u16) {
         self.med(|i| {
             if let Some((_, nar, ute)) = i.rut_ute.pop_front() {
-                i.flode.rutor_framme(ute, nar.elapsed(), Instant::now());
+                i.flode.rutor_framme(ute, nar.elapsed().saturating_sub(Duration::from_millis(eget.into())), Instant::now());
                 i.sek.tid(Tid::Rutor, nar.elapsed());
             }
         });

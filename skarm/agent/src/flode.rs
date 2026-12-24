@@ -14,6 +14,7 @@ pub const LAGST: u32 = 800;
 pub const HOGST: u32 = 25_000;
 const START: u32 = 5_000;
 const LINA_HOGST: u32 = 400_000;
+const LINA_MINNS: usize = 5;
 /// Så mycket extra väntan som tyder på att köer byggs upp.
 const KO: Duration = Duration::from_millis(45);
 
@@ -26,8 +27,9 @@ pub struct Flode {
     /// Det senaste kvittots tid, outjämnad. Hämtas av statistiken.
     pub senaste: Option<Duration>,
     pub kbit: u32,
-    /// Uppmätt hastighet på linan. `kbit` är bara vad videon behövt hittills.
-    lina: Option<u32>,
+    /// De senaste mätningarna av linan, i kbit/s. `kbit` är bara vad videon
+    /// behövt hittills.
+    lina: VecDeque<u32>,
     andrad: Instant,
     /// Var fönstret fullt sedan sist? Utan det säger en låg fördröjning inget
     /// om att linan tål mer.
@@ -46,7 +48,7 @@ impl Flode {
             rtt: Duration::ZERO,
             senaste: None,
             kbit: START,
-            lina: None,
+            lina: VecDeque::new(),
             andrad: nu,
             pressad: false,
             bilder: 0,
@@ -54,9 +56,12 @@ impl Flode {
         }
     }
 
-    /// Vad linan tål, i kbit/s.
+    /// Vad linan tål, i kbit/s: den näst högsta av de senaste mätningarna. Det
+    /// mesta som stör ger för låga tal, och en enstaka för hög får inte styra.
     pub fn lina(&self) -> u32 {
-        self.lina.unwrap_or(self.kbit)
+        let mut m: Vec<u32> = self.lina.iter().copied().collect();
+        m.sort_unstable_by(|a, b| b.cmp(a));
+        m.get(1).or(m.first()).copied().unwrap_or(self.kbit)
     }
 
     /// På en snabb lina beror en kö på att webbläsaren är upptagen. Sämre film
@@ -72,15 +77,12 @@ impl Flode {
             self.svarstid(tid, nu);
             return;
         }
-        let tid = tid.saturating_sub(self.bas.unwrap_or_default()).max(Duration::from_millis(1));
-        let nytt = (byte as f64 * 0.008 / tid.as_secs_f64()).clamp(LAGST as f64, LINA_HOGST as f64) as u32;
-        // Tidtagningen rymmer även webbläsarens arbete, så den gissar hellre
-        // för lågt än för högt. Därför väger en högre siffra tyngre.
-        self.lina = Some(match self.lina {
-            Some(l) if nytt < l => ((l as u64 * 3 + nytt as u64) / 4) as u32,
-            Some(l) => ((l as u64 + nytt as u64) / 2) as u32,
-            None => nytt,
-        });
+        // Basen kan vara gammal. Mer än tre fjärdedelar får den inte dra av.
+        let tid = tid.saturating_sub(self.bas.unwrap_or_default()).max(tid / 4).max(Duration::from_millis(1));
+        if self.lina.len() == LINA_MINNS {
+            self.lina.pop_front();
+        }
+        self.lina.push_back((byte as f64 * 0.008 / tid.as_secs_f64()).clamp(LAGST as f64, LINA_HOGST as f64) as u32);
     }
 
     fn svarstid(&mut self, rtt: Duration, nu: Instant) {
@@ -95,7 +97,7 @@ impl Flode {
 
     /// Efter en paus: inget är på väg, men linan är densamma.
     pub fn borja_om(&mut self, nu: Instant) {
-        *self = Flode { lina: self.lina, ..Flode::ny(nu) };
+        *self = Flode { lina: std::mem::take(&mut self.lina), ..Flode::ny(nu) };
     }
 
     /// Bilder som får vara på väg: tillräckligt för 60 b/s över linans
@@ -130,7 +132,10 @@ impl Flode {
     /// Returnerar ny bithastighet om den ändrats. Varje ändring får kodaren att
     /// börja om med en hel nyckelbild, ofta över 100 kB. Därför höjs den bara
     /// när den behövs, och i stora steg.
-    pub fn kvitto(&mut self, nr: u32, nu: Instant) -> Option<u32> {
+    ///
+    /// `eget` är tiden webbläsaren lade på att avkoda och rita. En långsam
+    /// webbläsare är ingen kö, och sämre film hjälper den inte.
+    pub fn kvitto(&mut self, nr: u32, eget: Duration, nu: Instant) -> Option<u32> {
         let mut tid = None;
         // Ett kvitto gäller även alla tidigare bilder.
         while let Some(&(n, t)) = self.ute.front() {
@@ -144,7 +149,7 @@ impl Flode {
         }
         let rtt = tid?;
         self.senaste = Some(rtt);
-        self.svarstid(rtt, nu);
+        self.svarstid(rtt.saturating_sub(eget), nu);
         let ko = self.rtt.saturating_sub(self.bas.unwrap());
         let forr = self.kbit;
         if ko > KO && nu - self.andrad > Duration::from_millis(400) {
@@ -152,7 +157,9 @@ impl Flode {
             // fylla den. Annars var det webbläsaren som var upptagen.
             let takt = self.byte as f64 * 0.008 / (nu - self.andrad).as_secs_f64();
             self.kbit = (self.kbit * 6 / 10).max(self.golv());
-            self.lina = self.lina.map(|l| if takt * 2.0 > l as f64 { (l * 6 / 10).max(LAGST) } else { l });
+            if takt * 2.0 > self.lina() as f64 {
+                self.lina.iter_mut().for_each(|l| *l = (*l * 6 / 10).max(LAGST));
+            }
             (self.bilder, self.byte) = (0, 0);
             self.andrad = nu;
         } else if ko < KO / 2 && self.bilder >= 20 && nu - self.andrad > Duration::from_millis(1500) {
@@ -184,7 +191,7 @@ mod prov {
             f.skickad(i, t);
         }
         assert!(!f.plats());
-        f.kvitto(n - 1, t + ms(20)); // gäller alla före också
+        f.kvitto(n - 1, ms(0), t + ms(20)); // gäller alla före också
         assert!(f.plats() && f.ute.is_empty());
     }
 
@@ -195,7 +202,7 @@ mod prov {
         for i in 0..2000 {
             f.skickad(i, t + ms(i as u64 * 16));
             f.kodad(300);
-            assert_eq!(f.kvitto(i, t + ms(i as u64 * 16 + 10)), None);
+            assert_eq!(f.kvitto(i, ms(0), t + ms(i as u64 * 16 + 10)), None);
         }
     }
 
@@ -209,7 +216,7 @@ mod prov {
                 f.skickad(nr, nu);
                 f.kodad(f.kbit as usize * 1000 / 8 / 60);
                 nu += ms(rtt);
-                f.kvitto(nr, nu);
+                f.kvitto(nr, ms(0), nu);
                 nr += 1;
             }
         };
@@ -232,7 +239,7 @@ mod prov {
             f.skickad(nr, nu);
             f.kodad(f.kbit as usize * 1000 / 8 / 60);
             nu += ms(if nr < 20 { 10 } else { 120 });
-            f.kvitto(nr, nu);
+            f.kvitto(nr, ms(0), nu);
         }
         assert!(f.kbit > LAGST, "fastnade i botten");
     }
@@ -243,7 +250,7 @@ mod prov {
         let mut f = Flode::ny(t);
         assert_eq!(f.lina(), START);
         f.skickad(0, t);
-        f.kvitto(0, t + ms(20));
+        f.kvitto(0, ms(0), t + ms(20));
         f.rutor_framme(500, ms(21), t); // för liten för att säga något
         assert_eq!(f.lina(), START);
         f.rutor_framme(100_000, ms(40), t); // 100 kB på 20 ms = 40 Mbit/s
@@ -258,7 +265,7 @@ mod prov {
     fn okant_kvitto_ar_ofarligt() {
         let t = Instant::now();
         let mut f = Flode::ny(t);
-        assert_eq!(f.kvitto(99, t), None);
+        assert_eq!(f.kvitto(99, ms(0), t), None);
     }
 
     #[test]
@@ -273,8 +280,39 @@ mod prov {
             f.skickad(nr, nu);
             f.kodad(500);
             nu += ms(if nr % 20 < 10 { 10 } else { 200 });
-            f.kvitto(nr, nu);
+            f.kvitto(nr, ms(0), nu);
         }
         assert_eq!(f.lina(), lina);
+    }
+
+    #[test]
+    fn langsam_avkodning_sanker_varken_film_eller_lina() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        let mut nu = t;
+        for nr in 0..400u32 {
+            f.skickad(nr, nu);
+            f.kodad(f.kbit as usize * 1000 / 8 / 60);
+            let eget = if nr % 40 < 20 { 2 } else { 400 };
+            nu += ms(30 + eget);
+            f.kvitto(nr, ms(eget), nu);
+        }
+        assert!(f.kbit >= START, "{}", f.kbit);
+    }
+
+    #[test]
+    fn enstaka_matningar_styr_inte_linan() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        f.skickad(0, t);
+        f.kvitto(0, ms(0), t + ms(20));
+        for tid in [40, 40, 21, 40, 400, 820, 40, 40, 400, 21, 400, 40, 40] {
+            f.rutor_framme(100_000, ms(tid), t); // 40 Mbit/s däremellan
+            assert_eq!(f.lina(), 40_000);
+        }
+        for _ in 0..4 {
+            f.rutor_framme(100_000, ms(820), t); // men blir den smal så märks det
+        }
+        assert_eq!(f.lina(), 1_000);
     }
 }
