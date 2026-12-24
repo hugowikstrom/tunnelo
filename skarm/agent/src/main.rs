@@ -10,6 +10,7 @@ mod mutter;
 mod pekare;
 mod rutor;
 mod statistik;
+mod tecken;
 mod strom;
 
 use mutter::{Fel, Mutter};

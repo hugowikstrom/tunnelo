@@ -4,6 +4,7 @@
 //! samlas allt som rör dem här. gnome-remote-desktop använder samma.
 
 use gio::prelude::*;
+use crate::tecken;
 use glib::{Variant, VariantDict};
 use protokoll::tangenter;
 use std::collections::BTreeSet;
@@ -15,6 +16,7 @@ const RDS: &str = "org.gnome.Mutter.RemoteDesktop.Session";
 const SC: &str = "org.gnome.Mutter.ScreenCast";
 const DC: &str = "org.gnome.Mutter.DisplayConfig";
 const TEXTTYPER: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const ANDRUM: std::time::Duration = std::time::Duration::from_millis(20);
 const MAX_URKLIPP: u64 = 1024 * 1024;
 
 pub type Fel = Box<dyn std::error::Error + Send + Sync>;
@@ -44,6 +46,13 @@ fn uppslag(par: &[(&str, Variant)]) -> Variant {
         d.insert_value(k, v);
     }
     d.end()
+}
+/// Skrivbordets tangentbordslayout, till exempel "se".
+fn layout() -> Option<String> {
+    let schema = "org.gnome.desktop.input-sources";
+    gio::SettingsSchemaSource::default()?.lookup(schema, true)?; // saknas det avbryter GIO processen
+    let kallor = gio::Settings::new(schema).value("sources").get::<Vec<(String, String)>>()?;
+    kallor.into_iter().next().map(|k| k.1)
 }
 fn vag(v: &Variant) -> String {
     v.child_value(0).str().unwrap_or_default().to_owned()
@@ -141,16 +150,21 @@ impl Mutter {
         }
     }
     pub fn text(&self, t: &str) {
-        for c in t.chars().take(4096) {
-            let sym = match c {
-                '\n' | '\r' => 0xff0d,
-                '\t' => 0xff09,
-                '\u{8}' => 0xff08,
-                c if (c as u32) < 0x100 => c as u32,
-                c => 0x0100_0000 | c as u32,
-            };
-            self.mata("NotifyKeyboardKeysym", (sym, true).to_variant());
-            self.mata("NotifyKeyboardKeysym", (sym, false).to_variant());
+        let doda = !t.is_ascii() || t.contains(['~', '^', '`']);
+        let doda = doda && layout().is_some_and(|l| tecken::doda_tangenter(&l));
+        for syms in t.chars().take(4096).map(|c| tecken::keysymer(c, doda)) {
+            // Ett sammansatt tecken kan gå om det som skrevs strax före.
+            let ihop = tecken::sammansatt(&syms) && t.chars().nth(1).is_some();
+            if ihop {
+                std::thread::sleep(ANDRUM);
+            }
+            for sym in syms {
+                self.mata("NotifyKeyboardKeysym", (sym, true).to_variant());
+                self.mata("NotifyKeyboardKeysym", (sym, false).to_variant());
+            }
+            if ihop {
+                std::thread::sleep(ANDRUM);
+            }
         }
     }
     pub fn mus(&self, x: f64, y: f64) {

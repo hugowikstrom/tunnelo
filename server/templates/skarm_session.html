@@ -2,7 +2,7 @@
 <html lang="sv">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=overlays-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
 <title>Skrivbord — Tunnelo</title>
 <style>
   *{box-sizing:border-box}
@@ -24,7 +24,20 @@
   #status{position:absolute;inset:0 0 44px 0;display:flex;align-items:center;justify-content:center;
     flex-direction:column;gap:.9rem;background:#0d1117cc;color:#c9d1d9;text-align:center;padding:1rem}
   #status[hidden]{display:none}
-  #skrivfalt{position:absolute;left:0;bottom:44px;width:1px;height:1px;opacity:0;font-size:16px}
+  /* Överst, annars rullar iPhone hela sidan för att visa det. */
+  #skrivfalt{position:fixed;left:0;top:0;pointer-events:none;width:1px;height:1px;opacity:0;font-size:16px}
+  /* Tangenterna som ett skärmtangentbord saknar. Ligger ovanpå det. */
+  #tangenter{position:fixed;left:0;right:0;bottom:44px;display:grid;grid-template-columns:repeat(8,1fr);gap:4px;
+    padding:5px;background:#161b22;border-top:1px solid #26303d;touch-action:none;user-select:none;-webkit-user-select:none}
+  #tangenter button{height:40px;padding:0;font-size:.8rem;min-width:0;background:#21262d;touch-action:none}
+  #tangenter button.lang{font-size:.68rem}
+  #tangenter button:active{background:#3fb6ff;color:#0d1117}
+  #tangenter button[aria-pressed=true]{background:#1f6feb;border-color:#3fb6ff;color:#fff}
+  #tangenter button.last{box-shadow:inset 0 -4px 0 #fff}
+  #tangenter[hidden],#fram[hidden]{display:none}
+  #fram{position:fixed;right:8px;bottom:52px;width:48px;height:48px;padding:0;border-radius:50%;font-size:1.4rem;
+    background:#161b22d9;touch-action:manipulation}
+  :fullscreen #fram{bottom:8px}
   #tips{position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#161b22ee;border:1px solid #26303d;
     border-radius:10px;padding:.6rem 1rem;font-size:.9rem;pointer-events:none;transition:opacity .5s}
   #tips[hidden]{display:block;opacity:0}
@@ -38,9 +51,11 @@
 <div id="yta"><canvas id="duk" tabindex="0" aria-label="Skrivbordet"></canvas></div>
 <div id="status" role="status"><span id="statustext">Startar…</span>
   <button id="igen" data-egen hidden>Anslut igen</button></div>
-<textarea id="skrivfalt" data-egen autocapitalize="off" autocomplete="off" spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
+<textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="Skriv på skrivbordet" tabindex="-1"></textarea>
 <iframe id="statistikram" title="Statistik" hidden></iframe>
 <div id="tips" hidden></div>
+<div id="tangenter" data-egen role="toolbar" aria-label="Specialtangenter" hidden></div>
+<button id="fram" data-egen aria-label="Tangentbord" aria-pressed="false" title="Visa eller dölj tangentbordet" hidden>⌨</button>
 <div id="botten" data-egen>
   <span id="matare"></span>
   <select id="kombo" aria-label="Skicka tangenter">
@@ -95,6 +110,7 @@ function tips(text){
 let ytaPx = null, zoom = Number(localStorage.getItem('skarm-storlek')) || 100;
 let ytan = Number(localStorage.getItem('skarm-yta')) || 1; // gånger fönstret, 9 = största möjliga
 let vy = Number(localStorage.getItem('skarm-vy')) || 0;    // skärmpunkter per bildpunkt, 0 = visa hela
+let skymt = 0;                                             // så mycket av ytan som tangentbordet täcker
 let px = 0, py = 0;                                        // hur långt vyn är flyttad, i CSS-punkter
 const dpr = () => window.devicePixelRatio || 1;
 // GNOME klarar jämna fjärdedelar, men inte mindre än 1.
@@ -140,7 +156,7 @@ const punkt = () => Math.max(matt().css, vy / dpr());
 function flytta(dx, dy){
   const r = yta.getBoundingClientRect(), k = punkt(), fore = px + ' ' + py;
   px = Math.max(0, Math.min(px + dx, duk.width * k - r.width));
-  py = Math.max(0, Math.min(py + dy, duk.height * k - r.height));
+  py = Math.max(0, Math.min(py + dy, duk.height * k - r.height + skymt));
   const hel = (v) => Math.round(v * dpr()) / dpr();
   duk.style.transform = px || py ? `translate(${-hel(px)}px,${-hel(py)}px)` : '';
   return fore !== px + ' ' + py;
@@ -325,9 +341,14 @@ async function lasUrklipp(){
   } catch(e){}
 }
 window.addEventListener('focus', lasUrklipp);
-duk.addEventListener('pointerdown', () => { duk.focus(); if(senasteUrklipp === null) lasUrklipp(); });
+duk.addEventListener('pointerdown', (e) => {
+  // Ett tryck på skrivbordet ska inte stänga skärmtangentbordet.
+  if(e.pointerType === 'touch'){ tryckt = e.clientY + py; nolla(); if(document.activeElement !== falt) duk.focus(); }
+  else duk.focus();
+  if(senasteUrklipp === null) lasUrklipp(); });
 
 const kanLasa = 'keyboard' in navigator && 'lock' in navigator.keyboard;
+$('helskarm').hidden = !document.documentElement.requestFullscreen; // iPhone
 $('helskarm').onclick = async () => {
   await document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(() => {});
   duk.focus();
@@ -337,6 +358,7 @@ $('helskarm').onclick = async () => {
   catch(e){ tips('Webbläsaren nekade tangentbordslåset. Vissa genvägar stannar här.'); }
 };
 document.addEventListener('fullscreenchange', () => {
+  placera();
   skarm.slapp();
   if(!document.fullscreenElement) navigator.keyboard?.unlock?.();
 });
@@ -353,16 +375,132 @@ $('statistik').onclick = (e) => {
   ram.src = pa ? {{ url_for('skarm_statistik')|tojson }} : 'about:blank'; // dold hämtar den inget
   duk.focus();
 };
-// Skärmtangentbord: ett osynligt fält tar emot tecknen och skickar dem vidare.
-const falt = $('skrivfalt');
-$('skriv').onclick = () => { falt.value = ' '; falt.focus(); };
+// Skärmtangentbord. Ett osynligt fält tar emot, och skillnaden mot det som redan
+// skickats går vidare. Då fungerar ordförslag, rättning, svep och diktering, som
+// alla ändrar i efterhand. Fältet har alltid ett tecken att sudda.
+const falt = $('skrivfalt'), rad = $('tangenter');
+let skickat = ' ', tryckt = null;
+function nolla(){ falt.value = skickat = ' '; falt.setSelectionRange(1, 1); }
+
+// Ctrl, Alt, Skift och Super gäller nästa tangent. Två tryck låser dem.
+const hallna = new Map();
+function hall(kod, lage){
+  if(lage) hallna.set(kod, lage); else hallna.delete(kod);
+  for(const k of rad.children) if(k.dataset.hall){
+    k.ariaPressed = String(hallna.has(k.dataset.hall));
+    k.classList.toggle('last', hallna.get(k.dataset.hall) === 2);
+  }
+}
+function tangent(...koder){
+  skarm.kombination([...hallna.keys(), ...koder]);
+  for(const [k, lage] of [...hallna]) if(lage === 1) hall(k, 0);
+}
+// Tecknens platser på ett svenskt tangentbord, för till exempel Ctrl+C.
+const PLATS = {' ':'Space', '\n':'Enter', 'å':'BracketLeft', 'ä':'Quote', 'ö':'Semicolon', '+':'Minus', '-':'Slash',
+  ',':'Comma', '.':'Period', "'":'Backslash', '<':'IntlBackslash'};
+function kodFor(c){
+  c = c.toLowerCase();
+  return /^[a-z]$/.test(c) ? 'Key' + c.toUpperCase() : /^\d$/.test(c) ? 'Digit' + c : PLATS[c];
+}
+function skriv(bort, text){
+  if(!hallna.size) return skarm.text('\b'.repeat(bort) + text);
+  for(let n = 0; n < bort; n++) tangent('Backspace');
+  for(const c of text){
+    const kod = hallna.size && kodFor(c);
+    if(kod) tangent(kod); else skarm.text(c);
+  }
+}
 falt.addEventListener('input', (e) => {
-  if(e.inputType === 'deleteContentBackward') skarm.kombination(['Backspace']);
-  else if(e.inputType === 'insertLineBreak') skarm.kombination(['Enter']);
-  else if(!e.isComposing && e.data) skarm.text(e.data);
-  if(!e.isComposing) falt.value = ' ';
+  const fore = [...skickat], nu = [...falt.value], hade = hallna.size;
+  let lika = 0;
+  while(lika < fore.length && fore[lika] === nu[lika]) lika++;
+  skickat = falt.value;
+  if(lika < fore.length || lika < nu.length) skriv(fore.length - lika, nu.slice(lika).join(''));
+  // Mitt i ett ord får fältet vara, annars tappar tangentbordet sitt förslag.
+  if(hade || !nu.length || nu.includes('\n') || (!e.isComposing && nu.length > 200)) nolla();
 });
-falt.addEventListener('compositionend', (e) => { if(e.data) skarm.text(e.data); falt.value = ' '; });
+// Ett riktigt tangentbord till en platta, medan fältet har fokus.
+falt.addEventListener('keydown', (e) => {
+  if(e.isComposing || !e.code || e.key === 'Unidentified' || e.key === 'Backspace') return;
+  const med = [e.ctrlKey && 'ControlLeft', e.altKey && 'AltLeft', e.metaKey && 'MetaLeft', e.shiftKey && 'ShiftLeft'].filter(Boolean);
+  if(/^(Control|Alt|Meta|Shift|CapsLock)/.test(e.key) || e.getModifierState('AltGraph')) return;
+  if(e.key.length === 1 && !e.ctrlKey && !e.metaKey) return; // vanliga tecken kommer som text
+  e.preventDefault(); tangent(...med, e.code); nolla();
+});
+
+const GRUND = [['Esc', 'Escape'], ['Tab', 'Tab'], ['Ctrl', '+ControlLeft'], ['Alt', '+AltLeft'], ['Super', '+MetaLeft'],
+  ['Home', 'Home'], ['↑', 'ArrowUp'], ['End', 'End'],
+  ['Fn', 'fn'], ['Skift', '+ShiftLeft'], ['Del', 'Delete'], ['PgUp', 'PageUp'], ['PgDn', 'PageDown'],
+  ['←', 'ArrowLeft'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']];
+const FN = [...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ['F' + n, 'F' + n]), ['Fn', 'fn'],
+  ...[9, 10, 11, 12].map(n => ['F' + n, 'F' + n]), ['Kopiera', 'ControlLeft KeyC'], ['Klistra', 'ControlLeft KeyV'], ['Fönster', 'AltLeft Tab']];
+const NAMN = {'↑':'Pil upp', '↓':'Pil ned', '←':'Pil vänster', '→':'Pil höger'};
+function tangenter(fn){
+  rad.replaceChildren(...(fn ? FN : GRUND).map(([text, kod]) => {
+    const k = document.createElement('button'); k.type = 'button'; k.textContent = text; k.tabIndex = -1;
+    k.classList.toggle('lang', text.length > 5);
+    if(NAMN[text]) k.ariaLabel = NAMN[text];
+    if(kod[0] === '+') k.dataset.hall = kod.slice(1); else k.dataset.kod = kod;
+    if(kod === 'fn') k.ariaPressed = String(!!fn);
+    return k;
+  }));
+  for(const [k, lage] of [...hallna]) hall(k, lage);
+}
+tangenter(false);
+let upprepa;
+const sluta = () => { clearTimeout(upprepa); };
+rad.addEventListener('pointerdown', (e) => {
+  e.preventDefault(); sluta();
+  const {hall:h, kod} = e.target.dataset;
+  if(h) return hall(h, ((hallna.get(h) || 0) + 1) % 3);
+  if(!kod) return;
+  if(kod === 'fn') return tangenter(e.target.ariaPressed !== 'true');
+  nolla(); // markören flyttas, så det som skrivits går inte att rätta längre
+  tangent(...kod.split(' '));
+  if(!/^(Arrow|Page|Delete|Tab)/.test(kod)) return;
+  const igen = () => { tangent(kod); upprepa = setTimeout(igen, 50); };
+  upprepa = setTimeout(igen, 400);
+});
+for(const typ of ['pointerup', 'pointercancel']) window.addEventListener(typ, sluta, true);
+// Fältet får inte tappa fokus när man trycker på en knapp, då stängs tangentbordet.
+for(const el of [rad, $('fram'), $('skriv')]) for(const typ of ['mousedown', 'touchstart'])
+  el.addEventListener(typ, (e) => { if(el === rad || typ === 'mousedown') e.preventDefault(); }, {passive:false});
+yta.addEventListener('touchstart', (e) => e.preventDefault(), {passive:false});
+
+function vaxla(){
+  if(document.activeElement === falt) return falt.blur();
+  nolla(); falt.focus({preventScroll:true});
+}
+$('fram').onclick = $('skriv').onclick = vaxla;
+$('fram').hidden = !matchMedia('(any-pointer: coarse)').matches;
+falt.addEventListener('focus', () => { rad.hidden = false; $('fram').ariaPressed = 'true'; placera(); });
+falt.addEventListener('blur', () => {
+  sluta(); rad.hidden = true; $('fram').ariaPressed = 'false'; tangenter(false);
+  for(const k of [...hallna.keys()]) hall(k, 0);
+  tacker = 0; placera(); tryckt = null;
+});
+
+// Raden följer tangentbordets överkant, och vyn kan dras upp så att inget av
+// skrivbordet är dolt. Skrivbordets storlek ändras inte.
+let tacker = 0;
+function placera(){
+  const v = window.visualViewport, oppet = !rad.hidden;
+  const nu = v && v.scale < 1.01 ? Math.max(0, innerHeight - v.height - v.offsetTop) : 0;
+  // Androids bakåtknapp gömmer tangentbordet utan att fältet tappar fokus.
+  if(oppet && tacker > 120 && nu < 60) return falt.blur();
+  tacker = nu;
+  const botten = document.fullscreenElement ? 0 : 44, under = Math.max(nu, botten);
+  rad.style.bottom = under + 'px';
+  $('fram').style.bottom = oppet ? under + rad.offsetHeight + 8 + 'px' : '';
+  const r = yta.getBoundingClientRect(), fore = skymt;
+  skymt = oppet ? Math.max(0, r.bottom - innerHeight + under + rad.offsetHeight) : 0;
+  // Stället man tryckte på ska synas ovanför tangentbordet.
+  const synligt = r.height - skymt;
+  const y = tryckt - py - r.top;
+  flytta(0, skymt > fore && tryckt !== null && y > synligt - 40 ? y - synligt / 2 : 0);
+}
+window.visualViewport?.addEventListener('resize', placera);
+window.visualViewport?.addEventListener('scroll', placera);
 
 // En flik i bakgrunden ska inte dra bandbredd.
 document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(document.hidden); });

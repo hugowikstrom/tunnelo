@@ -96,6 +96,13 @@ Det visas då förminskat i sin helhet eller zoomat, och musen vid kanten flytta
 vyn. Ctrl+Alt+Z växlar mellan hela och skarpt (100 %), och två fingrar som nyper
 zoomar fritt. Allt sker i webbläsaren; agenten får bara en annan storlek.
 
+På pekskärmar öppnar den runda knappen telefonens tangentbord, med en rad
+specialtangenter ovanför. Ctrl, Alt, Skift och Super gäller nästa tangent, och två
+tryck låser dem. Ett osynligt fält tar emot texten, och bara skillnaden mot det
+som redan skickats går vidare, så ordförslag och rättning fungerar. Tecken som
+saknar egen tangent i GNOME:s layout översätts i `agent/src/tecken.rs`; emoji går
+inte att skriva.
+
 Begränsningar: ett fönster åt gången, H.264 upp till 4096 punkter, och större
 pekare än 128 punkter förminskas. Nära fönstrets kant kan webbläsaren byta en
 stor pekare mot sin egen pil. Fullt tangentbordslås finns
