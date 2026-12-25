@@ -173,6 +173,17 @@ och proxar till Flask på 8090 med automatisk HTTPS.
 
 Användarna sparas i `server/users.json` (gitignorad).
 
+### Som app på telefonen
+Mobiler får en ruta om att installera Tunnelo (`templates/_installera.html`). Android
+frågar direkt, på iPhone görs det med Dela → *Lägg till på hemskärmen*. *Inte nu* gäller
+i 30 dagar, och rutan finns alltid under *Hjälp*. Manifest och ikoner ligger i
+`server/static/app`. I appen öppnas skrivbord och terminal på plats i stället för i nya
+fönster, och har en ⌂-knapp tillbaka (`templates/_app.html`).
+
+Appen på iPhone delar inte kakor med Safari. Mejlets inloggningslänk ska därför kopieras
+och klistras in på väntesidan i appen. Det finns ingen service worker: utan servern
+finns inget att visa.
+
 ### Miljövariabler (webapp)
 | Variabel | Default | Betydelse |
 |----------|---------|-----------|

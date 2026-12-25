@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d1117">
+{% include "_app.html" %}
 <title>SSH {{ user }}@{{ host }}</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
 <style>
@@ -183,6 +185,7 @@
   <div id="botten">
     <div id="rad">
       <div id="ctrl">
+        <button class="ghost ikonknapp" data-hem hidden title="{{ 'Home' if lang=='en' else 'Till startsidan' }}">⌂</button>
         <button class="ghost ikonknapp" id="mikknapp" title="Håll inne och tala (Whisper tal-till-text)">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>

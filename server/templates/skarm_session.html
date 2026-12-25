@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
+<meta name="theme-color" content="#161b22">
+{% include "_app.html" %}
 <title>Skrivbord — Tunnelo</title>
 <style>
   *{box-sizing:border-box}
@@ -57,6 +59,7 @@
 <div id="tangenter" data-egen role="toolbar" aria-label="Specialtangenter" hidden></div>
 <button id="fram" data-egen aria-label="Tangentbord" aria-pressed="false" title="Visa eller dölj tangentbordet" hidden>⌨</button>
 <div id="botten" data-egen>
+  <button data-hem hidden aria-label="Till startsidan" title="Till startsidan">⌂</button>
   <span id="matare"></span>
   <select id="kombo" aria-label="Skicka tangenter">
     <option value="">Skicka tangenter…</option>

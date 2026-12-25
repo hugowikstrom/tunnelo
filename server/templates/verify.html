@@ -16,12 +16,25 @@
   <p class="muted" style="font-size:.85rem">{{ t('lank_oppna_samma') }}</p>
   <p class="muted" id="vantar" style="font-size:.8rem;color:var(--dim)">{{ t('lank_vantar') }}</p>
 
+  {# Mejlets länk öppnas i webbläsaren, men en app på iPhone har egna kakor. #}
+  <details id="klistra" class="muted" style="margin-top:.9rem">
+    <summary>{{ 'Did the link open somewhere else?' if lang=='en' else 'Öppnas länken någon annanstans?' }}</summary>
+    <p>{{ 'Press and hold the link in the email, copy it and paste it here.' if lang=='en' else 'Håll fingret på länken i mejlet, kopiera den och klistra in den här.' }}</p>
+    <input type="text" id="lank" autocapitalize="none" autocomplete="off" spellcheck="false"
+           aria-label="{{ 'Login link' if lang=='en' else 'Inloggningslänk' }}" placeholder="https://…/magic/…">
+  </details>
+
   <p class="muted" style="margin:.9rem 0 0;font-size:.8rem">
     <a href="{{ url_for('login') }}" style="color:var(--accent)">{{ t('annan_adress') }}</a>
   </p>
 </div>
 <style>@keyframes snurr{to{transform:rotate(360deg)}}</style>
 <script>
+document.getElementById('klistra').open = somApp;
+document.getElementById('lank').addEventListener('input', (e) => {
+  const token = /\/magic\/([\w-]{20,})/.exec(e.target.value)?.[1];
+  if (token) location.href = {{ url_for('magic', token='TOKEN')|tojson }}.replace('TOKEN', token);
+});
 // Pollar tills DENNA webbläsare blivit inloggad (via länken i mailet), gå sedan in.
 setInterval(async () => {
   try {

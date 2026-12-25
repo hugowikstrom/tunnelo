@@ -1,0 +1,33 @@
+{# Gör sidan till en del av den installerade appen. Ligger i <head> på varje sida. #}
+<link rel="manifest" href="{{ url_for('static', filename='app/app.webmanifest') }}">
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='app/ikon-192.png') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='app/apple-180.png') }}">
+<meta name="apple-mobile-web-app-title" content="Tunnelo">
+<style>[data-hem][hidden]{display:none!important}</style>
+<script>
+// En installerad app på telefonen har ett enda fönster. Nya fönster hamnar annars i
+// webbläsaren, på iPhone dessutom utloggade, så där öppnas allt på plats.
+window.somApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+if(somApp && matchMedia('(pointer: coarse)').matches){
+  const oppna = window.open.bind(window);
+  let pavag = false;   // flera autostarter: den första gäller
+  addEventListener('pageshow', () => { pavag = false; });
+  window.open = (url, ...mer) => {
+    const u = new URL(url || 'about:blank', location.href);
+    if(u.protocol === 'about:') return null;      // anroparen byter då sida själv
+    if(u.origin !== location.origin) return oppna(url, ...mer);
+    if(!pavag){ pavag = true; location.href = u.href; }
+    return window;
+  };
+  addEventListener('click', (e) => {
+    const a = e.target.closest?.('a[target]');
+    if(a && a.origin === location.origin) a.removeAttribute('target');
+  }, true);
+  addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('[data-hem]').forEach((k) => {
+      k.hidden = false;
+      k.onclick = () => { location.href = {{ url_for('home')|tojson }}; };
+    });
+  });
+}
+</script>

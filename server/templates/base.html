@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tunnelo{% block titel %}{% endblock %}</title>
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" content="#f4f7fb" media="(prefers-color-scheme:light)">
+{% include "_app.html" %}
 <style>
   :root{
     --bg:#0d1117; --card:#161b22; --line:#26303d; --txt:#e6edf3;
@@ -47,6 +50,7 @@
   .qr{background:#fff;border-radius:12px;padding:1rem;width:230px;margin:0 auto 1rem;
     display:block}
   .qr svg{width:100%;height:auto;display:block}
+  [hidden]{display:none!important}
   .muted{color:var(--dim);font-size:.85rem}
   .top{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem}
   .sprakval{display:flex;gap:.4rem;justify-content:flex-end;margin-bottom:.4rem}
@@ -79,6 +83,7 @@
     </div>
     {% block topphoger %}{% endblock %}
   </div>
+  {% include "_installera.html" %}
   {% block innehall %}{% endblock %}
 </div>
 </body>
