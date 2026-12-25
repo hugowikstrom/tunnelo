@@ -120,8 +120,9 @@ allt som rör dem finns i `agent/src/mutter.rs`.
 ---
 
 ### Inställningsraden i helskärm
-Når musen överkanten visas *⚙ Inställningar* bredvid webbläsarens kryss. Den tar fram
-raden, som ligger kvar tills man klickar på skrivbordet. På pekskärm: tryck högst upp.
+Når musen överkanten visas *⚙ Inställningar* bredvid webbläsarens kryss. Den fäller
+ut raden som en meny, som stängs när musen lämnat den eller man klickar på
+skrivbordet. På pekskärm: tryck högst upp.
 
 ### Mikrofonen
 Knappen *Mikrofon* skickar enhetens mikrofon till skrivbordet, där den heter

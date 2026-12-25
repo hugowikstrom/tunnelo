@@ -13,12 +13,16 @@
   #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden;touch-action:none}
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
-  /* I helskärm kommer raden fram ur knappen bredvid webbläsarens eget kryss,
+  /* I helskärm är raden en meny under knappen bredvid webbläsarens eget kryss,
      som Chrome ritar mitt i överkanten, 45–93 punkter ner. */
-  :fullscreen #botten.framme{display:flex;top:100px;bottom:auto;left:50%;right:auto;transform:translateX(-50%);
-    max-width:calc(100% - 1rem);height:52px;border:1px solid #475264;border-radius:12px;box-shadow:0 8px 30px #000a}
+  :fullscreen #botten.framme{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;top:93px;bottom:auto;right:auto;
+    left:max(8px,min(50% + 34px,100% - 268px));width:260px;height:auto;max-height:calc(100% - 101px);overflow:hidden auto;padding:.6rem;
+    border:1px solid #475264;border-radius:12px;box-shadow:0 8px 30px #000a}
+  :fullscreen #botten.framme :is(button,select){width:100%;min-height:36px;text-align:left}
+  :fullscreen #botten.framme #matare{margin:0 0 .2rem;white-space:normal}
   #installningar{position:fixed;top:49px;left:calc(50% + 34px);height:40px;border-radius:20px;padding:0 1rem;
     background:#161b22;border-color:#475264;box-shadow:0 4px 16px #0008;white-space:nowrap}
+  #installningar[aria-expanded=true]{border-color:#3fb6ff;color:#3fb6ff}
   #installningar[hidden]{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
   #duk{display:block;transform-origin:0 0;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
@@ -66,7 +70,7 @@
 <div id="tips" hidden></div>
 <div id="tangenter" data-egen role="toolbar" aria-label="Specialtangenter" hidden></div>
 <button id="fram" data-egen aria-label="Tangentbord" aria-pressed="false" title="Visa eller dölj tangentbordet" hidden>⌨</button>
-<button id="installningar" data-egen hidden>⚙ Inställningar</button>
+<button id="installningar" data-egen aria-expanded="false" aria-controls="botten" hidden>⚙ Inställningar</button>
 <div id="botten" data-egen>
   <button data-hem hidden aria-label="Till startsidan" title="Till startsidan">⌂</button>
   <span id="matare"></span>
@@ -376,12 +380,28 @@ document.addEventListener('fullscreenchange', () => {
   skarm.slapp();
   if(!document.fullscreenElement) navigator.keyboard?.unlock?.();
 });
-// Raden i helskärm. Knappen visas när musen når överkanten, som webbläsarens
-// kryss, och raden ligger kvar tills man klickar på skrivbordet.
-let knapptid;
-function radFram(pa){
-  $('installningar').hidden = true;
+// Raden i helskärm är en meny. Knappen visas när musen når överkanten, som
+// webbläsarens kryss, och menyn stängs när musen lämnat den.
+let knapptid, menytid;
+function meny(pa){
+  clearTimeout(menytid); clearTimeout(knapptid);
+  $('installningar').hidden = !pa;
+  $('installningar').ariaExpanded = String(pa);
   $('botten').classList.toggle('framme', pa);
+}
+// En utfälld vallista ligger ofta utanför menyn. Den får vara öppen i fred.
+function listaOppen(){
+  const v = [...$('botten').querySelectorAll('select')];
+  try { return v.some(x => x.matches(':open')); }
+  catch(e){ return v.includes(document.activeElement); }
+}
+function lamnad(){
+  clearTimeout(menytid);
+  menytid = setTimeout(() => listaOppen() ? lamnad() : meny(false), 400); // hinner över glipan till knappen
+}
+for(const d of [$('installningar'), $('botten')]){
+  d.addEventListener('pointerenter', () => clearTimeout(menytid));
+  d.addEventListener('pointerleave', (e) => { if(e.pointerType === 'mouse' && $('botten').classList.contains('framme')) lamnad(); });
 }
 window.addEventListener('pointermove', (e) => {
   if(!document.fullscreenElement || e.buttons || $('botten').classList.contains('framme')) return;
@@ -394,11 +414,11 @@ window.addEventListener('pointerdown', (e) => {
   // Ett finger når inte kanten på punkten när.
   if(e.pointerType === 'touch' && e.clientY <= 24){ $('installningar').hidden = false;
     clearTimeout(knapptid); knapptid = setTimeout(() => { $('installningar').hidden = true; }, 4000); }
-  else if(e.target === duk) radFram(false);
+  else if(e.target === duk) meny(false);
 }, true);
-$('installningar').onclick = () => radFram(true);
+$('installningar').onclick = () => meny(!$('botten').classList.contains('framme'));
 document.addEventListener('fullscreenchange', () => {
-  radFram(false);
+  meny(false);
   $('helskarm').textContent = document.fullscreenElement ? 'Lämna helskärm' : 'Helskärm';
 });
 $('kombo').onchange = (e) => { if(e.target.value) skarm.kombination(e.target.value.split(' ')); e.target.value = ''; duk.focus(); };
