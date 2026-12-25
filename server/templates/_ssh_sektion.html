@@ -78,6 +78,7 @@
   fieldset.falt>legend{padding:0;font-size:.88rem;font-weight:600;margin-bottom:.35rem}
   .val{display:grid;gap:.5rem}
   .val.tva{grid-template-columns:1fr 1fr}
+  .val .bred{grid-column:1/-1}
   .val label{display:flex;gap:.6rem;align-items:flex-start;margin:0;padding:.7rem .8rem;cursor:pointer;
     border:1px solid var(--line);border-radius:10px;color:var(--txt);font-size:.92rem}
   .val label:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
@@ -132,7 +133,9 @@
           <label><input type="radio" name="var" value="annan"><span>{{ 'Another server' if en else 'En annan server' }}
             <small>{{ 'Over SSH, by address' if en else 'Via SSH, med adress' }}</small></span></label>
           <label><input type="radio" name="var" value="har"><span>{{ 'This server' if en else 'Den här servern' }}
-            <small>{{ 'The machine running Tunnelo' if en else 'Maskinen som kör Tunnelo' }}</small></span></label>
+            <small>{{ 'Terminal on the machine running Tunnelo' if en else 'Terminal på maskinen som kör Tunnelo' }}</small></span></label>
+          {% if is_admin %}<label class="bred"><input type="radio" name="var" value="skarm"><span>{{ 'Remote desktop' if en else 'Fjärrskrivbord' }}
+            <small>{{ 'The whole screen of this server, with mouse, keyboard and sound' if en else 'Hela skärmen på den här servern, med mus, tangentbord och ljud' }}</small></span></label>{% endif %}
         </div>
       </fieldset>
       <div class="par" id="adressrad">
@@ -466,9 +469,9 @@
     document.querySelectorAll('#ny .falt > .felrad:not(#formfel)').forEach(e => e.remove());
   }
   function anpassaFalt(){
-    const skarm = !!redigerar && arSkarm(redigerar), har = vald('var') === 'har';
+    const andrar = !!redigerar && arSkarm(redigerar), skarm = andrar || vald('var') === 'skarm', har = vald('var') === 'har';
     document.querySelectorAll('#ny .ssh').forEach(e => { e.hidden = skarm; });
-    $('var-falt').hidden = skarm; $('adressrad').hidden = skarm || har;
+    $('var-falt').hidden = andrar; $('adressrad').hidden = skarm || har;
     $('losentips').textContent = redigerar?.pkey ? T('Behövs inte: inloggningen sker med nyckel.', 'Not needed: you log in with a key.')
       : redigerar?.losen ? T('Sparat. Lämna tomt för att behålla det.', 'Saved. Leave empty to keep it.')
       : har ? T('Behövs oftast inte på den här servern.', 'Usually not needed on this server.')
@@ -476,6 +479,7 @@
   }
   function redigera(c, kopia){
     redigerar = c && !kopia ? c : null; klientVald = !!c;
+    document.querySelector('[name=var][value=skarm]')?.closest('label').toggleAttribute('hidden', !!c);
     const v = c || {host:'', user:'', port:'22', tset:['claude'], klient:'standard', mus:true};
     $('ny').reset(); rensaFel();
     $('rubrik').textContent = redigerar ? T('Redigera ', 'Edit ') + visaNamn(c) : T('Ny anslutning', 'New connection');
@@ -519,6 +523,12 @@
   function las(){
     rensaFel(); tolkaAdress();
     if(redigerar && arSkarm(redigerar)) return Object.assign({}, redigerar, {namn:$('namn').value.trim()});
+    if(vald('var') === 'skarm'){
+      // Det finns bara ett skrivbord. Är det redan sparat används det kortet.
+      const p = Object.assign({host:'localhost', user:'skrivbord', port:'22', tset:[], favorit:false, senast:0}, ANSL.find(arSkarm), {klient:'skarm'});
+      if($('namn').value.trim()) p.namn = $('namn').value.trim();
+      return p;
+    }
     const har = vald('var') === 'har', fel = [];
     const c = {namn:$('namn').value.trim(), user:$('user').value.trim(),
       host:har ? (redigerar && lokal(redigerar) ? redigerar.host : 'localhost') : $('host').value.trim(),
