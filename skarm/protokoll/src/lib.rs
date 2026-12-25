@@ -10,7 +10,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 9;
+pub const VERSION: u8 = 10;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -64,6 +64,15 @@ pub enum FranKlient {
     GlomRutor,
     /// Tider sedan förra pulsen: vad, och tiondels millisekunder. Se `matt`.
     Matt(Vec<(u8, u16)>),
+    /// 20 ms ur webbläsarens mikrofon, se `mik`. Första paketet slår på.
+    Mikrofon(u8, Vec<u8>),
+}
+
+pub mod mik {
+    pub const AV: u8 = 0;
+    pub const OPUS: u8 = 1;
+    /// 24 kHz s16le mono, från webbläsare utan ljudkodare.
+    pub const RA: u8 = 2;
 }
 
 /// Det webbläsaren mäter.
@@ -76,6 +85,13 @@ pub mod matt {
     pub const MALA: u8 = 2;
     /// Från tangent eller klick till nästa ritade bild.
     pub const SVAR: u8 = 3;
+    /// Inte tider: hur många gånger rutminnet respektive duken inte stämde med
+    /// agentens kontrollsumma, och skalan bilden visas i, i promille.
+    pub const FEL_MINNE: u8 = 100;
+    pub const FEL_DUK: u8 = 101;
+    pub const VISAS: u8 = 102;
+    /// Avkodaren stannade, eller grafikkortet startade om.
+    pub const FEL_VIDEO: u8 = 103;
     /// Tak per meddelande.
     pub const MEST: usize = 500;
 }
@@ -199,6 +215,7 @@ impl FranKlient {
                 let b: Vec<u8> = v.iter().flat_map(|(t, v)| [*t, *v as u8, (*v >> 8) as u8]).collect();
                 med(17, &[&b])
             }
+            Mikrofon(typ, d) => med(18, &[&[*typ], d]),
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -232,6 +249,7 @@ impl FranKlient {
                 }
                 Matt(r.chunks_exact(3).map(|p| (p[0], u16::from_le_bytes([p[1], p[2]]))).collect())
             }
+            18 => Mikrofon(l.u8()?, l.rest()),
             _ => return None,
         })
     }
@@ -261,6 +279,8 @@ mod prov {
             F::Ljud(false),
             F::RutKvitto(513),
             F::GlomRutor,
+            F::Mikrofon(mik::OPUS, vec![1, 2]),
+            F::Mikrofon(mik::AV, vec![]),
             F::Matt(vec![(0, 123), (3, u16::MAX)]),
         ] {
             assert_eq!(F::avkoda(&m.koda()), Some(m));

@@ -19,7 +19,7 @@
 //! inte glida isär. Meddelandena är numrerade. Kommer en klient tillbaka efter
 //! ett avbrott och har läst allt fortsätter minnet, annars börjar båda om.
 
-use protokoll::rutor::{vikt, Bitar, Ram, Storlek, FILM, FOLJER, FORM, FOTO, FOTOSTYCKE, MASK, RUTA, TOM};
+use protokoll::rutor::{vikt, Bitar, Ram, Storlek, FILM, FOLJER, FORM, FOTO, FOTOSTYCKE, HELA, MASK, RUTA, TOM, Yta, YTSTEG};
 use protokoll::TillKlient;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
@@ -37,6 +37,8 @@ const TRADAR: usize = 6;
 /// med högst så många millisekunder emellan. Bredvid film räcker vad som helst.
 const FILM_ANDRINGAR: u8 = 4;
 const FILM_TAKT: u64 = 700;
+/// Så många ändringar i rad med text gör den skarp, fast den rör sig.
+const FILM_SKRIFT: u8 = 3;
 /// Så länge ska den stå still för att bli skarp igen.
 pub const FILM_SLUT: u64 = 200;
 /// Statistikens gränser: hur många nya rutor sedan låg det som behövdes igen?
@@ -63,6 +65,10 @@ struct Rorelse {
     senast: u64,
     film: bool,
     summa: u64,
+    /// Så många ändringar i rad som sett ut som text.
+    skrift: u8,
+    /// Där något rört sig sedan rutan blev film.
+    yta: Yta,
 }
 
 pub struct Rutminne {
@@ -74,6 +80,8 @@ pub struct Rutminne {
     /// Klientens senaste stillbild, så långt den är känd.
     forra: Ram,
     forra_karta: Vec<u16>,
+    /// Filmrutornas ytor som klienten har dem.
+    forra_film: Vec<Yta>,
     /// Plats → ruta.
     nycklar: Vec<u64>,
     /// Förflyttningarna i den senaste bilden, vanligast först.
@@ -132,6 +140,7 @@ enum Kalla {
 pub struct Plan {
     karta: Vec<u16>,
     saknas: Vec<Saknad>,
+    film: Vec<Yta>,
     lika: bool,
     /// Bildpunkter som måste skickas, utöver fotona.
     #[cfg(test)]
@@ -152,7 +161,7 @@ impl Rutminne {
         let id = RandomState::new().hash_one(0) as u32 | 1;
         Rutminne {
             id, serie: 0, zstd: None, platser: HashMap::new(), lediga: (0..storlek.platser as u16).rev().collect(), forra: Ram::default(),
-            forra_karta: Vec::new(), nycklar: vec![0; storlek.platser], flytt: Vec::new(), storlek,
+            forra_karta: Vec::new(), forra_film: Vec::new(), nycklar: vec![0; storlek.platser], flytt: Vec::new(), storlek,
             packat: 0, byte: 0, vantat: Vec::new(), rorelse: Vec::new(), start: Instant::now(), klocka: 0, utslangda: HashMap::new(),
             #[cfg(test)]
             tid: None,
@@ -218,16 +227,35 @@ impl Rutminne {
             ram.ruta(x, y, &mut bit);
             Some((summera(&bit), bit))
         });
+        // Där filmen var kan det nu rulla text, som aldrig står still. Enstaka
+        // textrutor inne i en film får vara: de skulle bara göra den långsam.
+        for i in 0..ram.antal() {
+            if !self.rorelse[i].film {
+                continue;
+            }
+            let (x, y) = xy(i);
+            ram.ruta(x, y, &mut bit);
+            let summa = summera(&bit);
+            if summa != self.rorelse[i].summa {
+                let yta = if self.forra_karta[i] == TOM { HELA } else { andrad_yta(&bit, &self.forra, (x, y)) };
+                let r = &mut self.rorelse[i];
+                (r.summa, r.senast) = (summa, nu);
+                r.skrift = if skrift(&bit) { (r.skrift + 1).min(FILM_SKRIFT) } else { 0 };
+                r.yta = forena(r.yta, yta);
+            }
+        }
+        let ror_sig = |r: &&Rorelse| r.film && nu - r.senast < FILM_SLUT;
+        let text = self.rorelse.iter().filter(ror_sig).filter(|r| r.skrift == FILM_SKRIFT).count();
+        let mest_text = text * 2 > self.rorelse.iter().filter(ror_sig).count();
+        let blir_text: Vec<bool> = (0..ram.antal()).map(|i| {
+            let r = &self.rorelse[i];
+            r.film && r.skrift == FILM_SKRIFT && (mest_text || filmgrannar(&self.rorelse, i, kol) < 2)
+        }).collect();
         for (i, k) in karta.iter_mut().enumerate() {
             let (x, y) = xy(i);
             if self.rorelse[i].film {
-                ram.ruta(x, y, &mut bit);
-                let summa = summera(&bit);
                 let r = &mut self.rorelse[i];
-                if summa != r.summa {
-                    (r.summa, r.senast) = (summa, nu);
-                }
-                if nu - r.senast < FILM_SLUT {
+                if nu - r.senast < FILM_SLUT && !blir_text[i] {
                     *k = FILM;
                     continue;
                 }
@@ -286,15 +314,16 @@ impl Rutminne {
         if sok {
             self.hitta_film(&mut saknas, &mut karta, kol, nu);
         }
+        let film: Vec<Yta> = karta.iter().zip(&self.rorelse).filter(|(k, _)| **k == FILM).map(|(_, r)| r.yta).collect();
         // Det som återstår av en delad bild är okänt både förut och nu.
-        let lika = saknas.is_empty() && karta == self.forra_karta;
+        let lika = saknas.is_empty() && karta == self.forra_karta && film == self.forra_film;
         #[cfg(test)]
         let punkter = saknas.iter().map(|s| match &s.kalla {
             Kalla::Kopia(_) | Kalla::Foto => 0,
             Kalla::Form { mask, andra, .. } => andra.as_ref().map_or(mask, |a| &a.1).iter().map(|b| b.count_ones() as usize).sum(),
             Kalla::Punkter => RUTA * RUTA,
         }).sum();
-        Plan { karta, saknas, lika, #[cfg(test)] punkter }
+        Plan { karta, saknas, film, lika, #[cfg(test)] punkter }
     }
 
     /// Foton som byts gång på gång är film. De går som video, för där syns inte
@@ -311,10 +340,14 @@ impl Rutminne {
             s.var.retain(|&i| {
                 let r = self.rorelse[i];
                 let andringar = if nu - r.senast <= FILM_TAKT { r.andringar.saturating_add(1) } else { 1 };
-                let granne = || [i.wrapping_sub(kol), i + kol, if i % kol > 0 { i - 1 } else { usize::MAX }, if (i + 1) % kol > 0 { i + 1 } else { usize::MAX }]
-                    .iter().any(|&g| self.rorelse.get(g).is_some_and(|r| r.film));
+                let granne = || match filmgrannar(&self.rorelse, i, kol) {
+                    0 => false,
+                    1 => !skrift(&s.bit), // text intill en film ska vara skarp
+                    _ => true,
+                };
                 let film = andringar >= FILM_ANDRINGAR && (foto || granne());
-                self.rorelse[i] = Rorelse { andringar, senast: nu, film, summa: s.nyckel };
+                let yta = if !film || self.forra_karta[i] == TOM { HELA } else { andrad_yta(&s.bit, &self.forra, (i % kol * RUTA, i / kol * RUTA)) };
+                self.rorelse[i] = Rorelse { andringar, senast: nu, film, summa: s.nyckel, skrift: 0, yta };
                 if film {
                     karta[i] = FILM;
                     nya = true;
@@ -336,7 +369,7 @@ impl Rutminne {
 
     /// Meddelandet som visar bilden, med högst `max` nya rutor.
     pub fn utfor(&mut self, ram: &Ram, plan: Plan, max: usize) -> io::Result<Svar> {
-        let Plan { mut karta, saknas, .. } = plan;
+        let Plan { mut karta, film, saknas, .. } = plan;
         self.serie += 1;
         let nu = self.nu();
         for (_, f) in karta.iter().zip(&self.forra_karta).filter(|(k, f)| k != f && **f < FILM) {
@@ -453,6 +486,8 @@ impl Rutminne {
         let foto = packa_foton(&foton);
         let huvud = [(nya.len() / 3) as u16, karta.len() as u16];
         let mut ra: Vec<u8> = huvud.iter().chain(&nya).chain(&karta).chain(&andra).flat_map(|v| v.to_le_bytes()).collect();
+        ra.extend(film.iter().flatten());
+        self.forra_film = film;
         ra.extend(masker);
         ra.extend(punkter);
         let fotobyte = foto.len() as u64;
@@ -586,6 +621,44 @@ fn foto(bit: &Bitar) -> bool {
     bit.chunks_exact(RUTA).map(|r| r.windows(2).filter(|p| p[0] == p[1]).count()).sum::<usize>() < RUTA * RUTA * FOTOGRANS / 100
 }
 const FOTOGRANS: usize = 25;
+
+/// Hur många av de fyra närmaste rutorna som är film.
+fn filmgrannar(r: &[Rorelse], i: usize, kol: usize) -> usize {
+    let film = |i: usize| r.get(i).is_some_and(|r| r.film) as usize;
+    film(i.wrapping_sub(kol)) + film(i + kol) + if i % kol > 0 { film(i - 1) } else { 0 } + if (i + 1) % kol > 0 { film(i + 1) } else { 0 }
+}
+
+/// Minsta ytan i rutan på `plats` som rymmer allt som skiljer sig från `forra`.
+fn andrad_yta(bit: &Bitar, forra: &Ram, plats: (usize, usize)) -> Yta {
+    let mut f: Bitar = [0; RUTA * RUTA];
+    forra.ruta(plats.0, plats.1, &mut f);
+    let mut ut: Yta = [HELA[2], HELA[3], 0, 0];
+    for i in (0..RUTA * RUTA).step_by(YTSTEG).filter(|&i| bit[i..i + YTSTEG] != f[i..i + YTSTEG]) {
+        let (x, y) = ((i % RUTA / YTSTEG) as u8, (i / RUTA / YTSTEG) as u8);
+        ut = [ut[0].min(x), ut[1].min(y), ut[2].max(x + 1), ut[3].max(y + 1)];
+    }
+    if ut[2] == 0 { [0; 4] } else { ut }
+}
+
+fn forena(a: Yta, b: Yta) -> Yta {
+    match (a, b) {
+        ([0, 0, 0, 0], y) | (y, [0, 0, 0, 0]) => y,
+        _ => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    }
+}
+
+/// Text och knappar: jämna ytor med hårda kanter. En lugn yta i en film har
+/// också många lika grannar, men där är resten bara svagt brus.
+fn skrift(bit: &Bitar) -> bool {
+    let (mut lika, mut hard) = (0, 0);
+    for p in bit.chunks_exact(RUTA).flat_map(|r| r.windows(2)) {
+        let (a, b) = (p[0].to_le_bytes(), p[1].to_le_bytes());
+        lika += (p[0] == p[1]) as usize;
+        hard += (0..3).any(|i| a[i].abs_diff(b[i]) > 40) as usize;
+    }
+    let alla = RUTA * (RUTA - 1);
+    lika * 2 > alla && hard * 5 > alla - lika
+}
 
 /// Packar fotona i flera trådar, ett stycke i taget.
 fn packa_foton(foton: &[&Bitar]) -> Vec<u8> {
@@ -879,6 +952,69 @@ mod prov {
         for n in 0..6 {
             assert_eq!(steg(10_000 + n * 1500, &brus(1280, 768, 200 + 2 * n as u32)).1, 0);
         }
+    }
+
+    /// En rad "text": svarta staplar på vitt, olika för varje frö.
+    fn text(b: usize, h: usize, fro: u32) -> Ram {
+        let mut r = brus(b, h, fro);
+        let val: Vec<u32> = (0..b * h).map(|i| r.px[i / b / 8 * 8 * b + i % b / 3 * 3]).collect();
+        r.px.iter_mut().zip(val).for_each(|(p, v)| *p = if v & 0xff < 70 { 0xff00_0000 } else { 0xffff_ffff });
+        r
+    }
+
+    #[test]
+    fn text_blir_aldrig_kvar_som_video() {
+        let mut m = Rutminne::ny(STORT);
+        let mut r = brus(1280, 768, 1);
+        let mut steg = |t: u64, r: &Ram| {
+            m.tid = Some(t);
+            m.nasta(r, 4096, true).unwrap();
+            m.film()
+        };
+        // Text som rullar intill en film är skarp hela tiden.
+        for n in 0..12 {
+            klistra(&mut r, &brus(256, 128, 100 + 2 * n), 128, 64);
+            klistra(&mut r, &text(128, 128, 300 + 2 * n), 384, 64);
+            assert_eq!(steg(1000 + n as u64 * 40, &r), if n < 3 { 0 } else { 8 }, "bild {n}");
+        }
+        // Filmen byts mot text som rullar utan uppehåll.
+        for n in 0..4 {
+            klistra(&mut r, &text(256, 128, 500 + 2 * n), 128, 64);
+            assert_eq!(steg(1500 + n as u64 * 40, &r), if n < 2 { 8 } else { 0 }, "text {n}");
+        }
+        // Bara det som rör sig i en filmruta blir video.
+        let (mut m, mut k) = (Rutminne::ny(STORT), Mottagare::ny(STORT));
+        let sida = brus(1280, 768, 1);
+        for n in 0..8 {
+            let mut r = sida.clone();
+            klistra(&mut r, &brus(150, 100, 700 + 2 * n), 140, 64);
+            m.tid = Some(n as u64 * 40);
+            let s = m.nasta(&r, 4096, true).unwrap();
+            let karta = skicka(&mut k, &s.m).unwrap();
+            if n < 4 {
+                continue;
+            }
+            // Punkterna utanför ytan är exakt rätt hos klienten.
+            assert!(m.film() > 0 && k.film.len() == m.film());
+            let mut ytor = k.film.iter();
+            for (i, _) in karta.iter().enumerate().filter(|(_, k)| **k == FILM) {
+                let y = ytor.next().unwrap().map(|v| v as usize * YTSTEG);
+                let (x0, y0) = (i % 20 * RUTA, i / 20 * RUTA);
+                assert!(x0 != 128 || y[0] == 8, "{y:?}");
+                for p in 0..RUTA * RUTA {
+                    let (x, yy) = (p % RUTA, p / RUTA);
+                    if !(y[0]..y[2]).contains(&x) || !(y[1]..y[3]).contains(&yy) {
+                        assert_eq!(k.bild.px[(y0 + yy) * 1280 + x0 + x], r.px[(y0 + yy) * 1280 + x0 + x]);
+                    }
+                }
+            }
+        }
+        // Lugna ytor i en film är inte text.
+        let mut yta = brus(64, 64, 9);
+        yta.px.iter_mut().for_each(|p| *p = 0xff10_1010 + (*p & 0xff < 60) as u32);
+        let mut bit = [0; RUTA * RUTA];
+        yta.ruta(0, 0, &mut bit);
+        assert!(!skrift(&bit));
     }
 
     /// `cargo test --release -- --ignored --nocapture tid`

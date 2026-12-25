@@ -6,6 +6,7 @@
 
 mod flode;
 mod ljud;
+mod mik;
 mod mutter;
 mod pekare;
 mod rutor;
@@ -58,7 +59,7 @@ fn pekare(s: &Strom, m: &Mutter) -> Option<pekare::Pekare> {
     Some(p)
 }
 
-fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel> {
+fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> Result<(), Fel> {
     let mut skriv = las.try_clone()?;
     let (ut, ko) = mpsc::channel::<Vec<u8>>();
     let forsta = las_ram(&mut las).and_then(|b| FranKlient::avkoda(&b));
@@ -82,6 +83,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
     s.anslut(Klient { id, ut, paus: false, stort }, minne);
     let mut pek = pekare(&s, &m);
     let mut ljud = None;
+    let mut mikrofon: Option<mik::Mik> = None;
     while let Some(b) = las_ram(&mut las) {
         // Någon annan har tagit över: sluta styra.
         if !s.ar_aktiv(id) {
@@ -114,10 +116,21 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter) -> Result<(), Fel>
                 ljud = ljud::Ljud::starta(s.clone()).inspect_err(|e| eprintln!("ljud: {e}")).ok()
             }
             Some(FranKlient::Ljud(false)) => ljud = None,
+            Some(FranKlient::Mikrofon(protokoll::mik::AV, _)) => mikrofon = None,
+            Some(FranKlient::Mikrofon(typ, d)) => {
+                if mikrofon.is_none() {
+                    mikrofon = mik::Mik::starta(nod.clone()).inspect_err(|e| eprintln!("mikrofon: {e}")).ok();
+                }
+                match &mut mikrofon {
+                    Some(k) if typ == protokoll::mik::OPUS => k.opus(d),
+                    Some(k) => k.ra(&d),
+                    None => {}
+                }
+            }
             Some(FranKlient::Start { .. }) | None => return Err("oväntat meddelande".into()),
         }
     }
-    drop((ljud, pek));
+    drop((ljud, mikrofon, pek));
     Ok(())
 }
 
@@ -143,13 +156,14 @@ fn main() -> Result<(), Fel> {
             let l = UnixListener::bind(&bana)?;
             std::fs::set_permissions(&bana, std::fs::Permissions::from_mode(0o600))?;
             eprintln!("redo på {bana}");
+            let nod = mik::Nod::starta();
             for (id, c) in l.incoming().enumerate() {
-                let (c, s, m) = (c?, t.clone(), m.clone());
+                let (c, s, m, nod) = (c?, t.clone(), m.clone(), nod.clone());
                 std::thread::spawn(move || {
                     let id = id as u64;
                     let fore = s.lage().0;
                     let start = std::time::Instant::now();
-                    if let Err(e) = betjana(c, id, s.clone(), m.clone()) {
+                    if let Err(e) = betjana(c, id, s.clone(), m.clone(), nod) {
                         eprintln!("klient {id}: {e}");
                     }
                     if s.lamna(id) {

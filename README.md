@@ -52,6 +52,14 @@ orolig omgivningen är (`protokoll/src/foto.rs`).
 Undantaget är film: foton som byts fyra gånger i rad går som H.264, bara i de
 rutorna. När filmen stått still i 0,2 s blir de också förlustfria (`hitta_film`).
 
+En filmruta har med en `Yta`: den del där något rört sig. Videon ritas bara där, och
+runt den ligger det skarpa kvar. Text som rullar intill eller ersätter en film lämnar
+videon efter tre ändringar (`skrift`). Bithastigheten går direkt till en femtedel av den
+uppmätta linan, högst 25 Mbit/s. En bild som kommer i delar visas när den är hel, eller
+efter 0,2 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som inte stämt
+(minnet, duken) och avkodarstopp, och `visas` är skalan bilden visas i, i promille.
+
+
 Hur mycket båda sidor minns är mätt på 381 skärmbilder från en arbetsdag och en
 film i ett hörn:
 
@@ -110,6 +118,18 @@ bara i Chrome och Edge. Mutters gränssnitt är interna och kan ändras med GNOM
 allt som rör dem finns i `agent/src/mutter.rs`.
 
 ---
+
+### Inställningsraden i helskärm
+Når musen överkanten visas *⚙ Inställningar* bredvid webbläsarens kryss. Den tar fram
+raden, som ligger kvar tills man klickar på skrivbordet. På pekskärm: tryck högst upp.
+
+### Mikrofonen
+Knappen *Mikrofon* skickar enhetens mikrofon till skrivbordet, där den heter
+"Mikrofonen i Tunnelo". `server/static/app/mikrofon.js` gör Opus av den, eller 24 kHz
+okomprimerat om webbläsaren saknar ljudkodare. `agent/src/mik.rs` är själv ljudkällan i
+PipeWire: matas en virtuell källa med en uppspelning kopplas den till högtalarna. Noden
+finns alltid men är tyst när knappen är av. Provmiljöer ska sätta
+`TUNNELO_SKARM_MIKROFON=nej` eller köra en egen PipeWire.
 
 # Tunnelo
 
@@ -172,6 +192,17 @@ och proxar till Flask på 8090 med automatisk HTTPS.
    *"Adressen är inte registrerad i tvåstegsverifieringen"*.
 
 Användarna sparas i `server/users.json` (gitignorad).
+
+### Som app på telefonen
+Mobiler får en ruta om att installera Tunnelo (`templates/_installera.html`). Android
+frågar direkt, på iPhone görs det med Dela → *Lägg till på hemskärmen*. *Inte nu* gäller
+i 30 dagar, och rutan finns alltid under *Hjälp*. Manifest och ikoner ligger i
+`server/static/app`. I appen öppnas skrivbord och terminal på plats i stället för i nya
+fönster, och har en ⌂-knapp tillbaka (`templates/_app.html`).
+
+Appen på iPhone delar inte kakor med Safari. Mejlets inloggningslänk ska därför kopieras
+och klistras in på väntesidan i appen. Det finns ingen service worker: utan servern
+finns inget att visa.
 
 ### Miljövariabler (webapp)
 | Variabel | Default | Betydelse |

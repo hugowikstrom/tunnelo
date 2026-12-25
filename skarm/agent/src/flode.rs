@@ -65,9 +65,16 @@ impl Flode {
     }
 
     /// På en snabb lina beror en kö på att webbläsaren är upptagen. Sämre film
-    /// hjälper inte mot det.
+    /// hjälper inte mot det. Är linan inte mätt än gissas ingenting.
     fn golv(&self) -> u32 {
-        (self.lina() / 8).clamp(LAGST, START)
+        if self.lina.is_empty() { LAGST } else { (self.lina() / 5).clamp(LAGST, HOGST) }
+    }
+
+    /// Filmen börjar: gå direkt till det linan bär, i stället för att visa
+    /// suddig bild medan takten letar sig uppåt.
+    pub fn film_borjar(&mut self) -> Option<u32> {
+        let ny = self.kbit.max(self.golv());
+        (std::mem::replace(&mut self.kbit, ny) != ny).then_some(ny)
     }
 
     /// En skarp portion är framme. `byte` är allt som var på väg när den
@@ -163,8 +170,17 @@ impl Flode {
             (self.bilder, self.byte) = (0, 0);
             self.andrad = nu;
         } else if ko < KO / 2 && self.bilder >= 20 && nu - self.andrad > Duration::from_millis(1500) {
-            if !self.pressad && self.slar_i_taket() {
-                self.kbit = (self.kbit * 8 / 5).min(HOGST);
+            // Det som kom fram utan kö bär linan minst. Ett hack i webbläsaren
+            // kan ha gett låga mätningar, och under film kommer inga nya.
+            let takt = (self.byte as f64 * 0.008 / (nu - self.andrad).as_secs_f64()) as u32;
+            if takt > self.lina() && !self.lina.is_empty() {
+                self.lina.iter_mut().for_each(|l| *l = (*l).max(takt));
+            }
+            if self.slar_i_taket() {
+                // Fullt fönster utan kö är en upptagen webbläsare. Då höjs det
+                // bara så långt som linan redan visat att den bär.
+                let mer = if self.pressad { self.golv() } else { self.kbit * 8 / 5 };
+                self.kbit = mer.clamp(self.kbit, HOGST.max(self.kbit));
             }
             (self.bilder, self.byte) = (0, 0);
             self.pressad = false;
@@ -193,6 +209,28 @@ mod prov {
         assert!(!f.plats());
         f.kvitto(n - 1, ms(0), t + ms(20)); // gäller alla före också
         assert!(f.plats() && f.ute.is_empty());
+    }
+
+    #[test]
+    fn film_far_det_linan_bar_och_ett_hack_glomms() {
+        let t = Instant::now();
+        let mut f = Flode::ny(t);
+        assert_eq!(f.film_borjar(), None); // inget är mätt än
+        (0..5).for_each(|_| f.rutor_framme(500_000, ms(40), t)); // 100 Mbit/s
+        assert_eq!(f.film_borjar(), Some(20_000));
+        assert_eq!(f.film_borjar(), None);
+        // Webbläsaren stod still i sekunder: alla mätningar blev usla.
+        let mut f = Flode::ny(t);
+        (0..5).for_each(|_| f.rutor_framme(500_000, ms(5000), t));
+        assert!(f.lina() < 1500);
+        for i in 0..1500u32 {
+            let nu = t + ms(i as u64 * 16);
+            f.skickad(i, nu);
+            f.kodad(f.kbit as usize * 1000 / 8 / 60);
+            f.kvitto(i, ms(0), nu + ms(10));
+        }
+        assert!(f.lina() > 15_000, "{}", f.lina());
+        assert_eq!(f.kbit, HOGST);
     }
 
     #[test]

@@ -38,9 +38,9 @@ const FOR_GAMMAL: Duration = Duration::from_millis(300);
 /// GNOME ritar bara om det som ändrats, och lämnar ibland rester efter fönster.
 /// När det varit lugnt så här länge begärs en hel omritning, och klienten får
 /// en kontrollsumma att jämföra sin bild med.
-const LUGNT: Duration = Duration::from_millis(400);
+const LUGNT: Duration = Duration::from_millis(250);
 /// Så ofta som mest, till exempel när en textmarkör blinkar.
-const GRANSKA_GLEST: Duration = Duration::from_secs(2);
+const GRANSKA_GLEST: Duration = Duration::from_millis(900);
 /// Så sällan som minst när något rör sig hela tiden.
 const GRANSKA_OFTA: Duration = Duration::from_secs(3);
 /// Så länge får omritningen på sig innan kontrollsumman räknas.
@@ -285,7 +285,7 @@ impl Strom {
         // gamma 2,2 som Mutter lämnar. Med "bt709" räknar grafikkortet om
         // ljusstyrkan, och allt mörkt blir märkbart ljusare.
         // vbr och min-qp: med cbr fyller kodaren ut till full bithastighet med
-        // nollor. Finare än 22 syns knappt i rörelse, och stillbilden tar vid.
+        // nollor. Vid 22 blev text i filmrutorna märkbart mjuk.
         // Fler referensbilder sparar några procent men fördubblar kodtiden.
         // async=false: annars väntar hela röret på att varje utgång fått sin
         // första bild, och stillbilden får ingen förrän långt senare.
@@ -295,7 +295,7 @@ impl Strom {
              appsink name=fangst sync=false async=false max-buffers=1 drop=true \
              appsrc name=kod format=time is-live=true max-buffers=2 ! vapostproc ! \
              video/x-raw(memory:VAMemory),format=NV12,colorimetry=2:3:4:1 ! \
-             vah264enc name=kodare target-usage=6 b-frames=0 ref-frames=1 rate-control=vbr target-percentage=90 min-qp=22 key-int-max=1024 cpb-size=2000 ! \
+             vah264enc name=kodare target-usage=6 b-frames=0 ref-frames=1 rate-control=vbr target-percentage=90 min-qp=17 key-int-max=1024 cpb-size=2000 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=ut sync=false async=false \
              appsrc name=still format=time is-live=true max-buffers=1 ! vapostproc ! video/x-raw,format=RGBx,colorimetry=1:1:4:1 ! \
              appsink name=still_ut sync=false async=false max-buffers=1 drop=true"
@@ -490,6 +490,9 @@ impl Strom {
             }
             if film > 0 && i.film == 0 {
                 i.ny_film = true; // filmen börjar med bilden vi nu ser
+                if let (Some(kbit), Some(r)) = (i.flode.film_borjar(), &i.ror) {
+                    r.kodare.set_property("bitrate", kbit);
+                }
             }
             i.film = film;
             if forsta {

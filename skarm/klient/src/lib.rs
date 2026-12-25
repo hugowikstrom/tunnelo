@@ -78,6 +78,10 @@ impl App {
             p.push((vad, (ms * 10.0).clamp(0.0, u16::MAX as f64) as u16));
         }
     }
+    /// Något gick fel. Räknas i statistiken.
+    fn rakna(&self, vad: u8) {
+        self.prov.borrow_mut().push((vad, 1));
+    }
     /// Något nytt syns. Var det svaret på ett tryck? Efter en sekund är det
     /// inte troligt.
     fn svarat(&self) {
@@ -177,6 +181,7 @@ impl App {
         let fel = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
             console::warn_2(&"skarm: avkodaren stannade".into(), &e);
             if let Some(a) = a.upgrade() {
+                a.rakna(matt::FEL_VIDEO);
                 a.avkodarfel.set(a.avkodarfel.get().saturating_add(1));
                 // Bilderna i avkodaren kommer aldrig ut. Kvittera dem, annars
                 // väntar agenten på dem för evigt.
@@ -492,6 +497,7 @@ impl Skarm {
         let (b, s) = (a.clone(), slinga.clone());
         *slinga.borrow_mut() = Some(Closure::new(move || {
             b.tom_mus();
+            b.rutor.visa_halv(&b);
             let _ = window().unwrap().request_animation_frame(s.borrow().as_ref().unwrap().as_ref().unchecked_ref());
         }));
         w.request_animation_frame(slinga.borrow().as_ref().unwrap().as_ref().unchecked_ref())?;
@@ -571,6 +577,15 @@ impl Skarm {
         Ok(())
     }
 
+    /// Ett paket från mikrofonen, se `protokoll::mik`. Är linan full hoppas det
+    /// över: sent ljud är sämre än inget.
+    pub fn mikrofon(&self, typ: u8, data: Vec<u8>) {
+        let full = self.0.ws.borrow().as_ref().is_some_and(|w| w.0.buffered_amount() > 32_000);
+        if !full || typ == protokoll::mik::AV {
+            self.0.skicka(FranKlient::Mikrofon(typ, data));
+        }
+    }
+
     /// Anropas när canvasens storlek på sidan ändrats.
     pub fn passa_pekare(&self) {
         self.0.visa_pekare();
@@ -580,8 +595,11 @@ impl Skarm {
     /// `[bilder, kilobyte, svarstid ms, tystnad ms]` sedan förra anropet.
     pub fn puls(&self) -> Vec<f64> {
         self.0.skicka(FranKlient::Ping(nu() as u32));
-        let prov = self.0.prov.take();
+        let mut prov = self.0.prov.take();
         if !prov.is_empty() {
+            let c = &self.0.canvas;
+            let bredd = c.get_bounding_client_rect().width() * window().unwrap().device_pixel_ratio();
+            prov.push((matt::VISAS, (bredd / c.width().max(1) as f64 * 1000.0).round() as u16));
             self.0.skicka(FranKlient::Matt(prov));
         }
         vec![

@@ -10,6 +10,6 @@ gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 png = "0.18"
 zstd = { version = "0.14", default-features = false }
-pipewire = "0.10"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 gio = { version = "0.22", features = ["v2_74"] }
 glib = "0.22"

@@ -2,21 +2,30 @@
 //! se `protokoll::rutor`.
 
 use crate::App;
-use protokoll::rutor::{summa, Mottagare, FILM, LITET, RUTA, STORT};
+use protokoll::rutor::{summa, Mottagare, FILM, LITET, RUTA, STORT, TOM, Yta, YTSTEG, yta_ryms};
 use protokoll::{matt, FranKlient, TillKlient};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{prelude::*, Clamped};
 use web_sys::*;
+
+/// Så länge väntar en bild som kommer i delar på resten, innan det som finns
+/// visas. Annars syns gammalt och nytt om vartannat.
+const HEL_BILD: f64 = 200.0;
 
 #[derive(Default)]
 pub struct Rutor {
     minne: RefCell<Mottagare>,
     /// Där film ska synas: x, y, bredd och höjd.
     film: RefCell<Vec<[f64; 4]>>,
-    /// Vad duken visar, som `Mottagare::innehall`. 0 är okänt eller film.
-    malat: RefCell<Vec<u64>>,
+    /// Vad duken visar, som `Mottagare::innehall`. 0 är okänt. Ovanpå kan det
+    /// ligga video, i så stor yta.
+    malat: RefCell<Vec<(u64, Option<Yta>)>>,
+    /// Den senaste kartan från agenten.
+    karta: RefCell<Vec<u16>>,
     /// Webbläsaren lämnar inte ut dukens riktiga punkter (skydd mot spårning).
     blind: Cell<bool>,
+    /// Kartan över en bild som inte är hel än, och när den började komma.
+    halv: RefCell<Option<(f64, Vec<u16>)>>,
     /// Omtagningar i rad som inte hjälpt.
     omtag: Cell<u8>,
 }
@@ -32,6 +41,7 @@ impl Rutor {
         (m.id, m.serie)
     }
     pub fn duken_andrad(&self) {
+        self.halv.take();
         self.malat.borrow_mut().clear();
     }
 
@@ -61,6 +71,7 @@ impl Rutor {
         }
         if summa(&self.minne.borrow().bild.px) != ska {
             let n = self.omtag.get();
+            a.rakna(matt::FEL_MINNE);
             console::warn_1(&format!("skarm: minnet stämmer inte, omtag {n}").into());
             if n < 3 {
                 self.omtag.set(n + 1);
@@ -78,7 +89,7 @@ impl Rutor {
     /// grafikkortet startade om.
     pub fn kontrollera(&self, a: &App) {
         // Allt är inte framme än, eller så spelas det film.
-        if self.malat.borrow().is_empty() || self.malat.borrow().contains(&0) {
+        if self.malat.borrow().is_empty() || self.malat.borrow().iter().any(|m| m.0 == 0 || m.1.is_some()) {
             return;
         }
         let ska = summa(&self.minne.borrow().bild.px);
@@ -94,14 +105,21 @@ impl Rutor {
             return;
         }
         self.duken_andrad();
-        let karta: Vec<u16> = {
-            let (m, film) = (self.minne.borrow(), self.film.borrow());
-            let kol = m.bild.kolumner();
-            let ar_film = |x: f64, y: f64| film.iter().any(|f| f[1] == y && f[0] <= x && x < f[0] + f[2]);
-            (0..m.bild.antal()).map(|i| if ar_film((i % kol * RUTA) as f64, (i / kol * RUTA) as f64) { FILM } else { 0 }).collect()
-        };
+        let karta = self.karta.borrow().clone();
+        a.rakna(matt::FEL_VIDEO);
         if let Err(e) = self.mala(a, &karta) {
             console::warn_2(&"skarm: måla om".into(), &e);
+        }
+    }
+
+    /// En gång per bildruta: en halv bild som väntat för länge visas som den är.
+    pub fn visa_halv(&self, a: &App) {
+        if !self.halv.borrow().as_ref().is_some_and(|h| crate::nu() - h.0 >= HEL_BILD) {
+            return;
+        }
+        let (_, karta) = self.halv.take().unwrap();
+        if let Err(e) = self.mala(a, &karta) {
+            console::warn_2(&"skarm: halv bild".into(), &e);
         }
     }
 
@@ -117,6 +135,7 @@ impl Rutor {
             return Ok(());
         }
         console::warn_1(&"skarm: duken stämde inte, målar om".into());
+        a.rakna(matt::FEL_DUK);
         self.duken_andrad();
         let allt = vec![0; self.minne.borrow().bild.antal()];
         self.mala(a, &allt)?;
@@ -130,8 +149,19 @@ impl Rutor {
         let r = self.minne.borrow_mut().ta(id, serie, bredd as usize, hojd as usize, langd as usize, &foto, &data);
         match r {
             Ok(karta) => {
-                if a.matt(bredd as u32, hojd as u32) {
+                self.karta.replace(karta.clone());
+                // Ett nytt minne börjar om numren: de gamla säger inget om duken.
+                if a.matt(bredd as u32, hojd as u32) || serie == 1 {
                     self.duken_andrad();
+                }
+                let nu = crate::nu();
+                let sedan = self.halv.take().map_or(nu, |h| h.0);
+                // En tom duk får gärna fyllas efter hand.
+                let tom = self.malat.borrow().is_empty();
+                if karta.contains(&TOM) && !tom && nu - sedan < HEL_BILD {
+                    self.halv.replace(Some((sedan, karta)));
+                    a.skicka(FranKlient::RutKvitto((nu - borjan) as u16));
+                    return;
                 }
                 match self.mala(a, &karta) {
                     Ok(()) => {
@@ -159,8 +189,15 @@ impl Rutor {
         let bild = &m.bild;
         let ska = m.innehall();
         let mut malat = self.malat.borrow_mut();
-        malat.resize(ska.len(), 0);
-        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] < FILM && malat[i] != ska[i]).collect();
+        malat.resize(ska.len(), (0, None));
+        // Filmrutornas ytor ligger i samma ordning som i kartan.
+        let mut ytor = m.film.iter();
+        let film: Vec<Option<Yta>> = karta.iter().map(|k| (*k == FILM).then(|| ytor.next().copied().unwrap_or_default())).collect();
+        // Runt videon ska det skarpa synas, även där det förut låg video.
+        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && ska[i] != 0 && (malat[i].0 != ska[i] || match (malat[i].1, film[i]) {
+            (Some(gammal), Some(ny)) => !yta_ryms(gammal, ny),
+            (gammal, _) => gammal.is_some(),
+        })).collect();
         for (rad, rutor) in nya.chunks(bild.kolumner()).enumerate().filter(|(_, r)| r.contains(&true)) {
             let y = rad * RUTA;
             let h = RUTA.min(bild.h - y);
@@ -181,21 +218,20 @@ impl Rutor {
                 i = j + 1;
             }
         }
-        let mut film: Vec<[f64; 4]> = Vec::new();
-        for (i, k) in karta.iter().enumerate() {
-            if *k == FILM {
-                malat[i] = 0;
-                let (x, y) = ((i % bild.kolumner() * RUTA) as f64, (i / bild.kolumner() * RUTA) as f64);
-                let (b, h) = ((bild.b as f64 - x).min(RUTA as f64), (bild.h as f64 - y).min(RUTA as f64));
-                match film.last_mut().filter(|f| f[1] == y && f[0] + f[2] == x) {
-                    Some(f) => f[2] += b,
-                    None => film.push([x, y, b, h]),
-                }
-            } else if nya[i] {
-                malat[i] = ska[i];
+        for i in (0..ska.len()).filter(|&i| karta[i] != TOM) {
+            malat[i] = (ska[i], film[i]);
+        }
+        let mut svep: Vec<[f64; 4]> = Vec::new();
+        for (i, y) in film.iter().enumerate().filter_map(|(i, y)| Some((i, (*y)?.map(|v| v as usize * YTSTEG)))) {
+            let (rx, ry) = (i % bild.kolumner() * RUTA, i / bild.kolumner() * RUTA);
+            let (x, x1) = ((rx + y[0]).min(bild.b) as f64, (rx + y[2]).min(bild.b) as f64);
+            let (y, y1) = ((ry + y[1]).min(bild.h) as f64, (ry + y[3]).min(bild.h) as f64);
+            match svep.last_mut().filter(|f| f[1] == y && f[3] == y1 - y && f[0] + f[2] == x) {
+                Some(f) => f[2] += x1 - x,
+                None => svep.push([x, y, x1 - x, y1 - y]),
             }
         }
-        *self.film.borrow_mut() = film;
+        *self.film.borrow_mut() = svep;
         Ok(())
     }
 }

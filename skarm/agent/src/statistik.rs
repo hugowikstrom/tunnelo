@@ -3,6 +3,7 @@
 //! Bara tal om trafiken, aldrig något om vad som visades. Raderna läggs i en
 //! fil per dygn under `~/.local/state/tunnelo-skarm` och läses av Tunnelo.
 
+use protokoll::matt;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
@@ -60,6 +61,10 @@ pub struct Sekund {
     pub film: u32,
     /// Hur många nya rutor sedan det som behövdes igen låg, se `rutor::BEHOV`.
     pub behov: [u32; 6],
+    /// Kontrollsummor som inte stämde: rutminnet, duken och videon. Och skalan som
+    /// bilden visas i hos klienten, i promille.
+    pub fel: [u32; 3],
+    pub visas: u16,
     tider: [Hist; 8],
 }
 
@@ -67,7 +72,7 @@ impl Default for Sekund {
     fn default() -> Self {
         Sekund {
             fangade: 0, hoppade: 0, nya: 0, ra: 0, video: 0, video_byte: 0, nycklar: 0, rutmedd: 0, rut_byte: 0, rut_upp: 0,
-            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], tider: [Hist([0; FACK]); 8],
+            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], fel: [0; 3], visas: 0, tider: [Hist([0; FACK]); 8],
         }
     }
 }
@@ -90,6 +95,15 @@ impl Sekund {
     }
     /// Mätvärden från webbläsaren, i tiondels millisekunder.
     pub fn klient(&mut self, prov: &[(u8, u16)]) {
+        for &(t, v) in prov {
+            match t {
+                matt::FEL_MINNE => self.fel[0] += v as u32,
+                matt::FEL_DUK => self.fel[1] += v as u32,
+                matt::FEL_VIDEO => self.fel[2] += v as u32,
+                matt::VISAS => self.visas = v,
+                _ => {}
+            }
+        }
         for &(t, v) in prov.iter().filter(|p| p.0 < Tid::Kod as u8) {
             self.tider[t as usize].0[fack(v as f64 / 10.0)] += 1;
         }
@@ -101,9 +115,9 @@ impl Sekund {
     fn rad(&self, nu: u64, l: &Lage) -> String {
         let mut s = format!(
             "{{\"t\":{nu},\"start\":{},\"matt\":[{},{}],\"kbit\":{},\"lina\":{},\"minne\":{:?},\"fangade\":{},\"hoppade\":{},\"nya\":{},\
-             \"ra\":{},\"video\":{},\"video_byte\":{},\"nycklar\":{},\"rutmedd\":{},\"rut_byte\":{},\"rut_upp\":{},\"rutor\":{:?},\"glomda\":{},\"foto\":{:?},\"film\":{},\"behov\":{:?},\"tider\":{{",
+             \"ra\":{},\"video\":{},\"video_byte\":{},\"nycklar\":{},\"rutmedd\":{},\"rut_byte\":{},\"rut_upp\":{},\"rutor\":{:?},\"glomda\":{},\"foto\":{:?},\"film\":{},\"behov\":{:?},\"fel\":{:?},\"visas\":{},\"tider\":{{",
             l.start, l.matt.0, l.matt.1, l.kbit, l.lina, l.minne, self.fangade, self.hoppade, self.nya, self.ra, self.video,
-            self.video_byte, self.nycklar, self.rutmedd, self.rut_byte, self.rut_upp, self.rutor, self.glomda, self.foto, self.film, self.behov
+            self.video_byte, self.nycklar, self.rutmedd, self.rut_byte, self.rut_upp, self.rutor, self.glomda, self.foto, self.film, self.behov, self.fel, self.visas
         );
         let mut komma = "";
         for (n, h) in NAMN.iter().zip(&self.tider).filter(|(_, h)| h.0.iter().any(|v| *v > 0)) {

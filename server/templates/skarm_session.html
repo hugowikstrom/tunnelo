@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
+<meta name="theme-color" content="#161b22">
+{% include "_app.html" %}
 <title>Skrivbord — Tunnelo</title>
 <style>
   *{box-sizing:border-box}
@@ -11,6 +13,13 @@
   #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden;touch-action:none}
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
+  /* I helskärm kommer raden fram ur knappen bredvid webbläsarens eget kryss,
+     som Chrome ritar mitt i överkanten, 45–93 punkter ner. */
+  :fullscreen #botten.framme{display:flex;top:100px;bottom:auto;left:50%;right:auto;transform:translateX(-50%);
+    max-width:calc(100% - 1rem);height:52px;border:1px solid #475264;border-radius:12px;box-shadow:0 8px 30px #000a}
+  #installningar{position:fixed;top:49px;left:calc(50% + 34px);height:40px;border-radius:20px;padding:0 1rem;
+    background:#161b22;border-color:#475264;box-shadow:0 4px 16px #0008;white-space:nowrap}
+  #installningar[hidden]{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
   #duk{display:block;transform-origin:0 0;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
   #botten{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:.4rem;
@@ -21,6 +30,7 @@
   button:hover{background:#0d1117}
   button:focus-visible,select:focus-visible{outline:2px solid #3fb6ff}
   button[aria-pressed=true]{border-color:#3fb6ff;color:#3fb6ff}
+  #mikrofon[aria-pressed=true]{background:#da3633;border-color:#da3633;color:#fff}
   #status{position:absolute;inset:0 0 44px 0;display:flex;align-items:center;justify-content:center;
     flex-direction:column;gap:.9rem;background:#0d1117cc;color:#c9d1d9;text-align:center;padding:1rem}
   #status[hidden]{display:none}
@@ -56,7 +66,9 @@
 <div id="tips" hidden></div>
 <div id="tangenter" data-egen role="toolbar" aria-label="Specialtangenter" hidden></div>
 <button id="fram" data-egen aria-label="Tangentbord" aria-pressed="false" title="Visa eller dölj tangentbordet" hidden>⌨</button>
+<button id="installningar" data-egen hidden>⚙ Inställningar</button>
 <div id="botten" data-egen>
+  <button data-hem hidden aria-label="Till startsidan" title="Till startsidan">⌂</button>
   <span id="matare"></span>
   <select id="kombo" aria-label="Skicka tangenter">
     <option value="">Skicka tangenter…</option>
@@ -76,6 +88,7 @@
   <select id="storlek" aria-label="Storlek på text och knappar" title="Storlek på text och knappar"></select>
   <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
   <button id="ljud" aria-pressed="false">Ljud</button>
+  <button id="mikrofon" aria-pressed="false" title="Använd den här enhetens mikrofon i program på skrivbordet">Mikrofon</button>
   <button id="statistik" aria-pressed="false" title="Fördröjning och komprimering">Statistik</button>
   <button id="helskarm">Helskärm</button>
 </div>
@@ -324,7 +337,7 @@ function handelse(vad, text){
   else if(vad === 'bild'){ status(''); forsok = 0; }
   else if(vad === 'fel') fel = text;
   else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + ' Försöker igen…', true); }
-  else if(vad === 'hejdad'){ ansluten = false; stoppad = true; status(text, true); }
+  else if(vad === 'hejdad'){ ansluten = false; stoppad = true; mikAv(); status(text, true); }
   else if(vad === 'urklipp'){ senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }
 }
 
@@ -350,6 +363,7 @@ duk.addEventListener('pointerdown', (e) => {
 const kanLasa = 'keyboard' in navigator && 'lock' in navigator.keyboard;
 $('helskarm').hidden = !document.documentElement.requestFullscreen; // iPhone
 $('helskarm').onclick = async () => {
+  if(document.fullscreenElement){ document.exitFullscreen(); return; }
   await document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(() => {});
   duk.focus();
   if(!document.fullscreenElement) return;
@@ -362,12 +376,58 @@ document.addEventListener('fullscreenchange', () => {
   skarm.slapp();
   if(!document.fullscreenElement) navigator.keyboard?.unlock?.();
 });
+// Raden i helskärm. Knappen visas när musen når överkanten, som webbläsarens
+// kryss, och raden ligger kvar tills man klickar på skrivbordet.
+let knapptid;
+function radFram(pa){
+  $('installningar').hidden = true;
+  $('botten').classList.toggle('framme', pa);
+}
+window.addEventListener('pointermove', (e) => {
+  if(!document.fullscreenElement || e.buttons || $('botten').classList.contains('framme')) return;
+  if(e.clientY > 150){ $('installningar').hidden = true; return; }
+  if(e.clientY <= 2) $('installningar').hidden = false;
+  clearTimeout(knapptid); knapptid = setTimeout(() => { $('installningar').hidden = true; }, 4000);
+}, true);
+window.addEventListener('pointerdown', (e) => {
+  if(!document.fullscreenElement) return;
+  // Ett finger når inte kanten på punkten när.
+  if(e.pointerType === 'touch' && e.clientY <= 24){ $('installningar').hidden = false;
+    clearTimeout(knapptid); knapptid = setTimeout(() => { $('installningar').hidden = true; }, 4000); }
+  else if(e.target === duk) radFram(false);
+}, true);
+$('installningar').onclick = () => radFram(true);
+document.addEventListener('fullscreenchange', () => {
+  radFram(false);
+  $('helskarm').textContent = document.fullscreenElement ? 'Lämna helskärm' : 'Helskärm';
+});
 $('kombo').onchange = (e) => { if(e.target.value) skarm.kombination(e.target.value.split(' ')); e.target.value = ''; duk.focus(); };
 $('igen').onclick = () => { forsok = 0; anslut(); duk.focus(); };
 $('ljud').onclick = (e) => {
   const pa = e.currentTarget.ariaPressed !== 'true';
   try { skarm.ljud(pa); e.currentTarget.ariaPressed = String(pa); } catch(x){ tips('Webbläsaren kan inte spela ljudet.'); }
   duk.focus();
+};
+// Mikrofonen är på tills man stänger av den, även med fliken i bakgrunden: man
+// kan sitta i ett samtal. Efter ett avbrott fortsätter paketen av sig själva.
+let mikStang = null, mikVantar = false;
+function mikAv(){ mikStang?.(); mikStang = null; $('mikrofon').ariaPressed = 'false'; }
+$('mikrofon').onclick = async () => {
+  duk.focus();
+  if(mikVantar) return;
+  if(mikStang){ mikAv(); tips('Mikrofonen är av.'); return; }
+  mikVantar = true;
+  try {
+    const { starta } = await import({{ url_for('static', filename='app/mikrofon.js')|tojson }});
+    mikStang = await starta((typ, d) => { if(ansluten) skarm.mikrofon(typ, d); }, () => { mikAv(); tips('Mikrofonen försvann.'); });
+    if(stoppad){ mikAv(); return; }
+    $('mikrofon').ariaPressed = 'true';
+    tips('Mikrofonen är på. I programmet heter den ”Mikrofonen i Tunnelo”.');
+  } catch(x){
+    tips(x.name === 'NotAllowedError' ? 'Webbläsaren fick inte använda mikrofonen. Tillåt den i adressfältet och försök igen.'
+      : x.name === 'NotFoundError' ? 'Enheten har ingen mikrofon.' : 'Mikrofonen gick inte att starta.');
+    console.warn('skarm: mikrofon', x);
+  } finally { mikVantar = false; }
 };
 $('statistik').onclick = (e) => {
   const pa = e.currentTarget.ariaPressed !== 'true', ram = $('statistikram');
@@ -508,7 +568,7 @@ document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(do
 setInterval(() => {
   if(!ansluten) return;
   const [bilder, kb, ms, tyst] = skarm.puls();
-  $('matare').textContent = `${bilder} bilder/s · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms`;
+  $('matare').textContent = `${bilder} bilder/s · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms${punkt() * dpr() < .99 ? ` · förminskat till ${Math.round(punkt() * dpr() * 100)} %` : ''}`;
   if(tyst > 8000 && !document.hidden){ skarm.koppla_ner(); igen(); }
 }, 1000);
 

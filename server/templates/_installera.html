@@ -1,0 +1,54 @@
+{# Erbjudande om att installera appen. Visas av sig självt på mobiler, alltid under Hjälp. #}
+{% set en = lang == 'en' %}
+<div class="card" id="installera" hidden>
+  <div style="display:flex;gap:.9rem;align-items:center">
+    <img src="{{ url_for('static', filename='app/ikon-192.png') }}" alt="" width="48" height="48">
+    <div>
+      <strong>{{ 'Install Tunnelo as an app' if en else 'Installera Tunnelo som app' }}</strong>
+      <div class="muted" id="inst-text">{{ 'Own icon and the whole screen, without the address bar.' if en else 'Egen ikon och hela skärmen, utan adressfält.' }}</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:.5rem;margin-top:.9rem">
+    <button type="button" id="inst-ja" hidden>{{ 'Install' if en else 'Installera' }}</button>
+    <button type="button" id="inst-nej" class="btn ghost">{{ 'Not now' if en else 'Inte nu' }}</button>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id), kort = $('installera');
+  const hjalp = {{ (request.endpoint == 'hjalp_sida')|tojson }}, ua = navigator.userAgent;
+  if(somApp) return;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const mobil = ios || /Android/.test(ua);
+  const NEJ = 'installera-nej', MANAD = 30 * 864e5;
+  const nyssNej = () => Date.now() - Number(localStorage.getItem(NEJ) || 0) < MANAD;
+  const visa = (text) => {
+    if(!hjalp && (!mobil || nyssNej())) return;
+    if(text) $('inst-text').textContent = text;
+    kort.hidden = false;
+  };
+  $('inst-nej').hidden = hjalp;
+  $('inst-nej').onclick = () => { localStorage.setItem(NEJ, Date.now()); kort.hidden = true; };
+
+  // Android och Chrome på datorn: webbläsaren säger själv till när det går.
+  let fraga = null;
+  addEventListener('beforeinstallprompt', (e) => {
+    if(mobil) e.preventDefault();     // annars visar Chrome en egen ruta samtidigt
+    fraga = e; $('inst-ja').hidden = false;
+    visa({{ ('Own icon and the whole screen, without the address bar.' if en else 'Egen ikon och hela skärmen, utan adressfält.')|tojson }});
+  });
+  $('inst-ja').onclick = async () => {
+    if(!fraga) return;
+    const f = fraga; fraga = null; $('inst-ja').hidden = true;
+    await f.prompt();
+    const { outcome } = await f.userChoice;
+    if(outcome !== 'accepted') localStorage.setItem(NEJ, Date.now());
+    kort.hidden = true;
+  };
+  addEventListener('appinstalled', () => { kort.hidden = true; });
+
+  // iPhone och Firefox har ingen sådan fråga. Där får man göra det i menyn.
+  if(ios) visa({{ ('Tap Share (the square with an arrow) and then “Add to Home Screen”.' if en else 'Tryck på Dela (rutan med en pil) och sedan ”Lägg till på hemskärmen”.')|tojson }});
+  else if(hjalp || (mobil && /Firefox/.test(ua))) visa({{ ('Open the browser menu and choose “Install” or “Add to Home screen”.' if en else 'Öppna webbläsarens meny och välj ”Installera” eller ”Lägg till på startskärmen”.')|tojson }});
+})();
+</script>

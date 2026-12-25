@@ -11,7 +11,8 @@
 //!    tas de först från ett andra ställe, och bara de i en andra mask kommer
 //!    som punkter
 //! 3. karta: en plats per skärmruta, TOM = inte känd än, FILM = se video. Sedan x,y för de andra
-//!    ställena
+//!    ställena, och en `Yta` (två u16) för varje FILM i kartan. Utanför den
+//!    gäller det som låg i rutan sist den var skarp
 //! 4. masker, en bit per punkt: första och eventuell andra för varje ruta
 //! 5. punkter som RGB. Rutor med FOLJER sitter till höger om föregående nya
 //!    ruta med punkter, och skickas rad för rad tillsammans med den
@@ -28,6 +29,14 @@ pub const FOLJER: u16 = 0x4000;
 pub const FOTO: u16 = 0x2000;
 /// I kartan: här spelas film, och videon ska synas.
 pub const FILM: u16 = u16::MAX - 1;
+/// Den del av en filmruta där något rör sig: x0, y0, x1, y1 i steg om
+/// `YTSTEG` punkter, slutet inte med.
+pub type Yta = [u8; 4];
+pub const YTSTEG: usize = 8;
+pub const HELA: Yta = [0, 0, (RUTA / YTSTEG) as u8, (RUTA / YTSTEG) as u8];
+pub fn yta_ryms(liten: Yta, stor: Yta) -> bool {
+    liten[0] >= stor[0] && liten[1] >= stor[1] && liten[2] <= stor[2] && liten[3] <= stor[3]
+}
 pub const MASK: usize = RUTA * RUTA / 8;
 /// Hur mycket båda sidor minns. Mätningarna bakom talen står i README.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -181,6 +190,8 @@ pub struct Mottagare {
     pub bild: Ram,
     /// Vad `bild` består av, se `innehall`.
     visar: Vec<u64>,
+    /// Ytorna till filmrutorna i den senaste kartan, i samma ordning.
+    pub film: Vec<Yta>,
 }
 
 impl Default for Mottagare {
@@ -192,7 +203,7 @@ impl Default for Mottagare {
 impl Mottagare {
     /// `storlek` måste vara den som agenten fått veta.
     pub fn ny(storlek: Storlek) -> Self {
-        Mottagare { id: 0, serie: 0, zstd: None, storlek, forrad: Vec::new(), bild: Ram::default(), visar: Vec::new() }
+        Mottagare { id: 0, serie: 0, zstd: None, storlek, forrad: Vec::new(), bild: Ram::default(), visar: Vec::new(), film: Vec::new() }
     }
 
     /// Returnerar kartan. Vid `Err` är minnet förbrukat och nästa meddelande
@@ -226,15 +237,21 @@ impl Mottagare {
         }
         let ut = self.packa_upp(langd, data)?;
         let mut l = crate::Las(&ut);
-        let (nya, karta, andra) = (|| {
+        let (nya, karta, andra, film) = (|| {
             let (n, k) = (l.u16()? as usize, l.u16()? as usize);
             let nya = l.u16n(n * 3)?;
             let andra = nya.chunks_exact(3).filter(|n| n[1] != TOM && n[2] & FORM != 0).count();
-            Some((nya, l.u16n(k)?, l.u16n(andra * 2)?))
+            let karta = l.u16n(k)?;
+            let film = karta.iter().filter(|k| **k == FILM).count();
+            Some((nya, karta, l.u16n(andra * 2)?, l.u16n(film * 2)?))
         })()
         .ok_or("avhugget")?;
         if karta.len() != self.bild.antal() {
             return Err("fel antal rutor".into());
+        }
+        self.film = film.chunks_exact(2).map(|f| { let (a, b) = (f[0].to_le_bytes(), f[1].to_le_bytes()); [a[0], a[1], b[0], b[1]] }).collect();
+        if !self.film.iter().all(|y| yta_ryms(*y, HELA)) {
+            return Err("orimlig filmyta".into());
         }
         // Rutorna byggs klart först: kopior läser ur den förra bilden.
         let mut andra = andra.chunks_exact(2);
