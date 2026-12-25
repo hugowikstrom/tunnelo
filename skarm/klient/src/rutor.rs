@@ -10,16 +10,17 @@ use web_sys::*;
 
 /// Så länge väntar en bild som kommer i delar på resten, innan det som finns
 /// visas. Annars syns gammalt och nytt om vartannat.
-const HEL_BILD: f64 = 200.0;
+const HEL_BILD: f64 = 350.0;
 
 #[derive(Default)]
 pub struct Rutor {
     minne: RefCell<Mottagare>,
     /// Där film ska synas: x, y, bredd och höjd.
     film: RefCell<Vec<[f64; 4]>>,
-    /// Vad duken visar, som `Mottagare::innehall`. 0 är okänt. Ovanpå kan det
-    /// ligga video, i så stor yta.
-    malat: RefCell<Vec<(u64, Option<Yta>)>>,
+    /// Vad duken visar, som `Mottagare::innehall`. 0 är okänt.
+    malat: RefCell<Vec<u64>>,
+    /// Var i varje ruta det kan ligga video i filmlagret.
+    filmat: RefCell<Vec<Option<Yta>>>,
     /// Den senaste kartan från agenten.
     karta: RefCell<Vec<u16>>,
     /// Webbläsaren lämnar inte ut dukens riktiga punkter (skydd mot spårning).
@@ -44,8 +45,17 @@ impl Rutor {
         self.halv.take();
         self.malat.borrow_mut().clear();
     }
+    /// Tömmer och gömmer filmlagret.
+    pub fn rensa_film(&self, a: &App) {
+        self.film.borrow_mut().clear();
+        self.filmat.borrow_mut().clear();
+        a.film.set_hidden(true);
+        a.film_ctx.clear_rect(0.0, 0.0, a.film.width() as f64, a.film.height() as f64);
+    }
 
-    /// Ritar videobilden där det spelas film. Falskt om det inte gör det.
+    /// Ritar videobilden där det spelas film, i ett eget lager. Den skarpa duken
+    /// rörs aldrig av video, så det kan inte bli något kvar av den där. Falskt
+    /// om det inte spelas film.
     pub fn rita_film(&self, ctx: &CanvasRenderingContext2d, f: &VideoFrame) -> bool {
         let film = self.film.borrow();
         if film.is_empty() {
@@ -89,7 +99,7 @@ impl Rutor {
     /// grafikkortet startade om.
     pub fn kontrollera(&self, a: &App) {
         // Allt är inte framme än, eller så spelas det film.
-        if self.malat.borrow().is_empty() || self.malat.borrow().iter().any(|m| m.0 == 0 || m.1.is_some()) {
+        if self.malat.borrow().is_empty() || self.halv.borrow().is_some() || self.malat.borrow()[..] != *self.minne.borrow().innehall() {
             return;
         }
         let ska = summa(&self.minne.borrow().bild.px);
@@ -98,7 +108,7 @@ impl Rutor {
         }
     }
 
-    /// Grafikkortet startade om och duken är tom. Filmrutorna fylls av nästa
+    /// Grafikkortet startade om och duken är tom. Filmlagret fylls av nästa
     /// videobild.
     pub fn mala_om(&self, a: &App) {
         if self.malat.borrow().is_empty() {
@@ -153,6 +163,7 @@ impl Rutor {
                 // Ett nytt minne börjar om numren: de gamla säger inget om duken.
                 if a.matt(bredd as u32, hojd as u32) || serie == 1 {
                     self.duken_andrad();
+                    self.rensa_film(a);
                 }
                 let nu = crate::nu();
                 let sedan = self.halv.take().map_or(nu, |h| h.0);
@@ -189,15 +200,11 @@ impl Rutor {
         let bild = &m.bild;
         let ska = m.innehall();
         let mut malat = self.malat.borrow_mut();
-        malat.resize(ska.len(), (0, None));
+        malat.resize(ska.len(), 0);
         // Filmrutornas ytor ligger i samma ordning som i kartan.
         let mut ytor = m.film.iter();
         let film: Vec<Option<Yta>> = karta.iter().map(|k| (*k == FILM).then(|| ytor.next().copied().unwrap_or_default())).collect();
-        // Runt videon ska det skarpa synas, även där det förut låg video.
-        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && ska[i] != 0 && (malat[i].0 != ska[i] || match (malat[i].1, film[i]) {
-            (Some(gammal), Some(ny)) => !yta_ryms(gammal, ny),
-            (gammal, _) => gammal.is_some(),
-        })).collect();
+        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && ska[i] != 0 && malat[i] != ska[i]).collect();
         for (rad, rutor) in nya.chunks(bild.kolumner()).enumerate().filter(|(_, r)| r.contains(&true)) {
             let y = rad * RUTA;
             let h = RUTA.min(bild.h - y);
@@ -219,7 +226,30 @@ impl Rutor {
             }
         }
         for i in (0..ska.len()).filter(|&i| karta[i] != TOM) {
-            malat[i] = (ska[i], film[i]);
+            malat[i] = ska[i];
+        }
+        drop(malat);
+        // Där filmen tagit slut, eller fått en annan yta, tas videon bort. En
+        // ruta vars nya innehåll inte kommit än får ha den kvar.
+        let mut filmat = self.filmat.borrow_mut();
+        filmat.resize(ska.len(), None);
+        for i in (0..ska.len()).filter(|&i| karta[i] != TOM) {
+            if let Some(g) = filmat[i].filter(|g| !film[i].is_some_and(|ny| yta_ryms(*g, ny))) {
+                let g = g.map(|v| (v as usize * YTSTEG) as f64);
+                let (rx, ry) = ((i % bild.kolumner() * RUTA) as f64, (i / bild.kolumner() * RUTA) as f64);
+                a.film_ctx.clear_rect(rx + g[0], ry + g[1], g[2] - g[0], g[3] - g[1]);
+            }
+            filmat[i] = film[i];
+        }
+        if filmat.iter().any(|f| f.is_some()) {
+            if (a.film.width(), a.film.height()) != (bild.b as u32, bild.h as u32) {
+                a.film.set_width(bild.b as u32);
+                a.film.set_height(bild.h as u32);
+            }
+            a.film.set_hidden(false);
+        } else if !a.film.hidden() {
+            a.film.set_hidden(true);
+            a.film_ctx.clear_rect(0.0, 0.0, bild.b as f64, bild.h as f64);
         }
         let mut svep: Vec<[f64; 4]> = Vec::new();
         for (i, y) in film.iter().enumerate().filter_map(|(i, y)| Some((i, (*y)?.map(|v| v as usize * YTSTEG)))) {

@@ -62,11 +62,12 @@ export class Skarm {
     }
     /**
      * @param {HTMLCanvasElement} canvas
+     * @param {HTMLCanvasElement} film
      * @param {Function} beratta
      * @param {boolean} stort
      */
-    constructor(canvas, beratta, stort) {
-        const ret = wasm.skarm_new(canvas, beratta, stort);
+    constructor(canvas, film, beratta, stort) {
+        const ret = wasm.skarm_new(canvas, film, beratta, stort);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -176,6 +177,9 @@ function __wbg_get_imports() {
             const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
+        __wbg_clearRect_428f96a6ba73b2f4: function(arg0, arg1, arg2, arg3, arg4) {
+            arg0.clearRect(arg1, arg2, arg3, arg4);
+        },
         __wbg_clientX_cd1ef0f7b8b41a09: function(arg0) {
             const ret = arg0.clientX;
             return ret;
@@ -305,6 +309,10 @@ function __wbg_get_imports() {
             const ret = arg0.getContext(getStringFromWasm0(arg1, arg2), arg3);
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         }, arguments); },
+        __wbg_getContext_d93f904b714852ae: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.getContext(getStringFromWasm0(arg1, arg2));
+            return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        }, arguments); },
         __wbg_getImageData_708d27f2ec1801cc: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             const ret = arg0.getImageData(arg1, arg2, arg3, arg4);
             return ret;
@@ -322,6 +330,10 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbg_hidden_34dfd3711ef53b31: function(arg0) {
+            const ret = arg0.hidden;
+            return ret;
+        },
+        __wbg_hidden_a24b2caa480655e6: function(arg0) {
             const ret = arg0.hidden;
             return ret;
         },
@@ -519,6 +531,9 @@ function __wbg_get_imports() {
         },
         __wbg_set_height_ae0610d318c3428c: function(arg0, arg1) {
             arg0.height = arg1 >>> 0;
+        },
+        __wbg_set_hidden_7efdf3958dc524e5: function(arg0, arg1) {
+            arg0.hidden = arg1 !== 0;
         },
         __wbg_set_matrix_74359f80401c0ce0: function(arg0, arg1) {
             arg0.matrix = __wbindgen_enum_VideoMatrixCoefficients[arg1];

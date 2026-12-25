@@ -25,6 +25,9 @@
   #installningar[aria-expanded=true]{border-color:#3fb6ff;color:#3fb6ff}
   #installningar[hidden]{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
+  /* Video ritas i ett eget lager ovanpå, så att den aldrig rör det skarpa. */
+  #film{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none}
+  #film[hidden]{display:none}
   #duk{display:block;transform-origin:0 0;touch-action:none;outline:0;user-select:none;-webkit-user-select:none}
   #botten{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:.4rem;
     padding:0 .6rem;background:#161b22;border-top:1px solid #26303d;overflow-x:auto}
@@ -62,7 +65,7 @@
 </style>
 </head>
 <body>
-<div id="yta"><canvas id="duk" tabindex="0" aria-label="Skrivbordet"></canvas></div>
+<div id="yta"><canvas id="duk" tabindex="0" aria-label="Skrivbordet"></canvas><canvas id="film" aria-hidden="true" hidden></canvas></div>
 <div id="status" role="status"><span id="statustext">Startar…</span>
   <button id="igen" data-egen hidden>Anslut igen</button></div>
 <textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="Skriv på skrivbordet" tabindex="-1"></textarea>
@@ -100,7 +103,7 @@
 <script type="module">
 import start, { Skarm } from {{ url_for('static', filename='skarm/skarm.js')|tojson }};
 const $ = (id) => document.getElementById(id);
-const duk = $('duk'), yta = $('yta');
+const duk = $('duk'), film = $('film'), yta = $('yta');
 // url_for ger en absolut ws://-adress för websockets, även bakom https.
 const FORBERED = {{ url_for('skarm_prepare')|tojson }}, WS = FORBERED.replace(/prepare$/, 'ws');
 
@@ -163,7 +166,7 @@ const onskat = () => { const m = matt(); return [m.b, m.h, m.skala]; };
 function passa(){
   if(!duk.width) return;
   const k = punkt();
-  duk.style.width = duk.width * k + 'px'; duk.style.height = duk.height * k + 'px';
+  duk.style.width = film.style.width = duk.width * k + 'px'; duk.style.height = film.style.height = duk.height * k + 'px';
   flytta(0, 0);
   if(skarm) skarm.passa_pekare();
 }
@@ -175,7 +178,7 @@ function flytta(dx, dy){
   px = Math.max(0, Math.min(px + dx, duk.width * k - r.width));
   py = Math.max(0, Math.min(py + dy, duk.height * k - r.height + skymt));
   const hel = (v) => Math.round(v * dpr()) / dpr();
-  duk.style.transform = px || py ? `translate(${-hel(px)}px,${-hel(py)}px)` : '';
+  duk.style.transform = film.style.transform = px || py ? `translate(${-hel(px)}px,${-hel(py)}px)` : '';
   return fore !== px + ' ' + py;
 }
 // Zoomar så att punkten (x, y) i fönstret ligger stilla.
@@ -597,7 +600,7 @@ else {
   await start();
   // Det stora minnet tar upp till 400 MB. Telefoner och svaga datorer får det lilla.
   const stort = (navigator.deviceMemory ?? 8) >= 8 && !matchMedia('(pointer: coarse)').matches;
-  skarm = new Skarm(duk, handelse, stort);
+  skarm = new Skarm(duk, film, handelse, stort);
   window.skarm = skarm;
   duk.focus();
   anslut();

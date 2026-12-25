@@ -22,6 +22,9 @@ const META: [u16; 2] = [125, 126];
 struct App {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
+    /// Lagret ovanpå, där film visas. Gömt annars.
+    film: HtmlCanvasElement,
+    film_ctx: CanvasRenderingContext2d,
     /// `(händelse, text)`: "ansluten", "bild" (den första), "bruten", "hejdad", "urklipp", "fel".
     beratta: js_sys::Function,
     ws: RefCell<Option<(WebSocket, Vec<Closure<dyn FnMut(MessageEvent)>>)>>,
@@ -223,7 +226,7 @@ impl App {
 
     fn rita(&self, f: &VideoFrame) {
         let nr = f.timestamp() as u32;
-        let synlig = (f.display_width(), f.display_height()) == (self.canvas.width(), self.canvas.height()) && self.rutor.rita_film(&self.ctx, f);
+        let synlig = (f.display_width(), f.display_height()) == (self.canvas.width(), self.canvas.height()) && self.rutor.rita_film(&self.film_ctx, f);
         let borjan = self.pa_vag.borrow().iter().rev().find(|p| p.0 == nr).map(|p| p.1);
         if let Some(t) = borjan {
             self.pa_vag.borrow_mut().retain(|p| p.0.wrapping_sub(nr) as i32 > 0);
@@ -434,7 +437,7 @@ pub struct Skarm(Rc<App>);
 #[wasm_bindgen]
 impl Skarm {
     #[wasm_bindgen(constructor)]
-    pub fn new(canvas: HtmlCanvasElement, beratta: js_sys::Function, stort: bool) -> Result<Skarm, JsValue> {
+    pub fn new(canvas: HtmlCanvasElement, film: HtmlCanvasElement, beratta: js_sys::Function, stort: bool) -> Result<Skarm, JsValue> {
         let val = js_sys::Object::new();
         js_sys::Reflect::set(&val, &"alpha".into(), &false.into())?;
         // Utan ett uttryckligt nej flyttar Chrome duken till processorn när
@@ -443,9 +446,13 @@ impl Skarm {
         // Inte "desynchronized": då visas duken förbi webbläsarens vanliga väg,
         // och ändringar i bara en del av den är inte säkra att synas.
         let ctx = canvas.get_context_with_context_options("2d", &val)?.ok_or("ingen 2d-yta")?.unchecked_into();
+        let film_ctx = film.get_context("2d")?.ok_or("inget filmlager")?.unchecked_into();
+        film.set_hidden(true);
         let a = Rc::new(App {
             canvas: canvas.clone(),
             ctx,
+            film,
+            film_ctx,
             beratta,
             ws: Default::default(),
             avkodare: Default::default(),
@@ -518,6 +525,7 @@ impl Skarm {
             // Agenten kan ha startat om och räknar då bilderna från noll.
             a.pa_vag.borrow_mut().clear();
             a.rutor.duken_andrad();
+            a.rutor.rensa_film(&a);
             a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage(), stort: a.stort });
             a.beratta("ansluten", "");
         });

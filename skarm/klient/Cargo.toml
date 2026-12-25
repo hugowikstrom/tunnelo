@@ -20,6 +20,6 @@ features = [
   "AudioNode", "AudioParam", "AudioSampleFormat", "BinaryType", "CanvasRenderingContext2d",
   "CodecState", "DomRect", "Element", "EncodedAudioChunk", "EncodedAudioChunkInit", "EncodedAudioChunkType",
   "EncodedVideoChunk", "EncodedVideoChunkInit", "EncodedVideoChunkType", "Event", "EventTarget",
-  "HtmlCanvasElement", "ImageData", "KeyboardEvent", "MessageEvent", "MouseEvent", "Performance", "PointerEvent",
+  "HtmlCanvasElement", "HtmlElement", "ImageData", "KeyboardEvent", "MessageEvent", "MouseEvent", "Performance", "PointerEvent",
   "VideoColorPrimaries", "VideoColorSpaceInit", "VideoMatrixCoefficients", "VideoTransferCharacteristics", "VideoDecoder", "VideoDecoderConfig", "VideoDecoderInit", "VideoFrame", "WebSocket", "WheelEvent", "Window", "Document", "console",
 ]

@@ -64,11 +64,11 @@ orolig omgivningen är (`protokoll/src/foto.rs`).
 Undantaget är film: foton som byts fyra gånger i rad går som H.264, bara i de
 rutorna. När filmen stått still i 0,2 s blir de också förlustfria (`hitta_film`).
 
-En filmruta har med en `Yta`: den del där något rört sig. Videon ritas bara där, och
-runt den ligger det skarpa kvar. Text som rullar intill eller ersätter en film lämnar
+En filmruta har med en `Yta`: den del där något rört sig. Videon ritas bara där, i
+ett eget lager (`#film`) ovanpå den skarpa duken, som alltså aldrig rörs av video. Text som rullar intill eller ersätter en film lämnar
 videon efter tre ändringar (`skrift`). Bithastigheten går direkt till en femtedel av den
 uppmätta linan, högst 25 Mbit/s. En bild som kommer i delar visas när den är hel, eller
-efter 0,2 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som inte stämt
+efter 0,35 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som inte stämt
 (minnet, duken) och avkodarstopp, och `visas` är skalan bilden visas i, i promille.
 
 
@@ -96,10 +96,12 @@ Skärmbilden läses och filmen kodas i tur och ordning, för samtidigt kraschar
 Mesa 26.2 ibland. En avläsning som aldrig blir klar görs om efter 250 ms.
 
 GNOME ritar bara om det som ändrats och lämnar ibland rester efter fönster. När
-det lugnat sig, och minst var tredje sekund i rörelse, begär agenten därför en hel
-omritning. Sedan skickas en kontrollsumma (`Facit`). Webbläsaren jämför den med
+det varit stilla i 80 ms, och minst var 600:e ms i rörelse, begär agenten därför en hel
+omritning (`stada`). När det lugnat sig, och minst var tredje sekund, skickas en
+kontrollsumma (`Facit`). Webbläsaren jämför den med
 punkterna på duken, målar om vid avvikelse och hämtar allt på nytt om även minnet
-är fel.
+är fel. `systemd/org.gnome.Shell-tunnelo.conf` får GNOME att alltid rita om allt, så att
+resterna inte uppstår.
 
 Knappen "Statistik" visar fördröjning, datamängd och vad varje del av
 komprimeringen sparar; samma sida finns på `/skarm/statistik`. Agenten skriver en

@@ -39,6 +39,12 @@ const FOR_GAMMAL: Duration = Duration::from_millis(300);
 /// När det varit lugnt så här länge begärs en hel omritning, och klienten får
 /// en kontrollsumma att jämföra sin bild med.
 const LUGNT: Duration = Duration::from_millis(250);
+/// Resterna städas snabbare än så. Det kostar en omritning men ingen
+/// kontrollsumma: efter så här lång stillhet, och så här ofta som mest när det
+/// är lugnt respektive rör sig.
+const STADA: Duration = Duration::from_millis(80);
+const STADA_GLEST: Duration = Duration::from_millis(300);
+const STADA_OFTA: Duration = Duration::from_millis(600);
 /// Så ofta som mest, till exempel när en textmarkör blinkar.
 const GRANSKA_GLEST: Duration = Duration::from_millis(900);
 /// Så sällan som minst när något rör sig hela tiden.
@@ -96,6 +102,9 @@ struct Inre {
     omrita: Option<Box<dyn Fn() + Send>>,
     /// Bilden har ändrats sedan senaste granskningen.
     ogranskad: bool,
+    /// Något har ändrats sedan den senaste städningen.
+    ostadad: bool,
+    stadad: Instant,
     granskad: Instant,
     /// Omritningen är begärd; kontrollsumman ska räknas därefter.
     facit_vid: Option<Instant>,
@@ -201,7 +210,7 @@ impl Strom {
             Mutex::new(Inre {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu,
                 ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
-                omrita: None, ogranskad: true, granskad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
+                omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
                 sek: Sekund::default(), lage: Lage::default(),
             }),
             Condvar::new(),
@@ -501,7 +510,7 @@ impl Strom {
             }
             i.rakna.still += b.len() as u64;
             i.rutor_raknade(&s, b.len(), minne.fyllnad(), forsta, tid);
-            i.ogranskad = true;
+            (i.ogranskad, i.ostadad) = (true, true);
             i.rutor_ut(b);
             (forsta, tvinga) = (false, false);
             i.klar = s.kvar == 0;
@@ -527,7 +536,7 @@ impl Strom {
             let aktiv = i.klient.as_ref().is_some_and(|k| !k.paus) && i.ror.is_some() && i.senast.is_some();
             let mut vanta = Duration::from_secs(5);
             if aktiv {
-                vanta = self.granska(&mut i, nu);
+                vanta = self.granska(&mut i, nu).min(self.stada(&mut i, nu));
             }
             if aktiv {
                 // En i taget på grafikkortet: läses samma skärmbild samtidigt
@@ -596,6 +605,25 @@ impl Strom {
             f();
         }
         OMRITNING
+    }
+
+    /// Låter GNOME rita bort rester efter fönster. Returnerar som `granska`.
+    fn stada(&self, i: &mut Inre, nu: Instant) -> Duration {
+        if !i.ostadad || i.film > 0 {
+            return Duration::from_secs(5);
+        }
+        let vila = i.klar && !i.ny && i.laser.is_none() && i.ram.is_none();
+        let lugn = if vila { i.andrad + STADA } else { nu + STADA_OFTA };
+        let nar = lugn.max(i.stadad + STADA_GLEST).min(i.stadad + STADA_OFTA);
+        if nu < nar {
+            return nar - nu;
+        }
+        i.stadad = nu;
+        i.ostadad = !vila;
+        if let Some(f) = &i.omrita {
+            f();
+        }
+        STADA_GLEST
     }
 
     /// Hämtar skärmen från grafikkortet till `rutor`.
