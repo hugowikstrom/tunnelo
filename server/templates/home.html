@@ -1,13 +1,13 @@
 {% extends "base.html" %}
+{% set en = lang == 'en' %}
 {% block topphoger %}
-<div style="display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end">
-  {% if is_admin %}<a class="btn" href="{{ url_for('skarm_session') }}" target="tunnelo_skarm">{{ 'Desktop' if lang=='en' else 'Skrivbord' }}</a>
-  <a class="btn ghost" href="{{ url_for('users_sida') }}">{{ t('hantera_anvandare') }}</a>
-  <a class="btn ghost" href="{{ url_for('config_sida') }}">{{ 'Configuration' if lang=='en' else 'Konfiguration' }}</a>{% endif %}
-  <a class="btn ghost" href="{{ url_for('hjalp_sida') }}">Hjälp</a>
-  <a class="btn ghost" href="{{ url_for('om_sida') }}">{{ t('om') }}</a>
-  <a class="btn ghost" href="{{ url_for('logout') }}">{{ t('logga_ut') }}</a>
-</div>
+<nav class="nav">
+  {% if is_admin %}<a href="{{ url_for('users_sida') }}">{{ 'Users' if en else 'Användare' }}</a>
+  <a href="{{ url_for('config_sida') }}">{{ 'Configuration' if en else 'Konfiguration' }}</a>{% endif %}
+  <a href="{{ url_for('hjalp_sida') }}">{{ 'Help' if en else 'Hjälp' }}</a>
+  <a href="{{ url_for('om_sida') }}">{{ t('om') }}</a>
+  <a href="{{ url_for('logout') }}">{{ t('logga_ut') }}</a>
+</nav>
 {% endblock %}
 {% block innehall %}
 {% include '_ssh_sektion.html' %}

@@ -974,7 +974,7 @@ function byggMeny(){
     r.textContent = `${c.user}@${c.host}:${c.port}`;
     r.onclick = () => { oppna(c); document.getElementById('inst').style.display='none'; }; meny.appendChild(r); });
   const ny = document.createElement('div'); ny.className='rad ny'; ny.textContent = tr('+ Ny anslutning…','+ New connection…');
-  ny.onclick = () => window.open('/terminal', '_blank'); meny.appendChild(ny);
+  ny.onclick = () => window.open('/terminal#ny', '_blank'); meny.appendChild(ny);
 }
 
 // ---- Filpanel (SFTP + lokalt filsystem) ----

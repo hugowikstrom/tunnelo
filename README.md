@@ -3,6 +3,18 @@
 >
 > VPN- och WireGuard-avsnitten längre ner beskriver en tidigare arkitektur.
 
+## Anslutningarna (startsidan)
+
+Ett kort per sparad anslutning, i `server/templates/_ssh_sektion.html`. Läget kommer
+från `/anslutningar/lage`: om servern svarar (kollas högst en gång i minuten, utan
+inloggning), om dess nyckel är känd och hur många fönster som är öppna.
+
+En okänd server avvisas alltid. Administratören godkänner den i webbläsaren efter att
+ha jämfört fingeravtrycket (`/anslutningar/vardnyckel`), och nyckeln läggs i
+`server/known_hosts`. En nyckel som *ändrats* går inte att godkänna där. Är servern
+ominstallerad tas den gamla raden bort med `ssh-keygen -R värd -f server/known_hosts`
+(kontrollera även `~/.ssh/known_hosts`).
+
 ## Skrivbordet (`skarm/`)
 
 ```
@@ -29,7 +41,7 @@ sudo systemctl restart aiserver-tunnelo      # bara om servern eller mallarna ä
 användaren ladda om.
 
 Prova: `skarm/agent/prov.py` mäter agenten utan webbläsare, och
-`python -m unittest test_skarm test_central_auth` i `server/` kör servertesterna.
+`python -m unittest test_anslutningar test_skarm test_central_auth` i `server/` kör servertesterna.
 
 Beroenden utöver Rust: `clang` (zstd till WebAssembly), `gstreamer1.0-plugins-bad` (VA-kodaren),
 `gstreamer1.0-pipewire`, `libgstreamer1.0-dev`,

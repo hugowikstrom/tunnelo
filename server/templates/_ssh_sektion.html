@@ -1,413 +1,610 @@
-{# Delad SSH-sektion: ny anslutning, favoriter, 5 senaste, auto-start.
-   Inkluderas på startsidan och på /terminal. #}
+{# Anslutningarna: översikt med ett kort per anslutning, och dialogen som skapar
+   och ändrar dem. Används på startsidan och på /terminal. #}
+{% set en = lang == 'en' %}
 <style>
-  .card.tight{padding:1rem 1.1rem}
-  .card.tight h2{margin:0 0 .7rem;font-size:1rem}
-  .srow{display:flex;align-items:center;justify-content:space-between;gap:.4rem;
-    padding:.4rem 0;border-top:1px solid var(--line)}
-  .srow:first-child{border-top:0}
-  .srow .namn{flex:1;cursor:pointer;font-family:ui-monospace,monospace;
-    font-size:.85rem;color:var(--txt)}
-  .srow .namn:hover{color:var(--accent)}
-  .sessionsflaggor{display:flex;flex-wrap:wrap;gap:.25rem;margin-top:.3rem}
-  .sessionsflagga{font-family:system-ui,sans-serif;font-size:.68rem;line-height:1.4;
-    border:1px solid var(--line);border-radius:.35rem;padding:.1rem .35rem;color:var(--dim)}
-  .sessionsflagga.lage{color:var(--accent);border-color:var(--accent)}
-  .srow .tid{color:var(--dim);font-size:.72rem;margin-right:.2rem}
-  .ikon{background:transparent;border:0;cursor:pointer;color:var(--dim);
-    padding:.2rem;line-height:0;border-radius:6px}
-  .ikon:hover{color:var(--accent)}
-  .ikon.pa{color:var(--accent)}
-  .term-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
-  .term-form input{margin-bottom:0;flex:1;min-width:7rem}
-  .term-form input#port{flex:0 0 4.2rem;min-width:0}
-  .term-form button{flex:0 0 auto}
-  #autobanner{display:none;background:var(--card);border:1px solid var(--accent);
-    border-radius:10px;padding:.7rem 1rem;margin-bottom:1rem;align-items:center;
-    justify-content:space-between;gap:1rem}
+  .wrap{max-width:1040px}
+  .nav{display:flex;flex-wrap:wrap;gap:.2rem;justify-content:flex-end}
+  .nav a{color:var(--dim);text-decoration:none;font-size:.9rem;padding:.45rem .7rem;border-radius:8px}
+  .nav a:hover{color:var(--txt);background:var(--card)}
+  :root{--ok:#3fb950;--varn:#d29922;--danger:#ff7b72}
+  button,input{font-family:inherit}
+  @media (prefers-color-scheme:light){:root{--ok:#1a7f37;--varn:#9a6700;--accent:#0969b8;--danger:#c62828}
+    #anslutningar button.prim,dialog button.prim{color:#fff}}
+  #anslutningar :focus-visible,dialog :focus-visible,.nav :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  .huvud{display:flex;align-items:center;gap:.8rem;margin:0 0 1.2rem;flex-wrap:wrap}
+  .huvud h1{font-size:1.35rem;margin:0;flex:1;white-space:nowrap}
+  .huvud input{flex:0 1 16rem;margin:0;padding:.55rem .8rem}
+  .grupp{font-size:.85rem;font-weight:600;color:var(--dim);margin:1.4rem 0 .6rem}
+  .kort-lista{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:.9rem}
+
+  .kort{position:relative;background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:1rem;display:flex;flex-direction:column;gap:.75rem;transition:border-color .12s}
+  .kort:hover{border-color:var(--accent)}
+  .kort .rubrik{display:flex;gap:.75rem;align-items:center}
+  .kort .bild{flex:none;width:40px;height:40px;border-radius:10px;display:grid;place-items:center;
+    background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+  .kort .titel{min-width:0;flex:1}
+  .kort h3{margin:0;font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* Hela kortet öppnar. Knapparna ligger ovanpå. */
+  .kort h3 button{all:unset;cursor:pointer}
+  .kort h3 button::after{content:"";position:absolute;inset:0;border-radius:14px}
+  .kort h3 button:focus-visible::after{outline:2px solid var(--accent);outline-offset:2px}
+  .kort .adress{font-family:ui-monospace,monospace;font-size:.8rem;color:var(--dim);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kort .ikon{position:relative;z-index:1;flex:none;background:transparent;border:0;color:var(--dim);cursor:pointer;
+    width:36px;height:36px;padding:0;border-radius:8px;display:grid;place-items:center}
+  .kort .ikon:hover{background:var(--bg);color:var(--txt)}
+  .kort .ikon.pa{color:var(--accent)}
+  .kort .fakta{display:flex;flex-direction:column;gap:.2rem;font-size:.83rem;color:var(--dim);flex:1}
+  .kort .fakta code{color:var(--txt);font-size:.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kort .fot{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.83rem}
+  .kort .oppna{color:var(--accent);font-weight:600}
+  .lage{display:inline-flex;align-items:center;gap:.45rem;color:var(--dim)}
+  .lage::before{content:"";width:9px;height:9px;border-radius:50%;border:2px solid var(--dim)}
+  .lage.ok::before{background:var(--ok);border-color:var(--ok)}
+  .lage.nere::before{border-color:var(--danger)}
+  .lage.nere{color:var(--txt)}
+  .lage.okand::before{background:var(--varn);border-color:var(--varn);border-radius:2px;transform:rotate(45deg)}
+  .lage.okand{color:var(--txt)}
+  .tom{border:1px dashed var(--line);border-radius:14px;padding:2rem 1.2rem;text-align:center;color:var(--dim)}
+  .tom strong{display:block;color:var(--txt);font-size:1.05rem;margin-bottom:.3rem}
+
+  .meny{position:fixed;z-index:20;margin:0;inset:auto;min-width:220px;padding:.35rem;background:var(--card);color:var(--txt);
+    border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 34px #0007}
+  .meny button{display:block;width:100%;text-align:left;background:transparent;color:var(--txt);
+    font-weight:500;font-size:.9rem;padding:.6rem .7rem;border-radius:8px}
+  .meny button:hover,.meny button:focus-visible{background:var(--bg)}
+  .meny .farlig{color:var(--danger)}
+
+  dialog.ruta{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--txt);
+    padding:0;width:min(560px,calc(100vw - 1.2rem));max-height:calc(100dvh - 1.2rem);box-shadow:0 20px 60px #0009}
+  dialog.ruta::backdrop{background:#000a}
+  dialog.ruta form{display:flex;flex-direction:column;max-height:calc(100dvh - 1.4rem)}
+  .ruta h2{margin:0;padding:1.1rem 1.3rem .3rem;font-size:1.2rem}
+  .ruta .kropp{padding:.6rem 1.3rem 1.2rem;overflow:auto}
+  .ruta .knappar{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:flex-end;padding:.9rem 1.3rem;border-top:1px solid var(--line)}
+  .ruta .knappar .vanster{margin-right:auto}
+  .ruta button.sek{background:transparent;color:var(--txt);border:1px solid var(--line)}
+  .falt{margin-bottom:1rem;min-width:0}
+  .falt>label,.falt>.etikett{display:block;font-size:.88rem;font-weight:600;color:var(--txt);margin-bottom:.35rem}
+  .falt input[type=text],.falt input[type=password]{margin:0}
+  .falt .tips{font-size:.8rem;color:var(--dim);margin-top:.3rem}
+  .falt .felrad{font-size:.83rem;color:var(--danger);margin-top:.3rem}
+  .falt [aria-invalid=true]{border-color:var(--danger)}
+  .par{display:grid;grid-template-columns:1fr 6rem;gap:.8rem}
+  .par.lika{grid-template-columns:1fr 1fr}
+  fieldset.falt{border:0;padding:0;margin-inline:0}
+  fieldset.falt>legend{padding:0;font-size:.88rem;font-weight:600;margin-bottom:.35rem}
+  .val{display:grid;gap:.5rem}
+  .val.tva{grid-template-columns:1fr 1fr}
+  .val label{display:flex;gap:.6rem;align-items:flex-start;margin:0;padding:.7rem .8rem;cursor:pointer;
+    border:1px solid var(--line);border-radius:10px;color:var(--txt);font-size:.92rem}
+  .val label:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+  .val label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+  .val input{accent-color:var(--accent);margin:.25rem 0 0;flex:none}
+  .val small{display:block;color:var(--dim);font-size:.8rem}
+  .chips{display:flex;flex-wrap:wrap;gap:.45rem}
+  .chips label,.kryss{display:inline-flex;align-items:center;gap:.45rem;margin:0;cursor:pointer;color:var(--txt);font-size:.88rem}
+  .chips label{border:1px solid var(--line);border-radius:999px;padding:.4rem .8rem}
+  .chips label:has(:checked){border-color:var(--accent)}
+  .chips input,.kryss input{accent-color:var(--accent);margin:0}
+  .kryss{display:flex;margin-bottom:.6rem}
+  details.mer{border-top:1px solid var(--line);padding-top:.9rem}
+  details.mer summary{cursor:pointer;font-weight:600;font-size:.92rem;color:var(--accent)}
+  details.mer[open] summary{margin-bottom:.9rem}
+  .avtryck{font-family:ui-monospace,monospace;font-size:.85rem;background:var(--bg);border:1px solid var(--line);
+    border-radius:9px;padding:.8rem;word-break:break-all}
+  #besked{position:fixed;z-index:30;left:50%;bottom:1.2rem;transform:translateX(-50%);display:flex;align-items:center;gap:1rem;
+    background:var(--txt);color:var(--bg);border-radius:12px;padding:.7rem 1rem;font-size:.92rem;
+    max-width:calc(100vw - 1.6rem);box-shadow:0 8px 30px #0006}
+  #besked button{background:transparent;border:1px solid currentColor;color:inherit;padding:.35rem .7rem;font-size:.88rem;flex:none}
+  @media (max-width:620px){
+    .top{flex-direction:column;gap:0}.top .sub{margin-bottom:.4rem}
+    .nav{justify-content:flex-start;margin:0 0 1rem -.7rem}
+    .huvud input{order:3;flex:1 1 100%}
+    .val.tva{grid-template-columns:1fr}
+    .nav a{padding:.45rem .5rem}.nav{margin-left:-.5rem}
+    .par.lika{grid-template-columns:1fr;gap:0}
+    .ruta .knappar{gap:.4rem;padding:.8rem}
+    .ruta .knappar button{padding:.7rem .75rem}
+  }
+  @media (prefers-reduced-motion:reduce){.kort{transition:none}}
 </style>
 
-<div id="autobanner">
-  <span class="muted" style="margin:0">{{ t('oppna_auto') }}</span>
-  <button class="btn" id="autoknapp">{{ t('oppna_ssh') }}</button>
-</div>
+<section id="anslutningar">
+  <div class="huvud">
+    <h1>{{ 'Connections' if en else 'Anslutningar' }}</h1>
+    <input type="text" id="sok" hidden autocapitalize="none" autocomplete="off"
+           placeholder="{{ 'Search' if en else 'Sök' }}" aria-label="{{ 'Search connections' if en else 'Sök bland anslutningar' }}">
+    <button type="button" class="prim" id="nyknapp">+ {{ t('ny_anslutning') }}</button>
+  </div>
+  <div id="listor"></div>
+</section>
 
-<div class="card tight">
-  <h2 id="formrubrik">{{ t('ny_anslutning') }}</h2>
-  <form id="ny" class="term-form">
-    <input type="text" id="namn" placeholder="Namn (valfritt)" autocapitalize="none">
-    <input type="text" id="host" value="localhost" autocapitalize="none">
-    <input type="text" id="user" placeholder="root" autocapitalize="none">
-    <input type="text" id="port" value="22" title="Port">
-    <input type="password" id="losen" placeholder="{{ t('losen_ph') }}" autocomplete="off">
-    <input type="text" id="cmd" placeholder="Startkommando (valfritt) – t.ex. cd ~/projekt &amp;&amp; claude"
-           autocapitalize="none" autocomplete="off" style="flex:1 1 100%">
-    <select id="klient" title="Anslutningsmetod" style="flex:1 1 100%">
-      <option value="standard">Standard SSH – enkel session</option>
-      <option value="tmux">tmux – beständig, överlever frånkoppling</option>
-      <option value="screen">screen – beständig, överlever frånkoppling</option>
-      {% if session.get('admin') %}<option value="skarm">Skrivbord – hela skärmen på den här servern</option>{% endif %}
-    </select>
-    <fieldset id="snabbval" style="flex:1 1 100%"><legend>Snabbtangenter</legend>
-      <label><input type="checkbox" name="tset" value="claude" checked> Claude Code</label>
-      <label><input type="checkbox" name="tset" value="codex"> Codex</label>
-      <label><input type="checkbox" name="tset" value="cli"> Shell</label>
-      <label><input type="checkbox" name="tset" value="tmux"> tmux</label>
-      <label><input type="checkbox" name="tset" value="screen"> screen</label>
-    </fieldset>
-    <label style="flex:1 1 100%;display:flex;align-items:center;gap:.4rem;font-size:.82rem;color:var(--dim)">
-      <input type="checkbox" id="mus" checked> Mus i tmux (scrolla historik, klicka paneler, markera)
-    </label>
-    <button type="submit" id="anslutknapp">{{ t('anslut_nytt_fonster') }}</button>
-    <button type="button" id="avbrytedit" class="btn ghost" style="display:none">Avbryt</button>
+<dialog class="ruta" id="redigerare" aria-labelledby="rubrik">
+  <form id="ny" method="dialog" novalidate>
+    <h2 id="rubrik"></h2>
+    <div class="kropp">
+      <fieldset class="falt" id="var-falt">
+        <legend>{{ 'Where do you want to connect?' if en else 'Vart vill du ansluta?' }}</legend>
+        <div class="val tva">
+          <label><input type="radio" name="var" value="annan"><span>{{ 'Another server' if en else 'En annan server' }}
+            <small>{{ 'Over SSH, by address' if en else 'Via SSH, med adress' }}</small></span></label>
+          <label><input type="radio" name="var" value="har"><span>{{ 'This server' if en else 'Den här servern' }}
+            <small>{{ 'The machine running Tunnelo' if en else 'Maskinen som kör Tunnelo' }}</small></span></label>
+        </div>
+      </fieldset>
+      <div class="par" id="adressrad">
+        <div class="falt">
+          <label for="host">{{ 'Address' if en else 'Adress' }}</label>
+          <input type="text" id="host" autocapitalize="none" autocomplete="off" spellcheck="false"
+                 placeholder="{{ 'server.example.com' if en else 'server.exempel.se' }}">
+          <div class="tips">{{ 'You can paste a whole ssh command.' if en else 'Du kan klistra in ett helt ssh-kommando.' }}</div>
+        </div>
+        <div class="falt"><label for="port">Port</label><input type="text" id="port" inputmode="numeric" autocomplete="off"></div>
+      </div>
+      <div class="par lika ssh"><div class="falt"><label for="user">{{ 'Username' if en else 'Användarnamn' }}</label>
+        <input type="text" id="user" autocapitalize="none" autocomplete="off" spellcheck="false"></div>
+      <div class="falt"><label for="losen">{{ 'Password' if en else 'Lösenord' }}</label>
+        <input type="password" id="losen" autocomplete="new-password">
+        <div class="tips" id="losentips"></div></div></div>
+      <div class="falt"><label for="namn">{{ 'Name' if en else 'Namn' }} <span class="muted">({{ 'optional' if en else 'valfritt' }})</span></label>
+        <input type="text" id="namn" autocomplete="off" placeholder="{{ 'E.g. Web server' if en else 'T.ex. Webbservern' }}"></div>
+      <fieldset class="falt ssh">
+        <legend>{{ 'When you close the window' if en else 'När du stänger fönstret' }}</legend>
+        <div class="val">
+          <label><input type="radio" name="klient" value="tmux"><span>{{ 'Keep everything running' if en else 'Låt allt fortsätta köra' }}
+            <small>{{ 'Continue where you left off, even from another device. Requires tmux on the server.' if en else 'Fortsätt där du var, även från en annan enhet. Kräver tmux på servern.' }}</small></span></label>
+          <label><input type="radio" name="klient" value="screen"><span>{{ 'Keep everything running, with screen' if en else 'Låt allt fortsätta köra, med screen' }}
+            <small>{{ 'For servers that have screen but not tmux.' if en else 'För servrar som har screen men inte tmux.' }}</small></span></label>
+          <label><input type="radio" name="klient" value="standard"><span>{{ 'End the session' if en else 'Avsluta sessionen' }}
+            <small>{{ 'Plain SSH. Works everywhere.' if en else 'Vanlig SSH. Fungerar överallt.' }}</small></span></label>
+        </div>
+      </fieldset>
+      <details class="mer ssh">
+        <summary>{{ 'More options' if en else 'Fler val' }}</summary>
+        <div class="falt"><label for="cmd">{{ 'Run when connecting' if en else 'Kör vid anslutning' }}</label>
+          <input type="text" id="cmd" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="cd ~/projekt &amp;&amp; claude"></div>
+        <fieldset class="falt"><legend>{{ 'Shortcut keys under the terminal' if en else 'Snabbtangenter under terminalen' }}</legend>
+          <div class="chips">
+            {% for v, n in [('claude','Claude Code'),('codex','Codex'),('cli','Shell'),('tmux','tmux'),('screen','screen')] %}
+            <label><input type="checkbox" name="tset" value="{{ v }}"> {{ n }}</label>{% endfor %}
+          </div></fieldset>
+        <label class="kryss"><input type="checkbox" id="mus"> {{ 'Mouse in tmux (scroll, click, select)' if en else 'Mus i tmux (rulla, klicka, markera)' }}</label>
+        <label class="kryss"><input type="checkbox" id="auto"> {{ 'Open automatically when I log in' if en else 'Öppna automatiskt när jag loggar in' }}</label>
+      </details>
+      <div class="falt"><div class="felrad" id="formfel" role="alert"></div></div>
+    </div>
+    <div class="knappar">
+      <button type="button" class="sek vanster" data-stang>{{ 'Cancel' if en else 'Avbryt' }}</button>
+      <button type="button" class="sek" id="baraspara">{{ 'Save' if en else 'Spara' }}</button>
+      <button type="submit" class="prim" id="anslutknapp">{{ 'Save and open' if en else 'Spara och öppna' }}</button>
+    </div>
   </form>
-</div>
+</dialog>
 
-<div class="card tight">
-  <h2>{{ t('favoriter') }}</h2>
-  <div id="favlista"></div>
-  <p class="muted" id="favtom" style="margin:0;font-size:.82rem">{{ t('inga_favoriter') }}</p>
-</div>
-
-<div class="card tight">
-  <h2>{{ t('senaste_ssh') }}</h2>
-  <div id="senlista"></div>
-  <p class="muted" id="sentom" style="margin:0;font-size:.82rem">{{ t('ingen_historik') }}</p>
-</div>
+<dialog class="ruta" id="fraga" aria-labelledby="fragarubrik">
+  <form method="dialog">
+    <h2 id="fragarubrik"></h2>
+    <div class="kropp" id="fragakropp"></div>
+    <div class="knappar"><button type="button" class="sek" data-stang>{{ 'Cancel' if en else 'Avbryt' }}</button>
+      <button type="submit" class="prim" id="fragaja"></button></div>
+  </form>
+</dialog>
+<div id="besked" role="status" hidden><span></span><button type="button"></button></div>
 
 <script>
 (function(){
-  const NYCKEL = 'tunnelo_ssh';   // används bara för engångsmigrering av gammal data
-  const T_TA_BORT = {{ t('ta_bort')|tojson }};
-  const T_FAV = {{ t('favoriter')|tojson }};
-  const T_AUTO = {{ t('auto_start')|tojson }};
+  const EN = {{ en|tojson }}, ADMIN = {{ (is_admin|default(false))|tojson }}, KONTO = {{ (konto|default(''))|tojson }};
+  const T = (sv, en) => EN ? en : sv;
+  const $ = (id) => document.getElementById(id);
+  const SKARM = 'skrivbord', LOKALA = ['localhost', '127.0.0.1', '::1', 'ip6-localhost'];
 
-  // SERVERN ÄR SANNINGEN. ANSL är en spegel i minnet av serverns lista.
-  let ANSL = [];
-  const las = () => ANSL;
-  // Hämta listan från servern → ANSL
-  async function ladda(){
-    try {
-      const r = await fetch('/anslutningar');
-      const d = await r.json();
-      ANSL = Array.isArray(d.anslutningar) ? d.anslutningar : [];
-    } catch(e){ /* behåll nuvarande ANSL vid nätfel */ }
-    return ANSL;
+  // Allt som användaren skrivit går in som text, aldrig som HTML.
+  function el(tagg, egenskaper, ...barn){
+    const e = Object.assign(document.createElement(tagg), egenskaper || {});
+    e.append(...barn.filter(b => b !== null && b !== undefined && b !== ''));
+    return e;
   }
-  // Skriv listan till servern och spegla svaret (servern är sanning)
-  async function pusha(l){
-    ANSL = l; rita();                       // optimistiskt, direkt känsla
-    try {
-      const r = await fetch('/anslutningar', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({anslutningar: l})});
-      const d = await r.json();
-      if(Array.isArray(d.anslutningar)){ ANSL = d.anslutningar; rita(); }
-      else throw new Error('svar utan lista');
-    } catch(e){ await ladda(); rita(); alert('Kunde inte spara mot servern – listan lästes om.'); }
-  }
-  const spara = (l) => { pusha(l); };       // hela listan – bara för migrering
+  const svg = (inre, fyll) => { const s = el('span', {ariaHidden:'true'}); s.style.lineHeight = 0;
+    s.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="${fyll ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${inre}</svg>`; return s; };
+  const BILD = {term:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
+    skarm:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    stjarna:'<path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4l-5.7 3.1 1.2-6.4L2.8 9.7l6.4-.8z"/>',
+    mer:'<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>'};
 
-  // Spara/uppdatera EN anslutning (servern infogar per id → inget kläms bort)
-  async function sparaEn(c){
-    ANSL = las().filter(x => idFor(x)!==idFor(c)).concat([c]); rita();   // optimistiskt
-    try {
-      const r = await fetch('/anslutningar/spara', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({anslutning: c})});
-      const d = await r.json();
-      if(Array.isArray(d.anslutningar)){ ANSL = d.anslutningar; rita(); }
-    } catch(e){ await ladda(); rita(); alert('Kunde inte spara mot servern.'); }
-  }
-  // Ta bort EN anslutning per id
-  async function taBort(id){
-    ANSL = las().filter(x => idFor(x)!==id); rita();                     // optimistiskt
-    try {
-      const r = await fetch('/anslutningar/ta-bort', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({id})});
-      const d = await r.json();
-      if(Array.isArray(d.anslutningar)){ ANSL = d.anslutningar; rita(); }
-    } catch(e){ await ladda(); rita(); }
-  }
+  // --- Data. Servern är sanningen, ANSL är en spegel i minnet. ---
+  let ANSL = [], LAGE = null;
+  const arSkarm = (c) => c.klient === 'skarm';
   const idFor = (c) => `${c.user}@${c.host}:${c.port}`;
-  const escapeHtml = (s) => String(s).replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
-  const params = (c) => new URLSearchParams({host:c.host, user:c.user, port:c.port}).toString();
-  const valdaTangenter = () => [...document.querySelectorAll('[name=tset]:checked')].map(e => e.value);
+  const lageFor = (c) => LAGE?.[arSkarm(c) ? SKARM : idFor(c)];
+  const lokal = (c) => LOKALA.includes(String(c.host).trim().toLowerCase());
+  const visaNamn = (c) => c.namn || (arSkarm(c) ? T('Skrivbordet', 'The desktop') : lokal(c) ? T('Den här servern', 'This server') : c.host);
+  const adress = (c) => arSkarm(c) ? T('Hela skärmen på den här servern', 'The whole screen of this server')
+    : `${c.user}@${c.host}` + (String(c.port) === '22' ? '' : ':' + c.port);
 
-  const stjarna = (p) => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${p?'currentColor':'none'}" stroke="currentColor" stroke-width="1.6"><path d="M12 2l3 6.9 7.6.6-5.8 5 1.8 7.4L12 18l-6.4 3.9 1.8-7.4-5.8-5 7.6-.6z"/></svg>`;
-  const blixt = (p) => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${p?'currentColor':'none'}" stroke="currentColor" stroke-width="1.6"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>`;
-  const SOPTUNNA = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>`;
-  const LAS = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-  const NYCKELSVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="17" r="3"/><path d="M9.5 14.5L20 4M16 4h4v4"/></svg>`;
-  const TERMSVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>`;
-  const PENNA = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>`;
-  const visaNamn = (c) => c.namn ? c.namn : idFor(c);
-
-  function installNyckel(c){
-    const pw = prompt(`Lösenord för ${idFor(c)} (engångs — för att lägga in SSH-nyckeln på servern):`);
-    if(!pw) return;
-    fetch('/ssh/setup-key', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({host:c.host, user:c.user, port:c.port, password:pw})})
-      .then(r => r.json()).then(res => {
-        if(res.private_key){
-          const t = las().find(x => idFor(x)===idFor(c));
-          if(t){ const post = Object.assign({}, t, {pkey: res.private_key}); delete post.losen; sparaEn(post); }
-          alert('Klart! Framtida inloggningar sker med nyckel, utan lösenord.');
-        } else { alert('Kunde inte installera nyckel: ' + (res.fel || 'okänt fel')); }
-      }).catch(e => alert('Fel: ' + e));
+  const post = (url, data) => fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+  async function ladda(){
+    try { const d = await (await fetch('/anslutningar')).json(); if(Array.isArray(d.anslutningar)) ANSL = d.anslutningar; } catch(e){ /* behåll det vi har */ }
+  }
+  async function andra(url, data){
+    rita();                                  // direkt känsla, servern rättar sedan
+    try {
+      const d = await (await post(url, data)).json();
+      if(!Array.isArray(d.anslutningar)) throw new Error('svar utan lista');
+      ANSL = d.anslutningar; rita(); return true;
+    } catch(e){ await ladda(); rita(); besked(T('Det gick inte att spara. Försök igen.', 'Could not save. Try again.')); return false; }
+  }
+  function sparaEn(c){
+    ANSL = ANSL.filter(x => idFor(x) !== idFor(c)).concat([c]);
+    return andra('/anslutningar/spara', {anslutning:c});
+  }
+  function taBort(id){
+    ANSL = ANSL.filter(x => idFor(x) !== id);
+    return andra('/anslutningar/ta-bort', {id});
+  }
+  const uppdatera = (c, nytt, bort) => {
+    const p = Object.assign({}, ANSL.find(x => idFor(x) === idFor(c)) || c, nytt);
+    (bort || []).forEach(k => delete p[k]);
+    return sparaEn(p);
+  };
+  let lageGang = 0;
+  async function hamtaLage(){
+    const gang = ++lageGang;
+    try { const r = await fetch('/anslutningar/lage'); if(!r.ok) return;
+      const d = await r.json(); if(gang === lageGang){ LAGE = d.lage; rita(); } } catch(e){}
   }
 
+  // --- Översikten ---
   function nar(ts){
-    if(!ts) return '';
-    const s = (Date.now()-ts)/1000;
-    if(s<60) return 'nu'; if(s<3600) return Math.floor(s/60)+' min';
-    if(s<86400) return Math.floor(s/3600)+' tim'; return Math.floor(s/86400)+' d';
+    if(!ts) return T('Aldrig öppnad', 'Never opened');
+    const s = (Date.now() - ts) / 1000;
+    if(s < 60) return T('Öppnad nyss', 'Opened just now');
+    const [n, enhet] = s < 3600 ? [s / 60, 'minute'] : s < 86400 ? [s / 3600, 'hour'] : [s / 86400, 'day'];
+    return T('Öppnad ', 'Opened ') + new Intl.RelativeTimeFormat(EN ? 'en' : 'sv').format(-Math.floor(n), enhet);
   }
-
-  const sidaFor = (c) => c.klient === 'skarm' ? '/skarm/session?' : '/terminal/session?';
-  const fonsterFor = (c) => c.klient === 'skarm' ? 'tunnelo_skarm' : 'tunnelo_' + idFor(c);
-  function oppnaFonster(c){
-    // Skrivbordet har en egen sida. Allt annat är en terminal.
-    const sida = sidaFor(c);
-    // Namngivet fönster per anslutning → återanvänds i stället för att dubbleras
-    const namn = fonsterFor(c);
-    return window.open(sida + params(c), namn, 'width=1100,height=740');
+  function lageEl(c){
+    const l = lageFor(c);
+    const [klass, text] = !l ? ['', T('Kontrollerar…', 'Checking…')]
+      : l.oppna ? ['ok', T('Öppen nu', 'Open now') + (l.oppna > 1 ? ` (${l.oppna})` : '')]
+      : !l.svarar ? ['nere', T('Svarar inte', 'Not responding')]
+      : !l.kand ? ['okand', T('Ny server, inte godkänd än', 'New server, not approved yet')]
+      : ['ok', T('Svarar', 'Online') + (l.ms > 1 ? ` · ${l.ms} ms` : '')];
+    return el('span', {className:'lage ' + klass}, text);
   }
-  async function oppna(c){
-    const t = las().find(x => idFor(x)===idFor(c));
-    let post;
-    if(t){ post = Object.assign({}, t, {senast: Date.now()});
-           if(c.losen) post.losen = c.losen;
-           if(c.cmd !== undefined) post.cmd = c.cmd;
-           if(c.klient !== undefined) post.klient = c.klient;
-           if(c.mus !== undefined) post.mus = c.mus;
-           if(c.tset !== undefined) post.tset = c.tset;
-           if(c.namn !== undefined && c.namn !== '') post.namn = c.namn; }
-    else { post = {namn:c.namn||'', host:c.host, user:c.user, port:c.port, losen:c.losen||'',
-                   cmd:c.cmd||'', klient:c.klient||'standard', mus:c.mus!==false,
-                   tset:c.tset || ['claude'],
-                   favorit:false, auto:false, senast:Date.now()}; }
-    const w = window.open('about:blank', fonsterFor(post), 'width=1100,height=740');
-    await sparaEn(post);
-    const sida = sidaFor(post);
-    if(w) w.location.href = sida + params(post);
-    else location.href = sida + params(post);
-  }
-
-  function toggle(c, falt){
-    const t = las().find(x => idFor(x)===idFor(c));
-    if(t){ const post = Object.assign({}, t); post[falt] = !post[falt]; sparaEn(post); }
-  }
-
-  // Redigeringsläge: fyll formuläret med anslutningens värden
-  let redigerar = null;  // idFor för anslutningen som redigeras (eller null)
-  function redigera(c){
-    redigerar = idFor(c);
-    document.getElementById('namn').value = c.namn || '';
-    document.getElementById('host').value = c.host;
-    document.getElementById('user').value = c.user;
-    document.getElementById('port').value = c.port;
-    document.getElementById('losen').value = '';  // fyll bara i för att byta lösen
-    document.getElementById('cmd').value = c.cmd || '';
-    document.getElementById('klient').value = c.klient || 'standard';
-    document.getElementById('mus').checked = c.mus !== false;
-    document.querySelectorAll('[name=tset]').forEach(e => { e.checked = (c.tset || [c.klient, 'claude']).includes(e.value); });
-    anpassaFalt();
-    document.getElementById('formrubrik').textContent = 'Redigera anslutning';
-    document.getElementById('anslutknapp').textContent = 'Spara & anslut';
-    document.getElementById('avbrytedit').style.display = '';
-    document.getElementById('namn').focus();
-    document.getElementById('ny').scrollIntoView({behavior:'smooth', block:'center'});
-  }
-  function avslutaEdit(){
-    redigerar = null;
-    document.getElementById('ny').reset();
-    document.getElementById('host').value = 'localhost';
-    document.getElementById('port').value = '22';
-    document.getElementById('klient').value = 'standard';
-    document.getElementById('mus').checked = true;
-    anpassaFalt();
-    document.getElementById('formrubrik').textContent = {{ t('ny_anslutning')|tojson }};
-    document.getElementById('anslutknapp').textContent = {{ t('anslut_nytt_fonster')|tojson }};
-    document.getElementById('avbrytedit').style.display = 'none';
-  }
-  document.getElementById('avbrytedit').addEventListener('click', avslutaEdit);
-
-  // Skrivbordet är alltid den här serverns och behöver inga uppgifter alls:
-  // inloggningen i Tunnelo är behörigheten.
-  function anpassaFalt(){
-    const skarm = document.getElementById('klient').value === 'skarm';
-    for(const id of ['host', 'user', 'port', 'losen', 'cmd', 'snabbval'])
-      document.getElementById(id).style.display = skarm ? 'none' : '';
-    document.getElementById('mus').closest('label').style.display = skarm ? 'none' : '';
-  }
-  document.getElementById('klient').addEventListener('change', anpassaFalt);
-
-  function sessionsFlaggor(c){
-    const lage = c.klient || 'standard';
-    const namn = {standard:'SSH', tmux:'tmux', screen:'screen', skarm:'Skrivbord'};
-    const flaggor = [{text:namn[lage] || lage, title:'Anslutningsläge', klass:'lage'}];
-    if(lage !== 'skarm'){
-      const tangenter = Array.isArray(c.tset) ? c.tset
-        : ['tmux','screen'].includes(lage) ? [lage,'claude'] : ['claude'];
-      const etiketter = {claude:'Claude Code', codex:'Codex', cli:'Shell', tmux:'tmux', screen:'screen'};
-      [...new Set(tangenter)].forEach(k => {
-        if(etiketter[k]) flaggor.push({text:etiketter[k] + ' · tangenter', title:'Aktiva snabbtangenter'});
-      });
+  function kort(c){
+    const k = el('article', {className:'kort'});
+    k.dataset.id = idFor(c);
+    const oppnaKnapp = el('button', {type:'button', onclick:() => oppna(c)}, visaNamn(c));
+    const rubrik = el('div', {className:'rubrik'},
+      el('div', {className:'bild'}, svg(arSkarm(c) ? BILD.skarm : BILD.term)),
+      el('div', {className:'titel'}, el('h3', {title:visaNamn(c)}, oppnaKnapp), el('div', {className:'adress', title:adress(c)}, adress(c))));
+    if(!c.virtuell){
+      const stj = el('button', {type:'button', className:'ikon stjarna' + (c.favorit ? ' pa' : ''), ariaPressed:String(!!c.favorit),
+        title:c.favorit ? T('Ta bort från favoriter', 'Remove from favorites') : T('Lägg till i favoriter', 'Add to favorites'),
+        onclick:() => uppdatera(c, {favorit:!c.favorit})}, svg(BILD.stjarna, c.favorit));
+      const mer = el('button', {type:'button', className:'ikon mer', title:T('Fler val', 'More options'), ariaHasPopup:'menu',
+        onclick:(e) => visaMeny(c, e.currentTarget)}, svg(BILD.mer));
+      stj.ariaLabel = stj.title + ': ' + visaNamn(c); mer.ariaLabel = mer.title + ': ' + visaNamn(c);
+      rubrik.append(stj, mer);
     }
-    if(c.auto) flaggor.push({text:'Autostart', title:'Öppnas automatiskt vid inloggning i Tunnelo'});
-    if(c.lokal_nyckel || c.pkey) flaggor.push({text:'SSH-nyckel', title:'Nyckelinloggning'});
-    return '<div class="sessionsflaggor">' + flaggor.map(f =>
-      `<span class="sessionsflagga ${f.klass || ''}" title="${escapeHtml(f.title)}">${escapeHtml(f.text)}</span>`
-    ).join('') + '</div>';
+    const fakta = el('div', {className:'fakta'});
+    if(!arSkarm(c) && ['tmux', 'screen'].includes(c.klient))
+      fakta.append(el('span', {}, T('Fortsätter där du var', 'Continues where you left off') + ` (${c.klient})`));
+    if(c.auto) fakta.append(el('span', {}, T('Öppnas när du loggar in', 'Opens when you log in')));
+    if(c.cmd) fakta.append(el('code', {title:c.cmd}, '$ ' + c.cmd));
+    if(!c.virtuell) fakta.append(el('span', {}, nar(c.senast)));
+    k.append(rubrik, fakta, el('div', {className:'fot'}, lageEl(c), el('span', {className:'oppna', ariaHidden:'true'}, T('Öppna', 'Open'))));
+    return k;
   }
-
-  function radEl(c){
-    const rad = document.createElement('div');
-    rad.className = 'srow';
-    const harLosen = (c.losen && !c.pkey) ? `<button class="ikon pa losen" title="Sparat lösenord — klicka för att glömma">${LAS}</button>` : '';
-    const nyckelKnapp = c.pkey
-      ? `<button class="ikon pa nyckel" title="Nyckelinloggning aktiv — klicka för att glömma nyckeln">${NYCKELSVG}</button>`
-      : `<button class="ikon nyckel" title="Installera SSH-nyckel (lösenordsfri inloggning)">${NYCKELSVG}</button>`;
-    const rader = [];
-    if(c.namn) rader.push(`<span style="font-family:ui-monospace,monospace;color:var(--dim);font-size:.72rem">${idFor(c)}</span>`);
-    if(c.cmd) rader.push(`<span style="font-family:ui-monospace,monospace;color:var(--accent);font-size:.72rem">$ ${escapeHtml(c.cmd)}</span>`);
-    const undertitel = rader.length ? `<div style="display:flex;flex-direction:column;gap:.1rem;margin-top:.15rem">${rader.join('')}</div>` : '';
-    rad.innerHTML = `
-      <div class="namn" style="display:flex;flex-direction:column">
-        <span>${escapeHtml(visaNamn(c))}</span>
-        ${sessionsFlaggor(c)}
-        ${undertitel}
-      </div>
-      <span class="tid">${nar(c.senast)}</span>
-      ${harLosen}
-      ${nyckelKnapp}
-      <button class="ikon kmd ${c.cmd?'pa':''}" title="${c.cmd ? 'Startkommando: '+c.cmd : 'Sätt startkommando (körs vid anslutning)'}">${TERMSVG}</button>
-      <button class="ikon penna" title="Redigera anslutning">${PENNA}</button>
-      <button class="ikon blixt ${c.auto?'pa':''}" title="${T_AUTO}">${blixt(c.auto)}</button>
-      <button class="ikon stjarna ${c.favorit?'pa':''}" title="${T_FAV}">${stjarna(c.favorit)}</button>
-      <button class="ikon bort" title="${T_TA_BORT}">${SOPTUNNA}</button>`;
-    rad.querySelector('.namn').onclick = () => oppna(c);
-    if(c.losen && !c.pkey) rad.querySelector('.losen').onclick = () => {
-      const t = las().find(x => idFor(x)===idFor(c));
-      if(t){ const post = Object.assign({}, t); delete post.losen; sparaEn(post); }
-    };
-    rad.querySelector('.nyckel').onclick = () => {
-      if(c.pkey){ const t = las().find(x=>idFor(x)===idFor(c));
-                  if(t){ const post = Object.assign({}, t); delete post.pkey; sparaEn(post); } }
-      else installNyckel(c);
-    };
-    rad.querySelector('.kmd').onclick = () => {
-      const val = prompt(`Startkommando för ${idFor(c)} (körs automatiskt vid anslutning). Lämna tomt för inget:`, c.cmd || '');
-      if(val === null) return;  // avbrutet
-      const t = las().find(x => idFor(x)===idFor(c));
-      if(t){ const post = Object.assign({}, t, {cmd: val.trim()}); sparaEn(post); }
-    };
-    rad.querySelector('.penna').onclick = () => redigera(c);
-    rad.querySelector('.blixt').onclick = () => toggle(c, 'auto');
-    rad.querySelector('.stjarna').onclick = () => toggle(c, 'favorit');
-    rad.querySelector('.bort').onclick = () => taBort(idFor(c));
-    return rad;
-  }
-
   function rita(){
-    const conns = las();
-    const fav = conns.filter(c => c.favorit).sort((a,b)=>(b.senast||0)-(a.senast||0));
-    const sen = conns.filter(c => c.senast > 0).sort((a,b)=>b.senast-a.senast).slice(0, 5);
-    const fl = document.getElementById('favlista'), sl = document.getElementById('senlista');
-    fl.innerHTML = ''; sl.innerHTML = '';
-    document.getElementById('favtom').style.display = fav.length ? 'none' : 'block';
-    document.getElementById('sentom').style.display = sen.length ? 'none' : 'block';
-    // Per rad felsäkert: en trasig post får aldrig tömma hela listan
-    const trygg = (el, c) => { try { el.appendChild(radEl(c)); } catch(e){ console.warn('radEl-fel', c, e); } };
-    fav.forEach(c => trygg(fl, c));
-    sen.forEach(c => trygg(sl, c));
+    const alla = ANSL.slice();
+    if(ADMIN && !alla.some(arSkarm))
+      alla.push({klient:'skarm', host:'localhost', user:'skrivbord', port:'22', virtuell:true, namn:''});
+    $('sok').hidden = alla.length < 7;
+    const q = $('sok').hidden ? '' : $('sok').value.trim().toLowerCase();
+    const syns = alla.filter(c => !q || [visaNamn(c), adress(c), c.cmd].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => arSkarm(b) - arSkarm(a) || (b.senast || 0) - (a.senast || 0));
+    const fav = syns.filter(c => c.favorit), ovriga = syns.filter(c => !c.favorit), rot = $('listor');
+    // Behåll fokus när korten ritas om efter en statuskontroll.
+    const a = document.activeElement, fokus = rot.contains(a) && [a.closest('.kort')?.dataset.id, [...a.closest('.kort').querySelectorAll('button')].indexOf(a)];
+    rot.replaceChildren();
+    const grupp = (namn, lista) => {
+      if(!lista.length) return;
+      if(namn) rot.append(el('h2', {className:'grupp'}, namn));
+      const g = el('div', {className:'kort-lista'});
+      // En trasig post får aldrig tömma hela listan.
+      lista.forEach(c => { try { g.append(kort(c)); } catch(e){ console.warn('kort', e); } });
+      rot.append(g);
+    };
+    grupp(fav.length ? T('Favoriter', 'Favorites') : '', fav);
+    grupp(fav.length ? T('Övriga', 'Others') : '', ovriga);
+    if(!syns.length || !ANSL.length){
+      const tom = el('div', {className:'tom'});
+      if(q) tom.append(el('strong', {}, T('Inget matchar sökningen', 'Nothing matches your search')));
+      else tom.append(el('strong', {}, T('Inga sparade anslutningar än', 'No saved connections yet')),
+        T('Lägg till en server så ligger den här, redo att öppnas med ett klick.', 'Add a server and it will be here, one click away.'));
+      if(rot.children.length) tom.style.marginTop = '.9rem';
+      rot.append(tom);
+    }
+    if(fokus) [...rot.querySelectorAll('.kort')].find(k => k.dataset.id === fokus[0])?.querySelectorAll('button')[fokus[1]]?.focus();
   }
 
-  document.getElementById('ny').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const c = {namn:document.getElementById('namn').value.trim(),
-               host:document.getElementById('host').value.trim(),
-               user:document.getElementById('user').value.trim(),
-               port:(document.getElementById('port').value.trim() || '22'),
-               losen:document.getElementById('losen').value,
-               cmd:document.getElementById('cmd').value.trim(),
-               klient:document.getElementById('klient').value,
-               mus:document.getElementById('mus').checked,
-               tset:valdaTangenter()};
-    if(c.klient === 'skarm') Object.assign(c, {host:'localhost', user:'skrivbord', port:'22', losen:'', cmd:''});
-    if(!c.host || !c.user) return;
-
-    if(redigerar){
-      // Byt ut den redigerade posten men behåll nyckel/favorit/auto/sparat lösen
-      const orig = las().find(x => idFor(x)===redigerar) || {};
-      const post = Object.assign({}, orig, {namn:c.namn, host:c.host, user:c.user,
-                                            port:c.port, cmd:c.cmd, klient:c.klient, mus:c.mus, tset:c.tset, senast:Date.now()});
-      if(c.losen) post.losen = c.losen;   // byt bara lösen om nytt angavs
-      const gammaltId = redigerar;
-      avslutaEdit();
-      (async () => {
-        if(gammaltId !== idFor(post)) await taBort(gammaltId);  // id ändrades → ta bort gamla
-        await sparaEn(post);
-        oppnaFonster(post);
-      })();
-    } else {
-      oppna(c);   // sparar konfigurationen och ansluter
-      avslutaEdit();
-    }
+  // --- Menyn på kortet ---
+  let meny = null;
+  function stangMeny(){ if(meny){ const k = meny.knapp; meny.remove(); meny = null; if(k.isConnected) k.focus(); } }
+  function visaMeny(c, knapp){
+    if(meny){ stangMeny(); return; }
+    const val = (text, gor, klass) => el('button', {type:'button', role:'menuitem', className:klass || '', onclick:() => { stangMeny(); gor(); }}, text);
+    meny = el('div', {className:'meny', role:'menu'});
+    meny.knapp = knapp;
+    meny.append(val(T('Redigera', 'Edit'), () => redigera(c)));
+    if(!arSkarm(c)) meny.append(val(T('Skapa en liknande', 'Create a similar one'), () => redigera(c, true)));
+    meny.append(val(c.auto ? T('Öppna inte automatiskt', 'Do not open automatically') : T('Öppna när jag loggar in', 'Open when I log in'), () => uppdatera(c, {auto:!c.auto})));
+    if(!arSkarm(c) && !lokal(c)) meny.append(c.pkey
+      ? val(T('Glöm SSH-nyckeln', 'Forget the SSH key'), () => uppdatera(c, {}, ['pkey']))
+      : val(T('Logga in med nyckel i stället för lösenord', 'Use a key instead of a password'), () => installNyckel(c)));
+    if(c.losen) meny.append(val(T('Glöm lösenordet', 'Forget the password'), () => uppdatera(c, {}, ['losen'])));
+    meny.append(val(T('Ta bort', 'Remove'), () => {
+      taBort(idFor(c)).then(ok => ok && besked(T('Borttagen: ', 'Removed: ') + visaNamn(c), T('Ångra', 'Undo'), () => sparaEn(c)));
+    }, 'farlig'));
+    document.body.append(meny);
+    const r = knapp.getBoundingClientRect(), m = meny.getBoundingClientRect();
+    meny.style.left = Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8)) + 'px';
+    meny.style.top = (r.bottom + m.height + 8 > innerHeight ? Math.max(8, r.top - m.height - 4) : r.bottom + 4) + 'px';
+    meny.querySelector('button').focus();
+  }
+  document.addEventListener('pointerdown', (e) => { if(meny && !meny.contains(e.target) && !meny.knapp.contains(e.target)) stangMeny(); });
+  addEventListener('scroll', stangMeny, true); addEventListener('resize', stangMeny);
+  document.addEventListener('keydown', (e) => {
+    if(!meny) return;
+    const v = [...meny.querySelectorAll('button')], i = v.indexOf(document.activeElement);
+    if(e.key === 'Escape' || e.key === 'Tab'){ e.preventDefault(); stangMeny(); }
+    else if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); v[(i + (e.key === 'ArrowDown' ? 1 : -1) + v.length) % v.length].focus(); }
   });
 
-  // Auto-start: öppna auto-markerade anslutningar direkt. Blockeras popup:en
-  // (webbläsaren kräver ibland ett klick) visas en knapp istället.
-  function koraAuto(){
-    // Kör inte autostart om vi just bytt språk (undvik att fönster öppnas igen)
-    if(location.hash === '#sprakbyte'){
-      history.replaceState(null, '', location.pathname + location.search);
-      return;
+  // --- Besked och frågor ---
+  let beskedTid;
+  function besked(text, knapp, gor){
+    const b = $('besked'), k = b.querySelector('button');
+    b.querySelector('span').textContent = text;
+    k.hidden = !knapp; k.textContent = knapp || '';
+    k.onclick = () => { b.hidden = true; gor?.(); };
+    b.hidden = false; clearTimeout(beskedTid); beskedTid = setTimeout(() => { b.hidden = true; }, 9000);
+  }
+  // En fråga i taget. `gor` får vara asynkron: en text tillbaka visas som fel.
+  function fraga({rubrik, kropp, ja, gor}){
+    const d = $('fraga'), fel = el('div', {className:'felrad', role:'alert'});
+    $('fragarubrik').textContent = rubrik;
+    $('fragakropp').replaceChildren(...kropp, el('div', {className:'falt'}, fel));
+    $('fragaja').textContent = ja || ''; $('fragaja').hidden = !ja; $('fragaja').disabled = false;
+    d.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault(); if(!gor || $('fragaja').disabled) return;
+      $('fragaja').disabled = true; fel.textContent = '';
+      const svar = await gor();
+      $('fragaja').disabled = false;
+      if(svar) fel.textContent = svar; else d.close();
+    };
+    d.showModal();
+  }
+  document.querySelectorAll('[data-stang]').forEach(k => { k.onclick = () => k.closest('dialog').close(); });
+
+  function installNyckel(c){
+    const pw = el('input', {type:'password', id:'engang', autocomplete:'off'});
+    fraga({rubrik:T('Logga in med nyckel', 'Log in with a key'), ja:T('Lägg in nyckeln', 'Install the key'),
+      kropp:[el('p', {style:'margin-top:0'}, T('Tunnelo skapar en nyckel och lägger in den på servern. Efter det behövs inget lösenord.', 'Tunnelo creates a key and installs it on the server. No password is needed after that.')),
+        el('div', {className:'falt'}, el('label', {htmlFor:'engang'}, T('Lösenord för ', 'Password for ') + adress(c)), pw,
+          el('div', {className:'tips'}, T('Används en gång och sparas inte.', 'Used once and not saved.')))],
+      gor:async () => {
+        if(!pw.value) return T('Skriv lösenordet.', 'Enter the password.');
+        try {
+          const r = await (await post('/ssh/setup-key', {host:c.host, user:c.user, port:c.port, password:pw.value})).json();
+          if(!r.private_key) return T('Det gick inte: ', 'It failed: ') + (r.fel || T('okänt fel', 'unknown error'));
+          if(await uppdatera(c, {pkey:r.private_key}, ['losen'])) besked(T('Klart. Inloggningen sker nu med nyckel.', 'Done. You now log in with a key.'));
+        } catch(e){ return T('Servern gick inte att nå.', 'The server could not be reached.'); }
+      }});
+  }
+
+  // --- Öppna ---
+  const sidaFor = (c) => arSkarm(c) ? '/skarm/session' : '/terminal/session?' + new URLSearchParams({host:c.host, user:c.user, port:c.port});
+  // Ett namn per anslutning: ett fönster som redan är öppet används igen.
+  const fonsterFor = (c) => arSkarm(c) ? 'tunnelo_skarm' : 'tunnelo_' + idFor(c);
+  const oppnaFonster = (c, url) => window.open(url || sidaFor(c), fonsterFor(c), 'width=1100,height=740');
+
+  async function oppna(c){
+    const l = lageFor(c);
+    if(!arSkarm(c) && l && l.svarar && !l.kand) return godkann(c);
+    await oppnaNu(c);
+  }
+  async function oppnaNu(c){
+    // Fönstret måste öppnas direkt i klicket, annars stoppar webbläsaren det.
+    const w = c.virtuell ? null : oppnaFonster(c, 'about:blank');
+    if(c.virtuell){ oppnaFonster(c); return; }
+    // Sidan läser anslutningen från servern, så den måste vara sparad först.
+    await uppdatera(c, {senast:Date.now()});
+    if(w) w.location.href = sidaFor(c); else location.href = sidaFor(c);
+    setTimeout(hamtaLage, 4000);
+  }
+
+  // En server vi aldrig talat med: visa vem den säger sig vara.
+  async function godkann(c){
+    let r;
+    try { r = await (await post('/anslutningar/vardnyckel', {host:c.host, port:c.port})).json(); } catch(e){ r = {lage:'svarar_inte'}; }
+    if(r.lage === 'kand'){
+      hamtaLage();
+      const w = oppnaFonster(c, 'about:blank');
+      if(w){ await uppdatera(c, {senast:Date.now()}); w.location.href = sidaFor(c); return; }
+      return besked(T('Servern är godkänd.', 'The server is approved.'), T('Öppna', 'Open'), () => oppnaNu(c)); }
+    if(r.fel || r.lage === 'svarar_inte') return besked(`${c.host}: ` + T('svarar inte. Kontrollera adress och port.', 'not responding. Check the address and port.'));
+    const avtryck = [el('div', {className:'avtryck'}, r.avtryck), el('p', {className:'muted'}, r.typ)];
+    const p = (text) => el('p', {style:'margin-top:0'}, text);
+    if(r.lage === 'andrad') return fraga({rubrik:T('Serverns identitet har ändrats', 'The server’s identity has changed'),
+      kropp:[p(T('Den kan vara ominstallerad, men någon kan också försöka avlyssna dig. Tunnelo ansluter inte förrän det är utrett.', 'It may have been reinstalled, but someone could also be intercepting you. Tunnelo will not connect until this is resolved.')), ...avtryck]});
+    if(!r.far) return fraga({rubrik:T('Ny server', 'New server'),
+      kropp:[p(T('En administratör behöver godkänna servern innan du kan ansluta. Skicka det här avtrycket:', 'An administrator must approve the server before you can connect. Send them this fingerprint:')), ...avtryck]});
+    fraga({rubrik:T('Är det rätt server?', 'Is this the right server?'), ja:T('Godkänn och öppna', 'Approve and open'),
+      kropp:[p(T(`Första gången Tunnelo ansluter till ${c.host}. Stämmer avtrycket med serverns eget?`, `This is the first time Tunnelo connects to ${c.host}. Does the fingerprint match the server’s own?`)), ...avtryck,
+        el('p', {className:'muted', style:'margin-bottom:0'}, T('På servern visas det med: ', 'Show it on the server with: '), el('code', {}, 'for f in /etc/ssh/ssh_host_*.pub; do ssh-keygen -lf $f; done'))],
+      gor:async () => {
+        const w = oppnaFonster(c, 'about:blank');
+        let s; try { s = await (await post('/anslutningar/vardnyckel', {host:c.host, port:c.port, godkann:r.avtryck})).json(); } catch(e){ s = {fel:T('Servern gick inte att nå.', 'The server could not be reached.')}; }
+        if(s.lage !== 'kand' || s.fel){ w?.close(); return s.fel || T('Servern gick inte att nå.', 'The server could not be reached.'); }
+        await uppdatera(c, {senast:Date.now()});
+        if(w) w.location.href = sidaFor(c); else location.href = sidaFor(c);
+        hamtaLage();
+      }});
+  }
+
+  // --- Skapa och redigera ---
+  let redigerar = null, klientVald = false;     // redigerar: anslutningen som ändras
+  const radio = (namn, v) => { const r = document.querySelector(`[name=${namn}][value="${v}"]`); if(r) r.checked = true; };
+  const vald = (namn) => document.querySelector(`[name=${namn}]:checked`)?.value;
+  function rensaFel(){
+    $('formfel').replaceChildren();
+    document.querySelectorAll('#ny [aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
+    document.querySelectorAll('#ny .falt > .felrad:not(#formfel)').forEach(e => e.remove());
+  }
+  function anpassaFalt(){
+    const skarm = !!redigerar && arSkarm(redigerar), har = vald('var') === 'har';
+    document.querySelectorAll('#ny .ssh').forEach(e => { e.hidden = skarm; });
+    $('var-falt').hidden = skarm; $('adressrad').hidden = skarm || har;
+    $('losentips').textContent = redigerar?.pkey ? T('Behövs inte: inloggningen sker med nyckel.', 'Not needed: you log in with a key.')
+      : redigerar?.losen ? T('Sparat. Lämna tomt för att behålla det.', 'Saved. Leave empty to keep it.')
+      : har ? T('Behövs oftast inte på den här servern.', 'Usually not needed on this server.')
+      : T('Sparas i Tunnelo. Lämna tomt för att skriva det varje gång.', 'Saved in Tunnelo. Leave empty to enter it every time.');
+  }
+  function redigera(c, kopia){
+    redigerar = c && !kopia ? c : null; klientVald = !!c;
+    const v = c || {host:'', user:'', port:'22', tset:['claude'], klient:'standard', mus:true};
+    $('ny').reset(); rensaFel();
+    $('rubrik').textContent = redigerar ? T('Redigera ', 'Edit ') + visaNamn(c) : T('Ny anslutning', 'New connection');
+    radio('var', c && lokal(c) ? 'har' : 'annan'); radio('klient', arSkarm(v) ? 'standard' : v.klient || 'standard');
+    $('host').value = lokal(v) ? '' : v.host; $('port').value = v.port; $('user').value = v.user;
+    $('namn').value = kopia ? '' : v.namn || ''; $('cmd').value = v.cmd || '';
+    $('mus').checked = v.mus !== false; $('auto').checked = !!v.auto && !kopia;
+    const tset = Array.isArray(v.tset) ? v.tset : [v.klient, 'claude'];
+    document.querySelectorAll('[name=tset]').forEach(e => { e.checked = tset.includes(e.value); });
+    document.querySelector('details.mer').open = !!(c && (c.cmd || c.auto));
+    anpassaFalt();
+    $('redigerare').showModal(); document.querySelector('#ny .kropp').scrollTop = 0;
+    (redigerar ? $('namn') : kopia ? $('user') : $('host')).focus();
+  }
+  document.querySelectorAll('[name=var]').forEach(r => { r.onchange = () => {
+    const har = vald('var') === 'har';
+    if(har && !$('user').value) $('user').value = KONTO;
+    if(!har && $('user').value === KONTO) $('user').value = '';
+    if(!klientVald) radio('klient', har ? 'tmux' : 'standard');
+    anpassaFalt(); rensaFel();
+  }; });
+  document.querySelectorAll('[name=klient]').forEach(r => { r.onchange = () => { klientVald = true; }; });
+
+  // "ssh -p 2222 rot@server", "rot@server:2222" och "ssh://…" delas upp i fälten.
+  function tolkaAdress(){
+    let s = $('host').value.trim(), port, user;
+    if(!/^ssh[\s:]|@|:\d+$/.test(s)) return;
+    s = s.replace(/^ssh:\/\//, '').replace(/^ssh\s+/, '').replace(/\/$/, '');
+    s = s.replace(/(?:^|\s)-p\s*(\d+)/, (_, p) => { port = p; return ' '; })
+         .replace(/(?:^|\s)-l\s*(\S+)/, (_, u) => { user = u; return ' '; }).trim();
+    if(/\s|^-/.test(s)) return;                 // andra flaggor: låt människan avgöra
+    const at = s.lastIndexOf('@');
+    if(at > 0){ user = s.slice(0, at); s = s.slice(at + 1); }
+    const m = s.match(/^\[(.+)\](?::(\d+))?$/) || s.match(/^([^:]+):(\d+)$/);
+    if(m){ s = m[1]; port = m[2] || port; }
+    $('host').value = s; if(port) $('port').value = port; if(user) $('user').value = user;
+  }
+  $('host').addEventListener('change', tolkaAdress);
+  $('host').addEventListener('paste', () => setTimeout(tolkaAdress));
+
+  function las(){
+    rensaFel(); tolkaAdress();
+    if(redigerar && arSkarm(redigerar)) return Object.assign({}, redigerar, {namn:$('namn').value.trim()});
+    const har = vald('var') === 'har', fel = [];
+    const c = {namn:$('namn').value.trim(), user:$('user').value.trim(),
+      host:har ? (redigerar && lokal(redigerar) ? redigerar.host : 'localhost') : $('host').value.trim(),
+      port:har ? (redigerar && lokal(redigerar) ? redigerar.port : '22') : $('port').value.trim() || '22',
+      cmd:$('cmd').value.trim(), klient:vald('klient') || 'standard', mus:$('mus').checked, auto:$('auto').checked,
+      tset:[...document.querySelectorAll('[name=tset]:checked')].map(e => e.value)};
+    if(!c.host) fel.push(['host', T('Skriv serverns adress.', 'Enter the server address.')]);
+    else if(/[\s@\/]/.test(c.host)) fel.push(['host', T('Adressen får inte innehålla mellanslag, @ eller /.', 'The address cannot contain spaces, @ or /.')]);
+    if(!/^\d+$/.test(c.port) || c.port < 1 || c.port > 65535) fel.push(['port', T('1–65535', '1–65535')]);
+    if(!c.user) fel.push(['user', T('Skriv användarnamnet på servern.', 'Enter your username on the server.')]);
+    fel.forEach(([id, text]) => { $(id).setAttribute('aria-invalid', 'true'); $(id).closest('.falt').append(el('div', {className:'felrad'}, text)); });
+    if(fel.length){ $(fel[0][0]).focus(); return null; }
+    // Adressen är nyckeln. En ny får inte tyst ersätta en gammal.
+    const krock = ANSL.find(x => idFor(x) === idFor(c));
+    if(krock && !(redigerar && idFor(redigerar) === idFor(krock))){
+      $('formfel').append(T('Du har redan den anslutningen: ', 'You already have that connection: ') + visaNamn(krock) + '. ',
+        el('button', {type:'button', className:'sek', style:'padding:.3rem .6rem;font-size:.83rem', onclick:() => { $('redigerare').close(); redigera(krock); }}, T('Redigera den', 'Edit it')));
+      $('formfel').scrollIntoView({block:'nearest'}); return null;
     }
-    // Autostarta bara en gång per inloggning – inte när man surfar tillbaka hit
+    // Nyckel, stjärna och sessionsnamn följer med när en befintlig ändras.
+    const p = Object.assign({favorit:false, senast:0}, redigerar || {}, c);
+    if(redigerar && (redigerar.host !== c.host || String(redigerar.port) !== String(c.port))){ delete p.pkey; delete p.losen; delete p.lokal_nyckel; }
+    if($('losen').value) p.losen = $('losen').value;
+    return p;
+  }
+  async function sparaFormular(){
+    const p = las(); if(!p) return null;
+    const gammal = redigerar && idFor(redigerar);
+    $('redigerare').close();
+    if(!await sparaEn(p)) return null;
+    if(gammal && gammal !== idFor(p)) await taBort(gammal);   // först när den nya är sparad
+    return p;
+  }
+  $('baraspara').onclick = async () => { const p = await sparaFormular(); if(p){ besked(T('Sparad: ', 'Saved: ') + visaNamn(p)); hamtaLage(); } };
+  $('ny').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const p = las(); if(!p) return;
+    const l = lageFor(p);
+    if(arSkarm(p) || lokal(p) || (l && l.kand)){
+      const w = oppnaFonster(p, 'about:blank');
+      p.senast = Date.now();
+      const gammal = redigerar && idFor(redigerar); $('redigerare').close();
+      if(!await sparaEn(p)){ w?.close(); return; }
+      if(gammal && gammal !== idFor(p)) await taBort(gammal);
+      if(w) w.location.href = sidaFor(p); else location.href = sidaFor(p);
+      setTimeout(hamtaLage, 4000);
+    } else {
+      const sparad = await sparaFormular(); if(!sparad) return;
+      hamtaLage(); await godkann(sparad);
+    }
+  });
+  $('nyknapp').onclick = () => redigera(null);
+  $('sok').oninput = rita;
+
+  // --- Autostart, en gång per inloggning ---
+  function koraAuto(){
+    if(location.hash === '#sprakbyte'){ history.replaceState(null, '', location.pathname + location.search); return; }
     if(sessionStorage.getItem('tunnelo_autostartad')) return;
     sessionStorage.setItem('tunnelo_autostartad', '1');
-    const autos = las().filter(c => c.auto);
-    if(!autos.length) return;
-    let blockerad = false;
-    autos.forEach(c => { const w = oppnaFonster(c); if(!w) blockerad = true; });
-    if(blockerad){
-      const b = document.getElementById('autobanner');
-      b.style.display = 'flex';
-      document.getElementById('autoknapp').onclick = () => {
-        autos.forEach(oppnaFonster); b.style.display = 'none';
-      };
-    }
+    const stoppade = ANSL.filter(c => c.auto).filter(c => !oppnaFonster(c));
+    if(stoppade.length) besked(T('Webbläsaren stoppade fönstren som skulle öppnas automatiskt.', 'The browser blocked the windows that should open automatically.'),
+      T('Öppna dem', 'Open them'), () => stoppade.forEach(c => oppnaFonster(c)));
   }
 
-  // Engångsmigrering: har servern inget men webbläsaren har gamla lokala
-  // anslutningar → ladda upp dem till servern. Sedan används localStorage aldrig mer.
+  // Engångsflytt av anslutningar som förr låg i webbläsaren.
   async function migreraGammalt(){
     try {
-      const gamla = JSON.parse(localStorage.getItem(NYCKEL) || '[]');
-      if(Array.isArray(gamla) && gamla.length){
-        // Union EN gång så inget lokalt tappas i övergången till server-som-sanning
-        const karta = new Map();
-        [...ANSL, ...gamla].forEach(c => { const id = idFor(c); const f = karta.get(id);
-          if(!f || (c.senast || 0) >= (f.senast || 0)) karta.set(id, c); });
-        const merged = [...karta.values()];
-        merged.forEach(c => { delete c.tumnagel; });
-        if(merged.length !== ANSL.length) await pusha(merged);
+      const gamla = JSON.parse(localStorage.getItem('tunnelo_ssh') || '[]');
+      if(Array.isArray(gamla)) for(const c of gamla){
+        delete c.tumnagel;
+        if(c.user && c.host && !ANSL.some(x => idFor(x) === idFor(c)) && !await sparaEn(c)) return;
       }
     } catch(e){}
-    // Rensa gammal lokal data – härefter är servern enda sanningen
-    localStorage.removeItem(NYCKEL);
-    Object.keys(localStorage).filter(k => k.startsWith('tunnelo_tn_'))
-      .forEach(k => localStorage.removeItem(k));
+    localStorage.removeItem('tunnelo_ssh');
+    Object.keys(localStorage).filter(k => k.startsWith('tunnelo_tn_')).forEach(k => localStorage.removeItem(k));
   }
 
-  window.addEventListener('focus', async () => { await ladda(); rita(); });
-
+  addEventListener('focus', async () => {
+    if(document.querySelector('dialog[open]') || meny) return;
+    await ladda(); rita(); hamtaLage();
+  });
   (async function start(){
-    await ladda();
-    await migreraGammalt();
-    rita();
-    koraAuto();
-    anpassaFalt();
+    await ladda(); await migreraGammalt(); rita();
+    hamtaLage();
+    if(location.hash === '#ny'){ history.replaceState(null, '', location.pathname); redigera(null); }
+    else koraAuto();
   })();
 })();
 </script>

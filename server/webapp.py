@@ -231,8 +231,19 @@ def las_anslutningar_alla():
 
 
 def spara_anslutningar_alla(d):
-    with open(ANSLUTNINGAR_FIL, "w") as f:
+    """Atomärt, som spara_anvandare(). Filen innehåller lösenord och nycklar, så
+    temporärfilen skapas läsbar bara för tjänsten."""
+    tmp = ANSLUTNINGAR_FIL + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(d, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ANSLUTNINGAR_FIL)
+
+
+# Läs → ändra → skriv måste ske i ett svep, annars tappar två flikar som sparar
+# samtidigt varandras ändringar.
+_ANSL_LAS = threading.Lock()
 
 
 # --- Host-konfiguration (nycklar + installationslösenord) --------------------
@@ -1112,10 +1123,16 @@ def ta_bort_user():
     return redirect(url_for("users_sida"))
 
 
+def _tjanstkonto():
+    """Kontot tjänsten kör som, förifyllt för admin vid "den här servern"."""
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_name if ar_admin() else ""
+
+
 @app.route("/")
 def home():
     """Startsida: SSH-sessioner. Nätverkslagret sköts av Tailscale."""
-    return render_template("home.html", is_admin=ar_admin())
+    return render_template("home.html", is_admin=ar_admin(), konto=_tjanstkonto())
 
 
 @app.route("/om")
@@ -1135,7 +1152,7 @@ def hjalp_sida():
 def terminal():
     """Hub: sparade SSH-anslutningar (favoriter) + ny anslutning. Sessioner
     öppnas i eget fönster via /terminal/session."""
-    return render_template("terminal.html")
+    return render_template("terminal.html", is_admin=ar_admin(), konto=_tjanstkonto())
 
 
 @app.route("/terminal/session")
@@ -1542,6 +1559,8 @@ def terminal_ws(ws):
 
     t = threading.Thread(target=las_fran_ssh, daemon=True)
     t.start()
+    oppen = (session.get("epost", ""), strypnyckel)
+    _rakna_oppen(oppen, 1)
     try:
         while True:
             msg = ws.receive()
@@ -1576,6 +1595,7 @@ def terminal_ws(ws):
     except Exception:
         pass
     finally:
+        _rakna_oppen(oppen, -1)
         chan.close()
         klient.close()
 
@@ -1823,6 +1843,8 @@ def skarm_ws(ws):
             pass
 
     threading.Thread(target=fran_agent, daemon=True).start()
+    oppen = (session.get("epost", ""), SKARM_ID)
+    _rakna_oppen(oppen, 1)
     try:
         while True:
             msg = ws.receive()
@@ -1833,6 +1855,7 @@ def skarm_ws(ws):
     except Exception:
         pass
     finally:
+        _rakna_oppen(oppen, -1)
         try:
             agent.shutdown(_socket.SHUT_RDWR)
         except OSError:
@@ -1858,9 +1881,10 @@ def spara_anslutningar():
     lista = request.get_json(force=True).get("anslutningar")
     if not isinstance(lista, list):
         return {"fel": "ogiltig"}, 400
-    alla = las_anslutningar_alla()
-    alla[epost] = lista
-    spara_anslutningar_alla(alla)
+    with _ANSL_LAS:
+        alla = las_anslutningar_alla()
+        alla[epost] = lista
+        spara_anslutningar_alla(alla)
     # Returnera den sparade listan → klienten speglar alltid servern (sanningen)
     return {"anslutningar": lista}
 
@@ -1879,11 +1903,12 @@ def anslutning_spara_en():
     c = request.get_json(force=True).get("anslutning")
     if not isinstance(c, dict) or not (c.get("user") and c.get("host")):
         return {"fel": "ogiltig"}, 400
-    alla = las_anslutningar_alla()
-    lista = [x for x in alla.get(epost, []) if _idfor(x) != _idfor(c)]
-    lista.append(c)
-    alla[epost] = lista
-    spara_anslutningar_alla(alla)
+    with _ANSL_LAS:
+        alla = las_anslutningar_alla()
+        lista = [x for x in alla.get(epost, []) if _idfor(x) != _idfor(c)]
+        lista.append(c)
+        alla[epost] = lista
+        spara_anslutningar_alla(alla)
     return {"anslutningar": lista}
 
 
@@ -1894,11 +1919,163 @@ def anslutning_ta_bort():
         return {"fel": "ej inloggad"}, 403
     epost = session.get("epost", "")
     mid = request.get_json(force=True).get("id")
-    alla = las_anslutningar_alla()
-    lista = [x for x in alla.get(epost, []) if _idfor(x) != mid]
-    alla[epost] = lista
-    spara_anslutningar_alla(alla)
+    with _ANSL_LAS:
+        alla = las_anslutningar_alla()
+        lista = [x for x in alla.get(epost, []) if _idfor(x) != mid]
+        alla[epost] = lista
+        spara_anslutningar_alla(alla)
     return {"anslutningar": lista}
+
+
+# --- Översikten: vad svarar, vad är öppet, vilka servrar är kända -------------
+_OPPNA = {}                 # (epost, id) -> antal öppna fönster just nu
+_OPPNA_LAS = threading.Lock()
+SKARM_ID = "skrivbord"
+LAGE_GILTIG = 60            # sekunder; tätare frågor retar sshd:s egna spärrar
+_LAGE = {}                  # (host, port) -> (tid, svar)
+
+
+def _rakna_oppen(nyckel, steg):
+    with _OPPNA_LAS:
+        n = _OPPNA.get(nyckel, 0) + steg
+        if n > 0:
+            _OPPNA[nyckel] = n
+        else:
+            _OPPNA.pop(nyckel, None)
+
+
+def _vardnamn(host, port):
+    """Så som paramiko och ssh skriver värden i known_hosts."""
+    return host if int(port) == 22 else f"[{host}]:{int(port)}"
+
+
+def _kanda_nycklar(host, port):
+    """De sparade värdnycklarna: typ -> nyckel. Samma filer som oppna_ssh()."""
+    import paramiko
+    ut = {}
+    for fil in (os.path.expanduser("~/.ssh/known_hosts"), KNOWN_HOSTS):
+        try:
+            traff = paramiko.HostKeys(fil).lookup(_vardnamn(host, port))
+        except (OSError, paramiko.SSHException):
+            continue
+        ut.update(traff or {})
+    return ut
+
+
+def _svarar(host, port):
+    """Svarar en SSH-server på adressen? Loggar aldrig in."""
+    nu = time.time()
+    tid, svar = _LAGE.get((host, port), (0, None))
+    if svar and nu - tid < LAGE_GILTIG:
+        return svar
+    t = time.monotonic()
+    try:
+        with socket.create_connection((host, int(port)), timeout=3) as s:
+            ms = round((time.monotonic() - t) * 1000)
+            s.settimeout(3)
+            svar = {"svarar": s.recv(4) == b"SSH-", "ms": ms}
+    except (OSError, ValueError, OverflowError):
+        svar = {"svarar": False}
+    if len(_LAGE) > 1000:
+        _LAGE.clear()
+    _LAGE[(host, port)] = (nu, svar)
+    return svar
+
+
+@app.route("/anslutningar/lage")
+def anslutningar_lage():
+    """Läget för användarens egna sparade anslutningar, id -> läge."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not inloggad():
+        return {"fel": "ej inloggad"}, 403
+    epost = session.get("epost", "")
+    mina = [c for c in las_anslutningar_alla().get(epost, [])
+            if c.get("klient") != "skarm"][:100]
+
+    def lage(c):
+        host, port = str(c.get("host")), str(c.get("port") or 22)
+        svar = dict(_svarar(host, port))
+        try:
+            svar["kand"] = bool(_kanda_nycklar(host, port))
+        except ValueError:
+            svar["kand"] = False
+        svar["oppna"] = _OPPNA.get((epost, _idfor(c)), 0)
+        return _idfor(c), svar
+
+    with ThreadPoolExecutor(16) as pool:
+        ut = dict(pool.map(lage, mina))
+    if ar_admin():
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(1)
+                s.connect(SKARM_SOCKET)
+            svarar = True
+        except OSError:
+            svarar = False
+        ut[SKARM_ID] = {"svarar": svarar, "kand": True,
+                        "oppna": _OPPNA.get((epost, SKARM_ID), 0)}
+    return {"lage": ut}
+
+
+@app.route("/anslutningar/vardnyckel", methods=["POST"])
+def anslutning_vardnyckel():
+    """Visa en servers fingeravtryck, och godkänn det.
+
+    Okända servrar avvisas av oppna_ssh(). Här läggs de till medvetet: först
+    utan `godkann`, som bara visar avtrycket, sedan med det avtryck människan
+    såg. Nyckeln hämtas på nytt och måste vara densamma. En nyckel som ändrats
+    går aldrig att godkänna här, och listan är gemensam, så bara admin får.
+    """
+    import paramiko
+    if not inloggad():
+        return {"fel": "ej inloggad"}, 403
+    d = request.get_json(force=True)
+    host = str(d.get("host") or "").strip()
+    try:
+        port = int(d.get("port") or 22)
+    except ValueError:
+        port = 0
+    if not host or len(host) > 253 or not 0 < port < 65536 \
+            or any(x.isspace() or x in ",|#[]*?!@" for x in host):
+        return {"fel": "ogiltig adress"}, 400
+    try:
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.settimeout(5)
+            tr = paramiko.Transport(s)
+            try:
+                tr.start_client(timeout=8)
+                nyckel = tr.get_remote_server_key()
+            finally:
+                tr.close()
+    except Exception as e:
+        app.logger.info("tunnelo: vardnyckel %s:%s: %s", host, port, e)
+        return {"lage": "svarar_inte"}
+    avtryck = "SHA256:" + base64.b64encode(
+        hashlib.sha256(nyckel.asbytes()).digest()).decode().rstrip("=")
+    kanda = _kanda_nycklar(host, port)
+    ut = {"typ": nyckel.get_name(), "avtryck": avtryck, "far": ar_admin()}
+    if kanda:
+        gammal = kanda.get(nyckel.get_name())
+        andrad = gammal is not None and gammal.asbytes() != nyckel.asbytes()
+        return {**ut, "lage": "andrad" if andrad else "kand"}
+    if not d.get("godkann"):
+        return {**ut, "lage": "okand"}
+    if not ar_admin():
+        return {"fel": "Bara en administratör kan godkänna nya servrar."}, 403
+    if not hmac.compare_digest(str(d["godkann"]).encode(), avtryck.encode()):
+        return {**ut, "lage": "okand", "fel": "Avtrycket stämmer inte längre."}, 409
+    with _ANSL_LAS:
+        ny = not os.path.exists(KNOWN_HOSTS)
+        with open(KNOWN_HOSTS, "a+") as f:
+            if ny:
+                os.chmod(KNOWN_HOSTS, 0o600)
+            f.seek(0)
+            gammalt = f.read()
+            f.write(("" if not gammalt or gammalt.endswith("\n") else "\n")
+                    + f"{_vardnamn(host, port)} {nyckel.get_name()} {nyckel.get_base64()}\n")
+    app.logger.warning("tunnelo: vardnyckel godkand %s:%s %s av %s",
+                       host, port, avtryck, session.get("epost"))
+    return {**ut, "lage": "kand"}
 
 
 @app.route("/ssh/setup-key", methods=["POST"])
