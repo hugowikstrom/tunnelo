@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tunnelo
+GenericName=Remote access
+GenericName[sv]=Fjärråtkomst
+Comment=Let someone you trust see and control this computer
+Comment[sv]=Låt någon du litar på se och styra den här datorn
+Exec=tunnelo-vard
+Icon=tunnelo-vard
+Categories=Network;RemoteAccess;
+StartupWMClass=tunnelo-vard

@@ -180,6 +180,7 @@ class SkarmTests(unittest.TestCase):
         self.assertEqual(a.post("/fjarr/biljett", json=v).status_code, 400)
         self.assertEqual(a.get("/fjarr/session?id=123456789").status_code, 302)
         self.assertNotIn(b'value="fjarr"', a.get("/").data)
+        self.assertEqual(self.klient().get("/vard").status_code, 302)
         nyckel = b"n" * 40
         Path(self.w.RELA_NYCKEL_FIL).write_bytes(nyckel + b"\n")
         try:
@@ -197,6 +198,11 @@ class SkarmTests(unittest.TestCase):
             svar = [a.post("/fjarr/biljett", json=v).status_code for _ in range(35)]
             self.assertEqual((svar.count(200), svar.count(429)), (29, 6))
             self.assertEqual(self.klient("borttagen@x.se").post("/fjarr/biljett", json=v).status_code, 403)
+            self.w.VARD_KATALOG = self.tmp.name
+            self.assertIn("Ingen version", self.klient().get("/vard").text)   # öppen, men inget byggt
+            f = {"namn": "x.deb", "sha256": "ab12"}
+            Path(self.tmp.name, "filer.json").write_text(json.dumps({"version": "9.9", "deb": f, "fil": f}))
+            self.assertIn('/static/vard/x.deb"', self.klient().get("/vard").text)
             sida = a.get("/fjarr/session?id=123456789").data
             self.assertIn(b"anslut_fjarr", sida)
             self.assertNotIn(b"anslut_fjarr", self.klient("a@x.se", True).get("/skarm/session").data)

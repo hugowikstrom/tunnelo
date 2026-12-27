@@ -791,7 +791,7 @@ def krav_login():
         return
     # Normalt läge: inloggning/verifiering + magic + curl-installlänk är öppna.
     if request.endpoint in ("login", "verify", "setup", "setup_verify",
-                            "magic", "inbjudan"):
+                            "magic", "inbjudan", "vard_sida"):
         return
     if not inloggad():
         # Känd enhet? Logga in direkt utan mail.
@@ -1143,6 +1143,22 @@ def home():
 def om_sida():
     """Om-sida: beskriver hur säkerheten fungerar."""
     return render_template("om.html")
+
+
+VARD_KATALOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "vard")
+
+
+@app.route("/vard")
+def vard_sida():
+    """Hämta Tunnelo Värd. Öppen: den som får hjälp har inget konto."""
+    if not rela_nyckel():
+        return redirect(url_for("login"))
+    try:
+        with open(os.path.join(VARD_KATALOG, "filer.json"), encoding="utf-8") as f:
+            filer = json.load(f)
+    except (OSError, ValueError):
+        filer = {}
+    return render_template("vard.html", filer=filer)
 
 
 @app.route("/hjalp")

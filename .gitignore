@@ -39,3 +39,6 @@ skarm/target/
 
 # delas med relät
 server/rela.key
+
+# byggs med skarm/paket/bygg-linux.sh
+server/static/vard/

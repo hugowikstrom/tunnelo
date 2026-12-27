@@ -3,6 +3,7 @@
 
 use crate::konfig::Konfig;
 use crate::natet::sattets_namn;
+use crate::autostart;
 use crate::skarm::Skarm;
 use crate::sparr::{Kod, KOD_GALLER};
 use crate::sprak::t;
@@ -16,7 +17,7 @@ const BLA: Color32 = Color32::from_rgb(0x3f, 0xb6, 0xff);
 const ROD: Color32 = Color32::from_rgb(0xda, 0x36, 0x33);
 const GRON: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 
-pub fn kor(ti: Tillstand, skarm: Skarm) -> Result<(), crate::Fel> {
+pub fn kor(ti: Tillstand, skarm: Skarm, minimerat: bool) -> Result<(), crate::Fel> {
     let val = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Tunnelo").with_app_id("tunnelo-vard").with_inner_size([420.0, 620.0]).with_min_inner_size([360.0, 420.0]),
         ..Default::default()
@@ -29,7 +30,10 @@ pub fn kor(ti: Tillstand, skarm: Skarm) -> Result<(), crate::Fel> {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
             s.spacing.button_padding = egui::vec2(12.0, 7.0);
         });
-        Ok(Box::new(Fonster { ti, skarm, eget: String::new(), nytt: None, fel: None, fragade: 0 }))
+        if minimerat {
+            c.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        Ok(Box::new(Fonster { ti, skarm, eget: String::new(), nytt: None, fel: None, synliga: 0, autostart: autostart::pa() }))
     })).map_err(|e| e.to_string().into())
 }
 
@@ -40,8 +44,9 @@ struct Fonster {
     /// Ett nyss skapat lösenord. Visas en gång, det går inte att få fram igen.
     nytt: Option<String>,
     fel: Option<String>,
-    /// Antalet frågor sist: vid en ny ska fönstret synas.
-    fragade: usize,
+    /// Frågor och anslutna sist: vid en ny ska fönstret synas.
+    synliga: usize,
+    autostart: bool,
 }
 
 fn delat_id(id: &str) -> String {
@@ -55,13 +60,13 @@ impl eframe::App for Fonster {
         if self.ti.titta(|i| i.kod.as_ref().is_some_and(|k| !k.galler(nu))) {
             self.ti.med(|i| i.kod = Some(Kod::ny(nu)));
         }
-        let antal = self.ti.titta(|i| i.fragor.len());
-        if antal > self.fragade {
+        let antal = self.ti.titta(|i| i.fragor.len() + i.aktiva.len());
+        if antal > self.synliga {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
         }
-        self.fragade = antal;
+        self.synliga = antal;
         self.aktiva(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -194,6 +199,10 @@ impl Fonster {
                 }
             }
         });
+        if ui.checkbox(&mut self.autostart, t("Starta med datorn", "Start with the computer")).changed() {
+            self.fel = autostart::satt(self.autostart).err().map(|e| e.to_string());
+            self.autostart = autostart::pa();
+        }
         if let Some(f) = &self.fel {
             ui.label(RichText::new(f).color(ROD));
         }

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block titel %} — {{ 'Tunnelo Host' if en else 'Tunnelo Värd' }}{% endblock %}
+{% block innehall %}
+<div class="card">
+  <h2>{{ 'Tunnelo Host' if en else 'Tunnelo Värd' }}</h2>
+  <p>{{ 'Install this on the computer that should be reachable. It works behind routers and firewalls, and no ports need to be opened.' if en else 'Installera det här på datorn som ska gå att nå. Det fungerar bakom routrar och brandväggar, och inga portar behöver öppnas.' }}</p>
+  {% if filer.deb %}
+  <p style="display:flex;flex-wrap:wrap;gap:8px"><a class="btn" href="{{ url_for('static', filename='vard/' ~ filer.deb.namn) }}">{{ 'Download for Ubuntu and Debian' if en else 'Hämta för Ubuntu och Debian' }}</a>
+     <a class="btn ghost" href="{{ url_for('static', filename='vard/' ~ filer.fil.namn) }}">{{ 'Other Linux' if en else 'Annan Linux' }}</a></p>
+  <p class="muted">{{ 'Version' if en else 'Version' }} {{ filer.version }}, {{ 'for 64-bit Intel and AMD, Ubuntu 22.04 or later. Not available for Windows, Mac and Android yet.' if en else 'för 64-bitars Intel och AMD, Ubuntu 22.04 eller senare. Finns inte för Windows, Mac och Android än.' }}</p>
+  {% else %}
+  <p class="muted">{{ 'No version is available right now.' if en else 'Ingen version finns att hämta just nu.' }}</p>
+  {% endif %}
+</div>
+<div class="card">
+  <h3>{{ 'Getting help from someone' if en else 'Få hjälp av någon' }}</h3>
+  <ol>
+    <li>{{ 'Open Tunnelo on this computer.' if en else 'Öppna Tunnelo på den här datorn.' }}</li>
+    <li>{{ 'Give the ID and the one-time code to the person helping you, and only to someone you trust.' if en else 'Ge id och engångskod till den som hjälper dig, och bara till någon du litar på.' }}</li>
+    <li>{{ 'Press Approve when their name appears. Press Cancel at any time to stop.' if en else 'Tryck Godkänn när personen visas. Tryck Avbryt när som helst för att sluta.' }}</li>
+  </ol>
+  <p><strong>{{ 'Never let anyone in who has called you unexpectedly. Banks and authorities do not ask for this.' if en else 'Släpp aldrig in någon som ringt upp dig oväntat. Banker och myndigheter ber inte om det här.' }}</strong></p>
+  <h3>{{ 'Reaching your own computer' if en else 'Nå din egen dator' }}</h3>
+  <ol>
+    <li>{{ 'Turn on “Reach this computer when nobody is here” and save the password.' if en else 'Slå på ”Nå datorn när ingen är här” och spara lösenordet.' }}</li>
+    <li>{{ 'Connect once from the device you will use, and approve it on the computer.' if en else 'Anslut en gång från enheten du ska använda, och godkänn den vid datorn.' }}</li>
+    <li>{{ 'Tick “Start with the computer” if it should work after a restart. Someone must be logged in on the computer.' if en else 'Kryssa i ”Starta med datorn” om det ska fungera efter en omstart. Någon måste vara inloggad på datorn.' }}</li>
+  </ol>
+</div>
+{% if filer.deb %}
+<div class="card">
+  <h3>{{ 'Check the file' if en else 'Kontrollera filen' }}</h3>
+  <p class="muted">SHA-256</p>
+  {% for f in (filer.deb, filer.fil) %}<p style="overflow-wrap:anywhere"><code>{{ f.namn }}</code><br><code>{{ f.sha256 }}</code></p>{% endfor %}
+</div>
+{% endif %}
+{% endblock %}

@@ -143,7 +143,7 @@
       <div class="falt" id="idrad" hidden>
         <label for="datorid">{{ 'Computer ID' if en else 'Datorns id' }}</label>
         <input type="text" id="datorid" inputmode="numeric" autocomplete="off" placeholder="123 456 789">
-        <div class="tips">{{ 'Nine digits, shown in Tunnelo Host on that computer. You enter the code or password when you connect.' if en else 'Nio siffror som visas i Tunnelo Värd på den datorn. Koden eller lösenordet skriver du när du ansluter.' }}</div>
+        <div class="tips">{{ 'Nine digits, shown in Tunnelo Host on that computer. You enter the code or password when you connect. The program is at:' if en else 'Nio siffror som visas i Tunnelo Värd på den datorn. Koden eller lösenordet skriver du när du ansluter. Programmet finns på:' }} <a href="/vard" target="_blank">{{ request.host }}/vard</a></div>
       </div>
       <div class="par" id="adressrad">
         <div class="falt">

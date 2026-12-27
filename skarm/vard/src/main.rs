@@ -1,6 +1,7 @@
 //! Tunnelo Värd: installeras på datorn som ska gå att nå, även bakom NAT.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod autostart;
 mod konfig;
 mod natet;
 mod skarm;
@@ -20,6 +21,7 @@ pub type Fel = Box<dyn std::error::Error + Send + Sync>;
 fn hjalp() {
     println!("{}", t(
         "tunnelo-vard                    fönster med id och engångskod
+tunnelo-vard --minimerad        samma fönster, minimerat från början
 tunnelo-vard --bakgrund         utan fönster, för servrar
 tunnelo-vard --losen            skapa ett starkt lösenord och slå på obevakad åtkomst
 tunnelo-vard --losen-av         slå av obevakad åtkomst
@@ -29,6 +31,7 @@ tunnelo-vard --glom KOD         ta bort en godkänd enhet
 
 Ändringarna gäller direkt för nya anslutningar.",
         "tunnelo-vard                    window with ID and one-time code
+tunnelo-vard --minimerad        the same window, minimized at start
 tunnelo-vard --bakgrund         no window, for servers
 tunnelo-vard --losen            create a strong password and turn on unattended access
 tunnelo-vard --losen-av         turn off unattended access
@@ -45,8 +48,9 @@ fn main() -> Result<(), Fel> {
     let sok = |l: &[konfig::Godkand], a: &str| l.iter().find(|e| e.fingeravtryck.replace(' ', "").eq_ignore_ascii_case(&a.replace(' ', ""))).cloned();
     let okand = t("Ingen enhet har den koden. Se --enheter.", "No device has that code. See --enheter.");
     match arg.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
-        [] => kor(k, true),
-        ["--bakgrund"] => kor(k, false),
+        [] => kor(k, Some(false)),
+        ["--minimerad"] => kor(k, Some(true)),
+        ["--bakgrund"] => kor(k, None),
         ["--losen"] => {
             let l = losen::nytt_losen();
             k.satt_losen(Some(&l))?;
@@ -70,17 +74,18 @@ fn main() -> Result<(), Fel> {
     }
 }
 
-fn kor(k: Konfig, fonster: bool) -> Result<(), Fel> {
-    let ti = Tillstand::ny(k, fonster);
+/// `fonster`: ska det börja minimerat? `None` är utan fönster.
+fn kor(k: Konfig, fonster: Option<bool>) -> Result<(), Fel> {
+    let ti = Tillstand::ny(k, fonster.is_some());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let skarm = skarm::Skarm::ny();
     if ti.titta(|i| i.konfig.har_losen()) {
         skarm.be_om_lov();
     }
     let nat = natet::kor(ti.clone(), skarm.clone());
-    if fonster {
+    if let Some(minimerat) = fonster {
         rt.spawn(nat);
-        ui::kor(ti, skarm)
+        ui::kor(ti, skarm, minimerat)
     } else {
         rt.block_on(nat);
         Ok(())
