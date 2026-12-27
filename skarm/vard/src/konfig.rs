@@ -58,6 +58,22 @@ fn skriv(fil: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(ny, fil)
 }
 
+/// Småsaker som inte hör till inställningarna, med samma skydd.
+#[cfg(target_os = "linux")]
+pub fn las_fil(namn: &str) -> Option<Vec<u8>> {
+    std::fs::read(katalog().ok()?.join(namn)).ok()
+}
+#[cfg(target_os = "linux")]
+pub fn skriv_fil(namn: &str, data: &[u8]) -> Result<(), Fel> {
+    Ok(skriv(&katalog()?.join(namn), data)?)
+}
+#[cfg(target_os = "linux")]
+pub fn ta_bort_fil(namn: &str) {
+    if let Ok(k) = katalog() {
+        let _ = std::fs::remove_file(k.join(namn));
+    }
+}
+
 impl Konfig {
     pub fn las() -> Result<Self, Fel> {
         Self::ur(&katalog()?)
@@ -79,8 +95,37 @@ impl Konfig {
             Err(e) => Err(e.into()),
         }
     }
-    pub fn spara(&self) -> Result<(), Fel> {
+    fn spara(&self) -> Result<(), Fel> {
         Ok(skriv(&self.fil, &serde_json::to_vec_pretty(self)?)?)
+    }
+    /// Det som står i filen gäller. Kommandoraden kan ha ändrat den.
+    pub fn las_om(&mut self) -> Result<(), Fel> {
+        let ny: Konfig = serde_json::from_slice(&std::fs::read(&self.fil)?)?;
+        *self = Konfig { fil: std::mem::take(&mut self.fil), ..ny };
+        Ok(())
+    }
+    /// All ändring går den här vägen: läs, ändra och skriv under ett lås. Annars
+    /// kan ett körande program lägga tillbaka ett lösenord som just stängts av.
+    pub fn andra(&mut self, f: impl FnOnce(&mut Konfig)) -> Result<(), Fel> {
+        let las = std::fs::File::create(self.fil.with_extension("las"))?;
+        las.lock()?;
+        self.las_om()?;
+        f(self);
+        self.spara()
+    }
+    /// Det som avgör vem som kommer in. Byts det under en anslutning ska ägaren veta.
+    pub fn atkomst(&self) -> (Option<String>, Vec<String>) {
+        (self.losen.clone(), self.enheter.iter().map(|e| e.nyckel.clone()).collect())
+    }
+    pub fn glom(&mut self, nyckel: &str) -> Result<(), Fel> {
+        self.andra(|k| k.enheter.retain(|e| e.nyckel != nyckel))
+    }
+    pub fn lagg_i_vantan(&mut self, g: Godkand) -> Result<(), Fel> {
+        self.andra(|k| {
+            k.vantar.retain(|e| e.nyckel != g.nyckel);
+            k.vantar.insert(0, g);
+            k.vantar.truncate(10);
+        })
     }
     pub fn nyckel(&self) -> Result<SigningKey, Fel> {
         let b: [u8; 32] = B64.decode(&self.nyckel)?.try_into().map_err(|_| "trasig nyckel")?;
@@ -95,8 +140,8 @@ impl Konfig {
     /// `None` stänger av obevakad åtkomst. Ett nytt lösenord gör inte att gamla
     /// enheter glöms: de har inget värde utan lösenordet.
     pub fn satt_losen(&mut self, l: Option<&str>) -> Result<(), Fel> {
-        self.losen = l.map(|l| B64.encode(Losenfil::ny(l).spara()));
-        self.spara()
+        let ny = l.map(|l| B64.encode(Losenfil::ny(l).spara()));
+        self.andra(|k| k.losen = ny)
     }
     pub fn har_losen(&self) -> bool {
         self.losen.is_some()
@@ -106,11 +151,12 @@ impl Konfig {
         self.enheter.iter().any(|e| e.nyckel == n)
     }
     pub fn godkann(&mut self, g: Godkand) -> Result<(), Fel> {
-        self.vantar.retain(|e| e.nyckel != g.nyckel);
-        if !self.enheter.iter().any(|e| e.nyckel == g.nyckel) {
-            self.enheter.push(g);
-        }
-        self.spara()
+        self.andra(|k| {
+            k.vantar.retain(|e| e.nyckel != g.nyckel);
+            if !k.enheter.iter().any(|e| e.nyckel == g.nyckel) {
+                k.enheter.push(g);
+            }
+        })
     }
 }
 
@@ -135,6 +181,15 @@ mod prov {
         assert!(!text.contains("cykel"));
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(k.join("vard.json")).unwrap().permissions()) & 0o777, 0o600);
+        // Ett körande program (a) får inte återställa det som stängts av (b).
+        let g = |n: &str| Godkand { nyckel: n.into(), namn: n.into(), fingeravtryck: n.into(), nar: 0 };
+        a.godkann(g("gammal")).unwrap();
+        let mut b = Konfig::ur(&k).unwrap();
+        b.satt_losen(None).unwrap();
+        b.glom("gammal").unwrap();
+        a.lagg_i_vantan(g("ny")).unwrap();
+        let c = Konfig::ur(&k).unwrap();
+        assert!(!a.har_losen() && !c.har_losen() && c.enheter.is_empty() && c.vantar.len() == 1);
         std::fs::write(k.join("vard.json"), "{").unwrap();
         assert!(Konfig::ur(&k).is_err());
         std::fs::remove_dir_all(k).unwrap();

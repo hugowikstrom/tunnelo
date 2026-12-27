@@ -44,6 +44,7 @@ import threading
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 from datetime import timedelta
 from email.message import EmailMessage
 
@@ -1122,6 +1123,7 @@ def ta_bort_user():
     if epost in users and not users[epost].get("admin"):
         users.pop(epost)
         spara_anvandare(users)
+        rela_stang(epost)
     return redirect(url_for("users_sida"))
 
 
@@ -1904,6 +1906,17 @@ def rela_lage(idn):
         return {}
 
 
+def rela_stang(epost):
+    """Kontot är borttaget: stäng dess pågående anslutningar."""
+    if not rela_nyckel():
+        return
+    url = f"{RELA_URL}/intern/stang?" + urllib.parse.urlencode({"epost": epost})
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, method="POST"), timeout=2).close()
+    except OSError as e:
+        app.logger.warning("tunnelo: relät svarar inte: %s", e)
+
+
 @app.route("/fjarr/session")
 def fjarr_session():
     """Sidan som visar en dator med Tunnelo Värd."""
@@ -1927,6 +1940,11 @@ def fjarr_biljett():
     if not nyckel or not re.fullmatch(r"[0-9]{9}", dator):
         return {"fel": "ogiltig"}, 400
     epost = session.get("epost", "")
+    if epost not in las_anvandare():
+        return {"fel": "kontot finns inte"}, 403
+    blockerad, kvar = strypt(f"fjarr:{epost}", 30, 60)
+    if blockerad:
+        return {"fel": "för många försök", "kvar": kvar}, 429
     app.logger.info("tunnelo: fjarr %s av %s", dator, epost)
     return {"biljett": rela_biljett(nyckel, dator, epost)}
 

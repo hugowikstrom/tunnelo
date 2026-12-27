@@ -22,8 +22,11 @@ async fn starta() -> (String, std::path::PathBuf) {
 }
 
 fn biljett(id: &str, nr: &str, om: i64) -> String {
+    biljett_for(id, nr, om, "a@b")
+}
+fn biljett_for(id: &str, nr: &str, om: i64, epost: &str) -> String {
     let nu = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    let d = B64.encode(json!({"id": id, "epost": "a@b", "ut": nu + om, "nr": nr}).to_string());
+    let d = B64.encode(json!({"id": id, "epost": epost, "ut": nu + om, "nr": nr}).to_string());
     let mut m = Hmac::<sha2::Sha256>::new_from_slice(NYCKEL).unwrap();
     m.update(d.as_bytes());
     format!("{d}.{}", B64.encode(m.finalize().into_bytes()))
@@ -67,10 +70,12 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     let till = format!("ws://{a}/rela/data/{}", m["anslut"].as_str().unwrap());
     let (mut d, _) = connect_async(&till).await.unwrap();
     assert!(connect_async(&till).await.is_err(), "token gäller en gång");
-    for n in [1usize, 70_000, 15 * 1024 * 1024] {
+    for n in [1usize, 70_000, 1024 * 1024, 15 * 1024 * 1024] {
         let stor = vec![n as u8; n];
-        c.send(Message::binary(stor.clone())).await.unwrap();
-        assert!(d.next().await.unwrap().unwrap().into_data() == stor);
+        if n < 2_000_000 {
+            c.send(Message::binary(stor.clone())).await.unwrap();
+            assert!(d.next().await.unwrap().unwrap().into_data() == stor);
+        }
         d.send(Message::binary(stor.clone())).await.unwrap();
         assert!(c.next().await.unwrap().unwrap().into_data() == stor);
     }
@@ -96,13 +101,60 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     assert_eq!(s["id"], id.as_str());
     assert_eq!(text(&mut v).await, json!({"stangd": "ersatt av en ny anslutning"}));
     let sparat: Value = serde_json::from_slice(&std::fs::read(&fil).unwrap()).unwrap();
-    assert_eq!(sparat[B64.encode(k.verifying_key().as_bytes())], id.as_str());
+    assert_eq!(sparat[B64.encode(k.verifying_key().as_bytes())]["id"], id.as_str());
+
+    // Ett konto får två platser hos datorn. Ett annat konto kommer ändå fram,
+    // och tas det första bort stängs dess anslutningar.
+    let (mut v2, _) = vard(&a, &k, &k).await;
+    let (mut c1, _) = klient(biljett(&id, "p1", 60)).await.unwrap();
+    let (_c2, _) = klient(biljett(&id, "p2", 60)).await.unwrap();
+    let (mut c3, _) = klient(biljett(&id, "p3", 60)).await.unwrap();
+    assert_eq!(text(&mut c3).await, json!({"stangd": "upptagen"}));
+    let (mut c4, _) = klient(biljett_for(&id, "p4", 60, "c@d")).await.unwrap();
+    let mut token = vec![];
+    for _ in 0..3 {
+        let m = text(&mut v2).await;
+        token.push((m["epost"].as_str().unwrap().to_owned(), m["anslut"].as_str().unwrap().to_owned()));
+    }
+    let (_d1, _) = connect_async(format!("ws://{a}/rela/data/{}", token.iter().find(|t| t.0 == "a@b").unwrap().1)).await.unwrap();
+    let (mut d4, _) = connect_async(format!("ws://{a}/rela/data/{}", token.iter().find(|t| t.0 == "c@d").unwrap().1)).await.unwrap();
+    let mut s = tokio::net::TcpStream::connect(&a).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut s, b"POST /intern/stang?epost=a@b HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+    assert!(!matches!(tokio::time::timeout(std::time::Duration::from_secs(3), c1.next()).await.unwrap(), Some(Ok(Message::Binary(_)))));
+    c4.send(Message::binary(vec![9])).await.unwrap();
+    assert_eq!(d4.next().await.unwrap().unwrap().into_data()[..], [9]);
 
     // Massgissning mot en dator tar stopp.
     let mut stopp = false;
     for n in 0..14 {
-        stopp |= klient(biljett("222222222", &format!("m{n}"), 60)).await.is_err();
+        stopp |= klient(biljett(&id, &format!("m{n}"), 60)).await.is_err();
     }
     assert!(stopp);
     std::fs::remove_file(fil).unwrap();
+}
+
+#[tokio::test]
+async fn ett_konto_kan_inte_stanga_relat_for_andra() {
+    let (a, fil) = starta().await;
+    // Påhittade id:n ger inga poster i tabellen, bara kontots egen spärr.
+    let mut nekade = 0;
+    for n in 0..60 {
+        nekade += connect_async(format!("ws://{a}/rela/klient?biljett={}", biljett(&(100_000_000 + n).to_string(), &n.to_string(), 60))).await.is_err() as u32;
+    }
+    assert_eq!(nekade, 30);
+    let k = SigningKey::from_bytes(&[3; 32]);
+    assert!(vard(&a, &k, &k).await.1["id"].is_string());
+    let _ = std::fs::remove_file(fil);
+}
+
+#[tokio::test]
+async fn en_adress_kan_inte_fylla_relat() {
+    let (a, fil) = starta().await;
+    let mut ok = vec![];
+    for n in 10..18 {
+        let k = SigningKey::from_bytes(&[n; 32]);
+        ok.push(vard(&a, &k, &k).await);
+    }
+    assert_eq!(ok.iter().filter(|(_, s)| s["id"].is_string()).count(), 5);
+    let _ = std::fs::remove_file(fil);
 }

@@ -9,5 +9,6 @@ pub mod rutor;
 pub mod session;
 pub mod statistik;
 pub mod strom;
+pub mod tecken;
 
 pub type Fel = Box<dyn std::error::Error + Send + Sync>;

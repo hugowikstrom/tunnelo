@@ -4,7 +4,6 @@
 //! samlas allt som rör dem här. gnome-remote-desktop använder samma.
 
 use gio::prelude::*;
-use crate::tecken;
 use glib::{Variant, VariantDict};
 use protokoll::tangenter;
 use std::collections::BTreeSet;
@@ -151,10 +150,10 @@ impl Mutter {
     }
     pub fn text(&self, t: &str) {
         let doda = !t.is_ascii() || t.contains(['~', '^', '`']);
-        let doda = doda && layout().is_some_and(|l| tecken::doda_tangenter(&l));
-        for syms in t.chars().take(4096).map(|c| tecken::keysymer(c, doda)) {
+        let doda = doda && layout().is_some_and(|l| karna::tecken::doda_tangenter(&l));
+        for syms in t.chars().take(4096).map(|c| karna::tecken::keysymer(c, doda)) {
             // Ett sammansatt tecken kan gå om det som skrevs strax före.
-            let ihop = tecken::sammansatt(&syms) && t.chars().nth(1).is_some();
+            let ihop = karna::tecken::sammansatt(&syms) && t.chars().nth(1).is_some();
             if ihop {
                 std::thread::sleep(ANDRUM);
             }

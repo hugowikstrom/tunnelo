@@ -2,17 +2,22 @@
 
 mod h264;
 #[cfg(target_os = "linux")]
-pub mod x11;
+mod linux;
 #[cfg(target_os = "linux")]
-use x11 as plattform;
+mod wayland;
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+use linux as plattform;
 
 use crate::Fel;
 use karna::session::{self, Dator};
 use karna::strom::{Kalla, Strom};
 use protokoll::TillKlient;
 use sakerhet::enhet::ratt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Vad varje plattform måste kunna. Bor i en egen tråd.
@@ -67,24 +72,68 @@ pub struct Skarm {
     /// Skickas igen till varje ny klient.
     pekare: Arc<Mutex<Option<TillKlient>>>,
     urklipp: crate::urklipp::Urklipp,
+    /// Hur många som vill se skärmen. Den fångas bara medan någon gör det.
+    tittar: Arc<(Mutex<usize>, Condvar)>,
 }
+
+/// Skärmen fångas så länge den här finns.
+struct Tittar(Arc<(Mutex<usize>, Condvar)>);
+impl Tittar {
+    fn ny(t: &Arc<(Mutex<usize>, Condvar)>) -> Self {
+        *t.0.lock().unwrap() += 1;
+        t.1.notify_all();
+        Tittar(t.clone())
+    }
+}
+impl Drop for Tittar {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() -= 1;
+    }
+}
+/// Så länge fångas skärmen efter att den siste gått, ifall det bara var ett avbrott.
+const KVAR: Duration = Duration::from_secs(15);
 
 impl Skarm {
     pub fn ny() -> Self {
         let s = Strom::ny();
         let t = s.clone();
-        let sk = Skarm { urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))), s, pekare: Arc::default() };
+        let sk = Skarm { urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))), s, pekare: Arc::default(), tittar: Arc::default() };
         let t = sk.clone();
-        std::thread::Builder::new().name("fangst".into()).spawn(move || loop {
+        std::thread::Builder::new().name("fangst".into()).spawn(move || {
+            let mut paus = 500;
+            loop {
+            drop(t.tittar.1.wait_while(t.tittar.0.lock().unwrap(), |n| *n == 0).unwrap());
+            let borjan = Instant::now();
             if let Err(e) = t.fanga::<plattform::Fanga>() {
                 eprintln!("skärmen: {e}");
             }
-            std::thread::sleep(Duration::from_millis(500));
+            // Den som nekat att dela skärmen ska inte få frågan om och om igen.
+            paus = if borjan.elapsed() > Duration::from_secs(20) { 500 } else { (paus * 2).min(30_000) };
+            std::thread::sleep(Duration::from_millis(paus));
+            }
         }).unwrap();
         sk
     }
 
-    /// Fångar tills skärmen byter storlek eller försvinner.
+    /// På Wayland frågar skrivbordet en gång om skärmen får delas. Det måste ske
+    /// medan någon sitter där, alltså när obevakad åtkomst slås på.
+    pub fn be_om_lov(&self) {
+        if plattform::far_visas() {
+            return;
+        }
+        let t = Tittar::ny(&self.tittar);
+        std::thread::spawn(move || {
+            for _ in 0..120 {
+                std::thread::sleep(Duration::from_secs(1));
+                if plattform::far_visas() {
+                    break;
+                }
+            }
+            drop(t);
+        });
+    }
+
+    /// Fångar tills skärmen byter storlek eller försvinner, eller ingen tittar.
     fn fanga<F: Fangst>(&self) -> Result<(), Fel> {
         let mut f = F::ny()?;
         // Jämna tal för videon. En udda sista rad eller kolumn får stå utanför.
@@ -104,7 +153,13 @@ impl Skarm {
 
     fn slinga(&self, f: &mut impl Fangst, slakt: u32, (b, h): (usize, usize), vill: &Receiver<Vill>, video: &Sender<(Vec<u8>, bool)>) -> Result<(), Fel> {
         let mut sist = Instant::now();
+        let mut sedd = Instant::now();
         loop {
+            if *self.tittar.0.lock().unwrap() > 0 {
+                sedd = Instant::now();
+            } else if sedd.elapsed() > KVAR {
+                return Ok(());
+            }
             match vill.recv_timeout(Duration::from_millis(4)) {
                 Ok(Vill::Las) => {
                     let (px, steg) = f.hamta()?;
@@ -135,8 +190,9 @@ impl Skarm {
         }
     }
 
-    pub fn betjana(&self, id: u64, ratter: u8, ut: Sender<Vec<u8>>, las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
-        let mut d = Vakt { d: plattform::Styr::ny()?, ratter, sk: self.clone() };
+    pub fn betjana(&self, id: u64, ratter: u8, stopp: Arc<AtomicBool>, ut: Sender<Vec<u8>>, las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
+        let _tittar = Tittar::ny(&self.tittar);
+        let mut d = Vakt { d: plattform::Styr::ny()?, ratter, stopp, sk: self.clone() };
         session::betjana(id, &self.s, &mut d, ut, las)
     }
 }
@@ -150,18 +206,23 @@ fn png(p: &Pekarform) -> Result<Vec<u8>, Fel> {
     Ok(ut)
 }
 
+/// Långa texter går via urklippet i stället.
+const MAX_TEXT: usize = 4096;
+
 /// Släpper bara igenom det klienten har rätt till.
-struct Vakt<D: Dator> {
-    d: D,
+struct Vakt {
+    d: Box<dyn Dator>,
     ratter: u8,
+    /// Någon tryckte Avbryt. Inget mer får nå datorn.
+    stopp: Arc<AtomicBool>,
     sk: Skarm,
 }
-impl<D: Dator> Vakt<D> {
+impl Vakt {
     fn far(&self, r: u8) -> bool {
-        self.ratter & r != 0
+        self.ratter & r != 0 && !self.stopp.load(Relaxed)
     }
 }
-impl<D: Dator> Dator for Vakt<D> {
+impl Dator for Vakt {
     fn ansluten(&mut self) {
         if let Some(p) = self.sk.pekare.lock().unwrap().clone() {
             self.sk.s.skicka(p);
@@ -174,8 +235,13 @@ impl<D: Dator> Dator for Vakt<D> {
         }
     }
     fn text(&mut self, t: &str) {
-        if self.far(ratt::STYRA) {
-            self.d.text(t);
+        // Text skrivs tecken för tecken och tar tid: titta efter Avbryt ofta.
+        let t: Vec<char> = t.chars().take(MAX_TEXT).collect();
+        for bit in t.chunks(16) {
+            if !self.far(ratt::STYRA) {
+                return;
+            }
+            self.d.text(&bit.iter().collect::<String>());
         }
     }
     fn mus(&mut self, x: u16, y: u16) {
@@ -202,7 +268,7 @@ impl<D: Dator> Dator for Vakt<D> {
         }
     }
 }
-impl<D: Dator> Drop for Vakt<D> {
+impl Drop for Vakt {
     fn drop(&mut self) {
         self.sk.urklipp.lyssna(false);
     }

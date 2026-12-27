@@ -571,7 +571,7 @@ impl Skarm {
     }
 
     /// Till en dator med Tunnelo Värd. Lösenordet används här och skickas aldrig.
-    /// Händelserna: "signera" (svara med `enhet`), "vantar", "nekad",
+    /// Händelserna: "signera" (svara med `enhet`, två gånger), "vantar", "nekad",
     /// "valkommen" (rättigheter och namn), "fjarrfel" (`Losen`, `Version`, `Trasigt`).
     pub fn anslut_fjarr(&self, url: &str, id: &str, kod: bool, hemlighet: &str) -> Result<(), JsValue> {
         self.oppna(url, (0, 0, 100), Some(fjarr::Fjarr::ny(id, kod, hemlighet)))
@@ -587,20 +587,22 @@ impl Skarm {
         }
     }
 
-    fn oppna(&self, url: &str, onskad: (u16, u16, u16), fjarr: Option<(fjarr::Fjarr, Vec<u8>)>) -> Result<(), JsValue> {
+    fn oppna(&self, url: &str, onskad: (u16, u16, u16), fjarr: Option<fjarr::Fjarr>) -> Result<(), JsValue> {
         self.0.koppla_ner();
         self.0.vantar_nyckel.set(true);
         self.0.vantar_forsta.set(true);
         self.0.onskad.set(onskad);
-        let (fjarr, forsta) = fjarr.unzip();
+        let egen = fjarr.is_none();
         *self.0.fjarr.borrow_mut() = fjarr;
         self.0.senast_hord.set(nu());
         let ws = WebSocket::new(url)?;
         ws.set_binary_type(BinaryType::Arraybuffer);
         let a = self.0.clone();
-        let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| match &forsta {
-            Some(m) => a.skicka_ra(m),
-            None => a.borja(),
+        let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| {
+            // En annan dator börjar med ett slumptal.
+            if egen {
+                a.borja();
+            }
         });
         let a = self.0.clone();
         let medd = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {

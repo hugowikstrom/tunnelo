@@ -28,7 +28,7 @@ export class Skarm {
     }
     /**
      * Till en dator med Tunnelo Värd. Lösenordet används här och skickas aldrig.
-     * Händelserna: "signera" (svara med `enhet`), "vantar", "nekad",
+     * Händelserna: "signera" (svara med `enhet`, två gånger), "vantar", "nekad",
      * "valkommen" (rättigheter och namn), "fjarrfel" (`Losen`, `Version`, `Trasigt`).
      * @param {string} url
      * @param {string} id

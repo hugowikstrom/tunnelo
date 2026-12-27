@@ -138,8 +138,8 @@ pub struct Styr {
     ledig: Option<u8>,
     per: u8,
 }
-/// Bildpunkter per klick på hjulet.
-const KLICK: f32 = 40.0;
+/// Klienten räknar 10 för ett hack på hjulet, som Mutter.
+const KLICK: f32 = 10.0;
 
 impl Styr {
     pub fn ny() -> Result<Self, Fel> {
@@ -214,7 +214,7 @@ impl Dator for Styr {
         }
     }
     fn rulla(&mut self, dx: f32, dy: f32) {
-        self.rull = (self.rull.0 + dx.clamp(-2000.0, 2000.0), self.rull.1 + dy.clamp(-2000.0, 2000.0));
+        self.rull = (self.rull.0 + dx.clamp(-500.0, 500.0), self.rull.1 + dy.clamp(-500.0, 500.0));
         for _ in 0..50 {
             let k = match self.rull {
                 (_, y) if y >= KLICK => { self.rull.1 -= KLICK; 5 }

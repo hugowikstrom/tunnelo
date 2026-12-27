@@ -27,7 +27,7 @@ tunnelo-vard --enheter          visa godkända och väntande enheter
 tunnelo-vard --godkann KOD      godkänn en väntande enhet
 tunnelo-vard --glom KOD         ta bort en godkänd enhet
 
-Starta om programmet efter --losen, --losen-av och --glom.",
+Ändringarna gäller direkt för nya anslutningar.",
         "tunnelo-vard                    window with ID and one-time code
 tunnelo-vard --bakgrund         no window, for servers
 tunnelo-vard --losen            create a strong password and turn on unattended access
@@ -36,7 +36,7 @@ tunnelo-vard --enheter          list approved and waiting devices
 tunnelo-vard --godkann CODE     approve a waiting device
 tunnelo-vard --glom CODE        remove an approved device
 
-Restart the program after --losen, --losen-av and --glom."));
+Changes apply to new connections right away."));
 }
 
 fn main() -> Result<(), Fel> {
@@ -61,8 +61,7 @@ fn main() -> Result<(), Fel> {
         ["--godkann", a] => k.godkann(sok(&k.vantar, a).ok_or(okand)?),
         ["--glom", a] => {
             let e = sok(&k.enheter, a).ok_or(okand)?;
-            k.enheter.retain(|x| x.nyckel != e.nyckel);
-            k.spara()
+            k.glom(&e.nyckel)
         }
         _ => {
             hjalp();
@@ -74,10 +73,14 @@ fn main() -> Result<(), Fel> {
 fn kor(k: Konfig, fonster: bool) -> Result<(), Fel> {
     let ti = Tillstand::ny(k, fonster);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let nat = natet::kor(ti.clone(), skarm::Skarm::ny());
+    let skarm = skarm::Skarm::ny();
+    if ti.titta(|i| i.konfig.har_losen()) {
+        skarm.be_om_lov();
+    }
+    let nat = natet::kor(ti.clone(), skarm.clone());
     if fonster {
         rt.spawn(nat);
-        ui::kor(ti)
+        ui::kor(ti, skarm)
     } else {
         rt.block_on(nat);
         Ok(())

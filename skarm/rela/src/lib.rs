@@ -12,33 +12,44 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::timeout;
 
-/// Samma tak som `sakerhet::MAX`, plus sigillen.
+/// Från datorn: samma tak som `sakerhet::MAX`, plus sigillen.
 const MAX_RAM: usize = 34 * 1024 * 1024;
+/// Från den som styr: som mest ett urklipp.
+const MAX_KLIENT: usize = 1100 * 1024;
 const HANDSKAKNING: Duration = Duration::from_secs(10);
 /// Så länge får värden på sig att ringa upp.
 const UPPRINGNING: Duration = Duration::from_secs(15);
 const PULS: Duration = Duration::from_secs(20);
 /// Hör vi inget på så länge är förbindelsen död.
 const TYST: Duration = Duration::from_secs(60);
-const MAX_VARDAR: usize = 500;
+const MAX_VARDAR: usize = 2000;
+/// Så många av platserna är bara för datorer som någon faktiskt anslutit till.
+const RESERV: usize = 500;
+const MAX_VARDAR_PER_IP: usize = 20;
 const MAX_REGISTRERADE: usize = 20_000;
+/// En dator som ingen anslutit till glöms efter så här många sekunder.
+const GLOMS: u64 = 30 * 86400;
 const MAX_PER_VARD: usize = 4;
+/// Ett konto får inte ta alla platser hos en dator.
+const MAX_PER_VARD_OCH_KONTO: usize = 2;
 const MAX_KOPPLINGAR: usize = 100;
+const MINUT: Duration = Duration::from_secs(60);
+const TIMME: Duration = Duration::from_secs(3600);
 
 pub struct Installning {
     /// Delas med Tunnelo, som skriver under biljetterna.
@@ -52,24 +63,41 @@ struct Vard {
     /// Skiljer en ny styrkanal från en gammal med samma id.
     nr: u64,
     till: mpsc::Sender<String>,
-    kopplingar: usize,
+    ip: String,
+}
+
+/// En dator i registret.
+#[derive(Serialize, Deserialize)]
+struct Dator {
+    id: String,
+    sedd: u64,
+    /// Har någon anslutit hit?
+    anvand: bool,
+}
+
+/// En klient som är på väg in eller inne.
+struct Koppling {
+    id: String,
+    epost: String,
+    stang: Arc<Notify>,
 }
 
 struct Vantar {
-    id: String,
     plats: oneshot::Sender<WebSocket>,
 }
 
 #[derive(Default)]
 struct Inre {
-    /// Offentlig nyckel → id. Sparas på disk.
-    register: HashMap<String, String>,
+    /// Offentlig nyckel → dator. Sparas på disk.
+    register: HashMap<String, Dator>,
+    idn: HashSet<String>,
     vardar: HashMap<String, Vard>,
     vantar: HashMap<String, Vantar>,
     /// Använda biljetter, tills de ändå gått ut.
     forbrukade: HashMap<String, u64>,
+    /// Nyckel → (fönstret tar slut, antal).
     takt: HashMap<String, (Instant, u32)>,
-    kopplingar: usize,
+    kopplingar: HashMap<u64, Koppling>,
     nr: u64,
 }
 
@@ -112,78 +140,115 @@ impl Rela {
         if inst.nyckel.len() < 32 {
             return Err(std::io::Error::other("nyckeln till biljetterna är för kort"));
         }
-        let register = match std::fs::read(&inst.register) {
+        let register: HashMap<String, Dator> = match std::fs::read(&inst.register) {
             Ok(b) => serde_json::from_slice(&b)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(e),
         };
-        Ok(Arc::new(Rela { inst, inre: Mutex::new(Inre { register, ..Inre::default() }) }))
+        Ok(Arc::new(Rela { inst, inre: Mutex::new(Inre { idn: register.values().map(|d| d.id.clone()).collect(), register, ..Inre::default() }) }))
     }
 
     /// Högst `antal` per `tid` och nyckel.
     fn far(&self, nyckel: String, antal: u32, tid: Duration) -> bool {
-        let mut i = self.inre.lock().unwrap();
+        let (mut i, nu) = (self.inre.lock().unwrap(), Instant::now());
         if i.takt.len() > 50_000 {
-            i.takt.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(3600));
+            i.takt.retain(|_, (slut, _)| *slut > nu);
+            // Hellre börja räkna om än att neka alla för att någon fyllt tabellen.
             if i.takt.len() > 50_000 {
-                return false;
+                i.takt.clear();
             }
         }
-        let e = i.takt.entry(nyckel).or_insert((Instant::now(), 0));
-        if e.0.elapsed() > tid {
-            *e = (Instant::now(), 0);
+        let e = i.takt.entry(nyckel).or_insert((nu + tid, 0));
+        if e.0 <= nu {
+            *e = (nu + tid, 0);
         }
         e.1 += 1;
         e.1 <= antal
     }
 
-    /// Samma dator kan komma igen, till exempel efter ett nätbyte. Den nya gäller,
-    /// och den gamla kanalen stängs när dess sändare försvinner.
-    fn ny_vard(&self, id: &str, till: mpsc::Sender<String>) -> Option<u64> {
-        let mut i = self.inre.lock().unwrap();
-        if i.vardar.len() >= MAX_VARDAR && !i.vardar.contains_key(id) {
-            return None;
-        }
-        i.nr += 1;
-        let nr = i.nr;
-        let kopplingar = i.vardar.get(id).map_or(0, |v| v.kopplingar);
-        i.vardar.insert(id.into(), Vard { nr, till, kopplingar });
-        Some(nr)
+    fn spara(&self, i: &Inre) -> std::io::Result<()> {
+        let (fil, ny) = (&self.inst.register, self.inst.register.with_extension("ny"));
+        std::fs::write(&ny, serde_json::to_vec(&i.register)?)?;
+        std::fs::rename(&ny, fil)
     }
 
-    /// Id:t för en nyckel. Nya får ett slumpat, och det är deras för alltid.
+    /// Id:t för en nyckel. Nya får ett slumpat, och behåller det så länge datorn används.
     fn id_for(&self, nyckel: &str, ip: &str) -> Result<String, &'static str> {
-        if let Some(id) = self.inre.lock().unwrap().register.get(nyckel) {
-            return Ok(id.clone());
+        if let Some(d) = self.inre.lock().unwrap().register.get_mut(nyckel) {
+            d.sedd = nu();
+            return Ok(d.id.clone());
         }
-        if !self.far(format!("nytt {ip}"), 5, Duration::from_secs(3600)) {
+        if !self.far(format!("nytt {ip}"), 5, TIMME) {
             return Err("för många nya datorer");
         }
         let mut i = self.inre.lock().unwrap();
-        if i.register.len() >= MAX_REGISTRERADE {
-            return Err("registret är fullt");
+        let Inre { register, idn, vardar, .. } = &mut *i;
+        let grans = nu().saturating_sub(GLOMS);
+        register.retain(|_, d| {
+            let kvar = d.anvand || d.sedd > grans || vardar.contains_key(&d.id);
+            if !kvar {
+                idn.remove(&d.id);
+            }
+            kvar
+        });
+        if register.len() >= MAX_REGISTRERADE {
+            // Den oanvända som varit borta längst får ge plats.
+            let aldst = register.iter().filter(|(_, d)| !d.anvand && !vardar.contains_key(&d.id)).min_by_key(|(_, d)| d.sedd).map(|(k, _)| k.clone());
+            let d = aldst.and_then(|k| register.remove(&k)).ok_or("registret är fullt")?;
+            idn.remove(&d.id);
         }
         let id = loop {
             let id = OsRng.gen_range(100_000_000..1_000_000_000u32).to_string();
-            if !i.register.values().any(|v| *v == id) {
+            if idn.insert(id.clone()) {
                 break id;
             }
         };
-        i.register.insert(nyckel.into(), id.clone());
-        let (fil, ny) = (&self.inst.register, self.inst.register.with_extension("ny"));
-        let r = serde_json::to_vec(&i.register).map_err(std::io::Error::from).and_then(|b| std::fs::write(&ny, b)).and_then(|_| std::fs::rename(&ny, fil));
-        if let Err(e) = r {
+        register.insert(nyckel.into(), Dator { id: id.clone(), sedd: nu(), anvand: false });
+        if let Err(e) = self.spara(&i) {
             eprintln!("registret: {e}");
             i.register.remove(nyckel);
+            i.idn.remove(&id);
             return Err("kunde inte spara");
         }
         Ok(id)
     }
+
+    /// Någon har kommit fram till datorn. Härefter glöms den inte.
+    fn anvand(&self, id: &str) {
+        let mut i = self.inre.lock().unwrap();
+        let Some(d) = i.register.values_mut().find(|d| d.id == id && !d.anvand) else { return };
+        d.anvand = true;
+        if let Err(e) = self.spara(&i) {
+            eprintln!("registret: {e}");
+        }
+    }
+
+    /// Samma dator kan komma igen, till exempel efter ett nätbyte. Den nya gäller,
+    /// och den gamla kanalen stängs när dess sändare försvinner.
+    fn ny_vard(&self, id: &str, ip: &str, till: mpsc::Sender<String>) -> Option<u64> {
+        let mut i = self.inre.lock().unwrap();
+        if !i.vardar.contains_key(id) {
+            let anvand = i.register.values().any(|d| d.id == id && d.anvand);
+            let tak = if anvand { MAX_VARDAR } else { MAX_VARDAR - RESERV };
+            if i.vardar.len() >= tak || i.vardar.values().filter(|v| v.ip == ip).count() >= MAX_VARDAR_PER_IP {
+                return None;
+            }
+        }
+        i.nr += 1;
+        let nr = i.nr;
+        i.vardar.insert(id.into(), Vard { nr, till, ip: ip.into() });
+        Some(nr)
+    }
 }
 
 /// Bakom Caddy står avsändaren i rubriken, och Caddy skriver över en påhittad.
+/// Ett hushåll med IPv6 har ett helt nät: räkna det som en adress.
 fn avsandare(h: &HeaderMap, a: SocketAddr) -> String {
-    h.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map_or_else(|| a.ip().to_string(), |v| v.trim().to_owned())
+    let ip = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()?.trim().parse().ok()).unwrap_or(a.ip());
+    match ip.to_canonical() {
+        IpAddr::V6(v) => format!("{:x?}", &v.segments()[..4]),
+        v => v.to_string(),
+    }
 }
 
 fn nej(kod: StatusCode, text: &'static str) -> Response {
@@ -196,6 +261,7 @@ pub fn vagar(r: Rel) -> Router {
         .route("/rela/data/{token}", get(data))
         .route("/rela/klient", get(klient))
         .route("/intern/lage", get(lage))
+        .route("/intern/stang", post(stang_konto))
         .with_state(r)
 }
 
@@ -207,7 +273,7 @@ fn villkor(ws: WebSocketUpgrade, max: usize) -> WebSocketUpgrade {
 
 async fn vard(State(r): State<Rel>, ConnectInfo(a): ConnectInfo<SocketAddr>, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let ip = avsandare(&h, a);
-    if !r.far(format!("vard {ip}"), 30, Duration::from_secs(60)) {
+    if !r.far(format!("vard {ip}"), 60, MINUT) {
         return nej(StatusCode::TOO_MANY_REQUESTS, "för ofta");
     }
     villkor(ws, 4096).on_upgrade(move |s| async move {
@@ -248,7 +314,7 @@ async fn styrkanal(r: Rel, mut s: WebSocket, ip: String) -> Result<(), axum::Err
         Err(e) => return stang(&mut s, e).await,
     };
     let (till, mut ko) = mpsc::channel(8);
-    let Some(nr) = r.ny_vard(&id, till) else { return stang(&mut s, "relät är fullt").await };
+    let Some(nr) = r.ny_vard(&id, &ip, till) else { return stang(&mut s, "för många datorer just nu").await };
     let ut = tjana(&mut s, &id, &mut ko).await;
     let mut i = r.inre.lock().unwrap();
     if i.vardar.get(&id).is_some_and(|v| v.nr == nr) {
@@ -318,64 +384,68 @@ async fn klient(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Fraga>, ws: 
             return nej(StatusCode::FORBIDDEN, "biljetten är använd");
         }
     }
-    let minut = Duration::from_secs(60);
-    if !r.far(format!("till {}", b.id), 12, minut) || !r.far(format!("fran {}", b.epost), 30, minut) {
+    // Kontot först. Annars kan ett enda konto fylla tabellen med påhittade id:n.
+    if !r.far(format!("fran {}", b.epost), 30, MINUT) {
         return nej(StatusCode::TOO_MANY_REQUESTS, "för många försök, vänta en minut");
     }
-    villkor(ws, MAX_RAM).on_upgrade(move |s| koppla(r, b, s))
+    let finns = r.inre.lock().unwrap().idn.contains(&b.id);
+    if finns && !r.far(format!("till {} {}", b.id, b.epost), 12, MINUT) {
+        return nej(StatusCode::TOO_MANY_REQUESTS, "för många försök, vänta en minut");
+    }
+    villkor(ws, MAX_KLIENT).on_upgrade(move |s| koppla(r, b, s))
 }
 
-/// Räknar ner även om något går fel på vägen.
-struct Plats(Rel, String);
+/// Platsen lämnas tillbaka även om något går fel på vägen.
+struct Plats(Rel, u64, String);
 impl Drop for Plats {
     fn drop(&mut self) {
         let mut i = self.0.inre.lock().unwrap();
-        i.kopplingar -= 1;
-        if let Some(v) = i.vardar.get_mut(&self.1) {
-            v.kopplingar = v.kopplingar.saturating_sub(1);
-        }
+        i.kopplingar.remove(&self.1);
+        i.vantar.remove(&self.2);
     }
 }
 
 async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
-    let hemlig = token();
+    let (hemlig, stangd) = (token(), Arc::new(Notify::new()));
     let (plats, vantar) = oneshot::channel();
     let till = {
         let mut i = r.inre.lock().unwrap();
-        let full = i.kopplingar >= MAX_KOPPLINGAR;
-        match i.vardar.get_mut(&b.id) {
+        let hos = i.kopplingar.values().filter(|k| k.id == b.id).count();
+        let mina = i.kopplingar.values().filter(|k| k.id == b.id && k.epost == b.epost).count();
+        match i.vardar.get(&b.id).map(|v| v.till.clone()) {
             None => Err("offline"),
-            Some(v) if full || v.kopplingar >= MAX_PER_VARD => Err("upptagen"),
-            Some(v) => {
-                v.kopplingar += 1;
-                let t = v.till.clone();
-                i.kopplingar += 1;
-                i.vantar.insert(hemlig.clone(), Vantar { id: b.id.clone(), plats });
-                Ok(t)
+            Some(_) if i.kopplingar.len() >= MAX_KOPPLINGAR || hos >= MAX_PER_VARD || mina >= MAX_PER_VARD_OCH_KONTO => Err("upptagen"),
+            Some(t) => {
+                i.nr += 1;
+                let nr = i.nr;
+                i.kopplingar.insert(nr, Koppling { id: b.id.clone(), epost: b.epost.clone(), stang: stangd.clone() });
+                i.vantar.insert(hemlig.clone(), Vantar { plats });
+                Ok((t, nr))
             }
         }
     };
-    let till = match till {
+    let (till, nr) = match till {
         Ok(t) => t,
         Err(e) => {
             let _ = stang(&mut s, e).await;
             return;
         }
     };
-    let _plats = Plats(r.clone(), b.id.clone());
+    let _plats = Plats(r.clone(), nr, hemlig.clone());
     let m = serde_json::json!({"anslut": hemlig, "epost": b.epost}).to_string();
     let vard = match till.try_send(m) {
         Ok(()) => timeout(UPPRINGNING, vantar).await.ok().and_then(|v| v.ok()),
         Err(_) => None,
     };
-    if let Some(v) = r.inre.lock().unwrap().vantar.remove(&hemlig) {
-        debug_assert_eq!(v.id, b.id);
-    }
     let Some(vard) = vard else {
         let _ = stang(&mut s, "offline").await;
         return;
     };
-    ihop(s, vard).await;
+    r.anvand(&b.id);
+    tokio::select! {
+        _ = ihop(s, vard) => {}
+        _ = stangd.notified() => {} // kontot är borttaget
+    }
 }
 
 /// Pumpar åt båda håll tills någon lägger på. Läser inte nästa förrän det förra
@@ -412,4 +482,14 @@ struct Idn {
 async fn lage(State(r): State<Rel>, Query(f): Query<Idn>) -> Json<HashMap<String, bool>> {
     let i = r.inre.lock().unwrap();
     Json(f.id.split(',').take(200).map(|id| (id.to_owned(), i.vardar.contains_key(id))).collect())
+}
+
+#[derive(Deserialize)]
+struct Konto {
+    epost: String,
+}
+/// Kontot är borttaget: stäng det som pågår.
+async fn stang_konto(State(r): State<Rel>, Query(f): Query<Konto>) -> StatusCode {
+    r.inre.lock().unwrap().kopplingar.values().filter(|k| k.epost == f.epost).for_each(|k| k.stang.notify_one());
+    StatusCode::NO_CONTENT
 }

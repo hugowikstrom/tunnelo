@@ -9,7 +9,6 @@ mod mik;
 mod mutter;
 mod pekare;
 mod ror;
-mod tecken;
 
 use mutter::{Fel, Mutter};
 use karna::session::{self, Dator};

@@ -5,7 +5,7 @@ use crate::sparr::{Kod, Sparr};
 use crate::sprak::t;
 use sakerhet::enhet::Enhet;
 use sakerhet::{Losenfil, Satt};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -41,7 +41,13 @@ pub struct Inre {
     pub nat: Nat,
     /// Ingen kod utan någon vid datorn som kan läsa upp den och godkänna.
     pub kod: Option<Kod>,
-    pub sparr: Sparr,
+    /// Okända enheter delar en spärr. Varje godkänd enhet har sin egen, så att
+    /// ingen kan låsa ute ägaren genom att gissa.
+    sparr: Sparr,
+    sparrar: HashMap<Vec<u8>, Sparr>,
+    /// Något om åtkomsten ändrades medan någon var ansluten.
+    pub varning: Option<String>,
+    vid_start: Option<(Option<String>, Vec<String>)>,
     pub fragor: Vec<Fraga>,
     pub aktiva: Vec<Aktiv>,
     pub logg: VecDeque<String>,
@@ -61,7 +67,7 @@ const SVARSTID: Duration = Duration::from_secs(120);
 impl Tillstand {
     pub fn ny(konfig: Konfig, fonster: bool) -> Self {
         let inre = Inre {
-            konfig, id: None, nat: Nat::Ansluter, kod: fonster.then(|| Kod::ny(Instant::now())), sparr: Sparr::default(),
+            konfig, id: None, nat: Nat::Ansluter, kod: fonster.then(|| Kod::ny(Instant::now())), sparr: Sparr::default(), sparrar: HashMap::new(), varning: None, vid_start: None,
             fragor: vec![], aktiva: vec![], logg: VecDeque::new(), nr: 0,
         };
         Tillstand { inre: Arc::new(Mutex::new(inre)), vack: Arc::default(), fonster }
@@ -88,29 +94,48 @@ impl Tillstand {
         });
     }
 
-    /// Lösenordsfilen att pröva mot, om ett försök är tillåtet just nu.
-    pub fn forsok(&self, satt: Satt) -> Option<Losenfil> {
+    /// Lösenordsfilen att pröva mot, om ett försök är tillåtet just nu, och
+    /// kodens nummer. `enhet` har visat att den har nyckeln, `konto` är relätets ord.
+    pub fn forsok(&self, satt: Satt, enhet: &[u8], konto: &str) -> Option<(Losenfil, u64)> {
         let nu = Instant::now();
         self.med(|i| match satt {
-            Satt::Kod if i.aktiva.is_empty() => i.kod.as_mut()?.forsok(nu),
+            Satt::Kod if i.aktiva.is_empty() => {
+                let k = i.kod.as_mut()?;
+                Some((k.forsok(nu, konto)?, k.nr))
+            }
             Satt::Kod => None,
             Satt::Losen => {
+                i.konfig.las_om().ok()?;
                 let f = i.konfig.losen()?;
-                i.sparr.forsok(nu).then_some(f)
+                let s = if i.konfig.ar_godkand(enhet) { i.sparrar.entry(enhet.to_vec()).or_default() } else { &mut i.sparr };
+                s.forsok(nu).then_some((f, 0))
             }
         })
     }
-    pub fn ratt(&self, satt: Satt) {
+    /// `false` om koden redan använts av någon annan.
+    pub fn ratt(&self, satt: Satt, enhet: &[u8], nr: u64) -> bool {
         self.med(|i| match satt {
             // Koden är förbrukad i samma ögonblick som den fungerat.
-            Satt::Kod => i.kod = Some(Kod::ny(Instant::now())),
-            Satt::Losen => i.sparr.ratt(),
-        });
+            Satt::Kod => {
+                let min = i.kod.as_ref().is_some_and(|k| k.nr == nr);
+                if min {
+                    i.kod = Some(Kod::ny(Instant::now()));
+                }
+                min
+            }
+            Satt::Losen => {
+                match i.sparrar.get_mut(enhet) {
+                    Some(s) => s.ratt(),
+                    None => i.sparr.ratt(),
+                }
+                true
+            }
+        })
     }
 
     /// Får enheten komma in? Väntar vid behov på ett svar vid datorn.
     pub async fn godkand(&self, enhet: &Enhet, epost: &str, satt: Satt) -> bool {
-        if satt == Satt::Losen && self.titta(|i| i.konfig.ar_godkand(&enhet.nyckel)) {
+        if satt == Satt::Losen && self.med(|i| i.konfig.las_om().is_ok() && i.konfig.ar_godkand(&enhet.nyckel)) {
             return true;
         }
         // Den som redan styr skärmen skulle kunna trycka Godkänn åt en annan.
@@ -143,20 +168,12 @@ impl Tillstand {
     async fn godkand_i_filen(&self, enhet: &Enhet) -> bool {
         let g = konfig::godkand(enhet);
         self.logga(format!("{}: {} ({})  →  tunnelo-vard --godkann \"{}\"", t("Ny enhet väntar", "New device waiting"), g.namn, g.fingeravtryck, g.fingeravtryck));
-        let nytt = self.med(|i| {
-            i.konfig.vantar.retain(|e| e.nyckel != g.nyckel);
-            i.konfig.vantar.insert(0, g.clone());
-            i.konfig.vantar.truncate(10);
-            i.konfig.spara()
-        });
-        if nytt.is_err() {
+        if self.med(|i| i.konfig.lagg_i_vantan(g)).is_err() {
             return false;
         }
         for _ in 0..SVARSTID.as_secs() {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let Ok(k) = Konfig::las() else { continue };
-            if k.ar_godkand(&enhet.nyckel) {
-                self.med(|i| i.konfig = k);
+            if self.med(|i| i.konfig.las_om().is_ok() && i.konfig.ar_godkand(&enhet.nyckel)) {
                 return true;
             }
         }
@@ -176,19 +193,33 @@ impl Tillstand {
         let (stang, hor) = watch::channel(false);
         let nr = self.med(|i| {
             i.nr += 1;
+            if i.aktiva.is_empty() && i.konfig.las_om().is_ok() {
+                i.vid_start = Some(i.konfig.atkomst());
+            }
             i.aktiva.push(Aktiv { nr: i.nr, namn: namn.into(), epost: epost.into(), sedan: Instant::now(), stang });
             i.nr
         });
         (nr, hor)
     }
     pub fn slut(&self, nr: u64) {
-        self.med(|i| i.aktiva.retain(|a| a.nr != nr));
+        let andrat = self.med(|i| {
+            i.aktiva.retain(|a| a.nr != nr);
+            // Den som styr skärmen kan öppna en terminal och ge sig själv åtkomst.
+            i.aktiva.is_empty() && i.konfig.las_om().is_ok() && i.vid_start.take().is_some_and(|f| f != i.konfig.atkomst())
+        });
+        if andrat {
+            let v = t("Lösenordet eller de godkända enheterna ändrades medan någon var ansluten. Kontrollera att det var du.",
+                "The password or the approved devices were changed while someone was connected. Check that it was you.");
+            self.logga(v.into());
+            self.med(|i| i.varning = Some(v.into()));
+        }
     }
     /// Tar bort en enhet, och kopplar ner alla: någon av dem kan vara den.
     pub fn glom_enhet(&self, e: &Godkand) {
         self.med(|i| {
-            i.konfig.enheter.retain(|x| x.nyckel != e.nyckel);
-            let _ = i.konfig.spara();
+            if let Err(e) = i.konfig.glom(&e.nyckel) {
+                eprintln!("{e}");
+            }
             i.aktiva.iter().for_each(|a| { let _ = a.stang.send(true); });
         });
     }

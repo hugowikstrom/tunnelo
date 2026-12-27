@@ -3,6 +3,7 @@
 
 use crate::konfig::Konfig;
 use crate::natet::sattets_namn;
+use crate::skarm::Skarm;
 use crate::sparr::{Kod, KOD_GALLER};
 use crate::sprak::t;
 use crate::tillstand::{Nat, Tillstand};
@@ -15,7 +16,7 @@ const BLA: Color32 = Color32::from_rgb(0x3f, 0xb6, 0xff);
 const ROD: Color32 = Color32::from_rgb(0xda, 0x36, 0x33);
 const GRON: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 
-pub fn kor(ti: Tillstand) -> Result<(), crate::Fel> {
+pub fn kor(ti: Tillstand, skarm: Skarm) -> Result<(), crate::Fel> {
     let val = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Tunnelo").with_app_id("tunnelo-vard").with_inner_size([420.0, 620.0]).with_min_inner_size([360.0, 420.0]),
         ..Default::default()
@@ -28,12 +29,13 @@ pub fn kor(ti: Tillstand) -> Result<(), crate::Fel> {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
             s.spacing.button_padding = egui::vec2(12.0, 7.0);
         });
-        Ok(Box::new(Fonster { ti, eget: String::new(), nytt: None, fel: None, fragade: 0 }))
+        Ok(Box::new(Fonster { ti, skarm, eget: String::new(), nytt: None, fel: None, fragade: 0 }))
     })).map_err(|e| e.to_string().into())
 }
 
 struct Fonster {
     ti: Tillstand,
+    skarm: Skarm,
     eget: String,
     /// Ett nyss skapat lösenord. Visas en gång, det går inte att få fram igen.
     nytt: Option<String>,
@@ -108,6 +110,13 @@ impl Fonster {
     }
 
     fn adress(&mut self, ui: &mut egui::Ui, nu: Instant) {
+        if let Some(v) = self.ti.titta(|i| i.varning.clone()) {
+            ui.label(RichText::new(v).strong().color(ROD));
+            if ui.button(t("Jag har kontrollerat", "I have checked")).clicked() {
+                self.ti.med(|i| i.varning = None);
+            }
+            ui.separator();
+        }
         let (id, nat, kod) = self.ti.titta(|i| (i.id.clone(), i.nat.clone(), i.kod.as_ref().map(|k| (k.text.clone(), (KOD_GALLER.saturating_sub(nu - k.fodd)).as_secs()))));
         ui.add_space(4.0);
         let (farg, lage) = match nat {
@@ -192,6 +201,9 @@ impl Fonster {
 
     fn satt(&mut self, l: Option<&str>) {
         self.fel = self.ti.med(|i| i.konfig.satt_losen(l)).err().map(|e| e.to_string());
+        if l.is_some() {
+            self.skarm.be_om_lov();
+        }
     }
 
     fn enheter(&self, ui: &mut egui::Ui) {
@@ -225,7 +237,7 @@ impl Fonster {
             ui.set_max_width(340.0);
             ui.heading(t("Släppa in den här enheten?", "Let this device in?"));
             ui.label(RichText::new(&namn).size(18.0).strong());
-            ui.label(format!("{}: {epost}", t("Tunnelo-konto", "Tunnelo account")));
+            ui.label(format!("{}: {epost}", t("Konto, enligt servern", "Account, according to the server")));
             ui.label(format!("{}: {avtryck}", t("Enhetens kod", "Device code")));
             ui.label(format!("{} {}.", t("Den kan", "It knows"), sattets_namn(satt)));
             ui.add_space(6.0);

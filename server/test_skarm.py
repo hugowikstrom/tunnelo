@@ -194,6 +194,9 @@ class SkarmTests(unittest.TestCase):
             b = json.loads(las(data))
             self.assertEqual((b["id"], b["epost"]), ("123456789", "b@x.se"))
             self.assertLessEqual(b["ut"], time.time() + 60)
+            svar = [a.post("/fjarr/biljett", json=v).status_code for _ in range(35)]
+            self.assertEqual((svar.count(200), svar.count(429)), (29, 6))
+            self.assertEqual(self.klient("borttagen@x.se").post("/fjarr/biljett", json=v).status_code, 403)
             sida = a.get("/fjarr/session?id=123456789").data
             self.assertIn(b"anslut_fjarr", sida)
             self.assertNotIn(b"anslut_fjarr", self.klient("a@x.se", True).get("/skarm/session").data)

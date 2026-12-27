@@ -1,8 +1,9 @@
 //! Den krypterade kanalen mellan den som styr och datorn som styrs.
 //!
-//! Relät däremellan antas vara fientligt. Fyra meddelanden räcker:
+//! Relät däremellan antas vara fientligt:
 //!
-//! 1. klient → värd: sätt (kod eller lösenord) och OPAQUE KE1
+//! 0. värd → klient: 32 slumpade byte (`enhet::att_signera_forst`)
+//! 1. klient → värd: enhetens signatur, sätt (kod eller lösenord) och OPAQUE KE1
 //! 2. värd → klient: OPAQUE KE2. Fel lösenord märks här, hos klienten
 //! 3. klient → värd: OPAQUE KE3 och Noise e. Fel lösenord märks hos värden
 //! 4. värd → klient: Noise e, ee

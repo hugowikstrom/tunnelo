@@ -130,6 +130,7 @@
   <button id="ljud" aria-pressed="false">{{ 'Sound' if en else 'Ljud' }}</button>
   <button id="mikrofon" aria-pressed="false" title="{{ "Use this device's microphone in programs on the desktop" if en else 'Använd den här enhetens mikrofon i program på skrivbordet' }}">{{ 'Microphone' if en else 'Mikrofon' }}</button>
   <button id="statistik" aria-pressed="false" title="{{ 'Latency and compression' if en else 'Fördröjning och komprimering' }}">{{ 'Statistics' if en else 'Statistik' }}</button>
+  {% if fjarr %}<button id="urklipp" aria-pressed="false" title="{{ 'Share the clipboard with this computer. Only turn it on for computers you trust.' if en else 'Dela urklippet med den här datorn. Slå bara på det för datorer du litar på.' }}">{{ 'Clipboard' if en else 'Urklipp' }}</button>{% endif %}
   <button id="helskarm">{{ 'Full screen' if en else 'Helskärm' }}</button>
 </div>
 
@@ -456,7 +457,7 @@ async function signera(){
   try {
     const k = await enhetsnyckel(), publik = new Uint8Array(await crypto.subtle.exportKey('raw', k.publicKey));
     const h = new Uint8Array(await crypto.subtle.digest('SHA-256', publik));
-    avtryck = [0, 2, 4].map(i => [h[i], h[i + 1]].map(b => b.toString(16).padStart(2, '0')).join('')).join(' ').toUpperCase();
+    avtryck = [0, 2, 4, 6, 8].map(i => [h[i], h[i + 1]].map(b => b.toString(16).padStart(2, '0')).join('')).join(' ').toUpperCase();
     const s = await crypto.subtle.sign({name:'ECDSA', hash:'SHA-256'}, k.privateKey, skarm.att_signera());
     skarm.enhet(publik, new Uint8Array(s), enhetsnamn());
   } catch(e){
@@ -469,8 +470,10 @@ async function anslutFjarr(){
   let b;
   try {
     const r = await fetch({{ url_for('fjarr_biljett')|tojson }}, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:FJARR.id})});
-    if(r.redirected || r.status === 401 || r.status === 403){ location.reload(); return; }
-    b = (await r.json()).biljett;
+    if(r.redirected || r.status === 401){ location.reload(); return; }
+    const d = await r.json();
+    if(!d.biljett) return fragaIn(r.status === 429 ? T('För många försök. Vänta en minut.', 'Too many attempts. Wait a minute.') : T('Datorn gick inte att nå.', 'The computer could not be reached.'));
+    b = d.biljett;
   } catch(e){ return igen(); }
   if(!forsok) status(T('Kontrollerar…', 'Checking…'));
   skarm.anslut_fjarr(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/rela/klient?biljett=${encodeURIComponent(b)}`, FJARR.id, hemlighet.kod, hemlighet.text);
@@ -515,14 +518,27 @@ function handelse(vad, text){
   else if(FJARR && fjarrHandelse(vad, text)) return;
   else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + T(' Försöker igen…', ' Trying again…'), true); }
   else if(vad === 'hejdad'){ ansluten = false; stoppad = true; mikAv(); status(oversatt(text), true); }
-  else if(vad === 'urklipp'){ senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }
+  else if(vad === 'urklipp'){ if(!delaUrklipp()) return; senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }
 }
 
 // Urklippet skickas när man kommer tillbaka till fönstret. Bara Chromium låter
 // en sida läsa det efter ett enda godkännande; i Firefox och Safari dyker en
 // klistra-in-knapp upp varje gång, så där låter vi bli.
 let senasteUrklipp = null;
+// En annan dator får inget urklipp förrän man bett om det, och inte ändra vårt.
+const delaUrklipp = () => !FJARR || localStorage.getItem('fjarr-urklipp-' + FJARR.id) === '1';
+if(FJARR){
+  const visa = () => { $('urklipp').ariaPressed = String(delaUrklipp()); };
+  $('urklipp').onclick = () => {
+    localStorage.setItem('fjarr-urklipp-' + FJARR.id, delaUrklipp() ? '0' : '1'); visa();
+    if(delaUrklipp()){ senasteUrklipp = null; lasUrklipp(); }
+    tips(delaUrklipp() ? T('Urklippet delas med datorn.', 'The clipboard is shared with the computer.') : T('Urklippet delas inte.', 'The clipboard is not shared.'));
+    duk.focus();
+  };
+  visa();
+}
 async function lasUrklipp(){
+  if(!delaUrklipp()) return;
   try {
     const p = await navigator.permissions.query({name:'clipboard-read'});
     if(p.state === 'denied' || !document.hasFocus()) return;
