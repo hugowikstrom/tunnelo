@@ -62,12 +62,38 @@
   #statistikram{position:absolute;right:0;top:0;height:calc(100% - 44px);width:min(520px,100%);border:0;border-left:1px solid #26303d;background:#0d1117}
   #statistikram[hidden]{display:none}
   :fullscreen #statistikram{height:100%}
+  {% if fjarr %}#skarmyta,#storlek,#statistik,#ljud,#mikrofon{display:none}
+  #inlogg{position:absolute;inset:0;margin:auto;width:min(340px,calc(100% - 2rem));height:fit-content;box-sizing:border-box;padding:1.6rem;
+    background:#0d1117;border:1px solid #26303d;border-radius:16px;color:#e6edf3;z-index:4}
+  #inlogg[hidden]{display:none}
+  #inlogg h1{margin:0;font-size:1.25rem;overflow-wrap:anywhere}
+  #inlogg .idn{margin:.2rem 0 1.1rem;color:#9aa7b4}
+  #inlogg .satt{display:flex;gap:1.2rem;margin-bottom:1rem}
+  #inlogg label{font-size:.95rem} #inlogg input[type=radio]{accent-color:#3fb6ff}
+  #inlogg #hemlig{display:block;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.7rem .8rem;font:1.15rem ui-monospace,monospace;
+    color:inherit;background:#05070a;border:1px solid #3a4654;border-radius:9px}
+  #inlogg #inloggfel{color:#ff7b72;min-height:1.2em;margin:.3rem 0 .8rem;font-size:.9rem}
+  #inlogg button{width:100%;padding:.75rem;font-size:1rem;font-weight:600;background:#3fb6ff;color:#04121d;border:0;border-radius:9px;cursor:pointer}
+  #inlogg :focus-visible{outline:2px solid #3fb6ff;outline-offset:2px}{% endif %}
 </style>
 </head>
 <body>
 <div id="yta"><canvas id="duk" tabindex="0" aria-label="{{ 'The desktop' if en else 'Skrivbordet' }}"></canvas><canvas id="film" aria-hidden="true" hidden></canvas></div>
 <div id="status" role="status"><span id="statustext">{{ 'Starting…' if en else 'Startar…' }}</span>
   <button id="igen" data-egen hidden>{{ 'Reconnect' if en else 'Anslut igen' }}</button></div>
+{% if fjarr %}<form id="inlogg" data-egen hidden>
+  <h1>{{ fjarr.namn or ('Computer' if en else 'Dator') }}</h1>
+  <p class="idn">ID {{ fjarr.id[:3] }} {{ fjarr.id[3:6] }} {{ fjarr.id[6:] }}</p>
+  <div class="satt" role="radiogroup" aria-label="{{ 'How to connect' if en else 'Hur du ansluter' }}">
+    <label><input type="radio" name="satt" value="kod" checked> {{ 'One-time code' if en else 'Engångskod' }}</label>
+    <label><input type="radio" name="satt" value="losen"> {{ 'Password' if en else 'Lösenord' }}</label>
+  </div>
+  <input type="text" name="username" value="{{ fjarr.id }}" autocomplete="username" hidden>
+  <label for="hemlig" id="hemligtext"></label>
+  <input id="hemlig" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false">
+  <p id="inloggfel" role="alert"></p>
+  <button type="submit">{{ 'Connect' if en else 'Anslut' }}</button>
+</form>{% endif %}
 <textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="{{ 'Type on the desktop' if en else 'Skriv på skrivbordet' }}" tabindex="-1"></textarea>
 <iframe id="statistikram" title="{{ 'Statistics' if en else 'Statistik' }}" hidden></iframe>
 <div id="tips" hidden></div>
@@ -114,6 +140,8 @@ const $ = (id) => document.getElementById(id);
 const duk = $('duk'), film = $('film'), yta = $('yta');
 // url_for ger en absolut ws://-adress för websockets, även bakom https.
 const FORBERED = {{ url_for('skarm_prepare')|tojson }}, WS = FORBERED.replace(/prepare$/, 'ws');
+// En annan dator, med Tunnelo Värd. Null för det egna skrivbordet.
+const FJARR = {{ (fjarr or none)|tojson }};
 
 let skarm, forsok = 0, omstart = null, ansluten = false, stoppad = false;
 
@@ -146,6 +174,9 @@ const skalan = (z) => Math.round(dpr() * z / 25) / 4;
 // GNOME vägrar skalor som lämnar mindre plats än 800 × 480.
 const ryms = (b, h, skala) => b * h / skala ** 2 >= 384000;
 function matt(y = ytan){
+  // En annan dators skärm behåller sin storlek. Den visas hel, men aldrig uppförstorad.
+  if(FJARR){ const r = yta.getBoundingClientRect(), b = duk.width || 1, h = duk.height || 1;
+    return {b, h, skala:100, css:Math.min(1 / dpr(), r.width / b, r.height / h), mest:1}; }
   const r = yta.getBoundingClientRect(), smal = Math.max(1, 1024 / r.width);
   const [yb, yh] = ytaPx || [r.width * dpr(), r.height * dpr()];
   // Bildpunkter på skrivbordet per punkt på skärmen: 1 utom på små telefoner,
@@ -206,7 +237,7 @@ function andrad(poster){
   // Med simulerad skärmtäthet stämmer måttet inte. Räkna då själv.
   ytaPx = d && Math.abs(d.inlineSize - r.width * dpr()) < 2 ? [d.inlineSize, d.blockSize] : null;
   passa(); storlekar();
-  clearTimeout(mattid); mattid = setTimeout(() => { if(ansluten) skarm.storlek(...onskat()); }, 250);
+  clearTimeout(mattid); mattid = setTimeout(() => { if(ansluten && !FJARR) skarm.storlek(...onskat()); }, 250);
 }
 const obs = new ResizeObserver(andrad);
 // Exakta skärmpunkter. Safari saknar det och får räkna ut dem.
@@ -301,7 +332,7 @@ $('skarmyta').onchange = (e) => {
   ytan = Number(e.target.value); localStorage.setItem('skarm-yta', ytan);
   vy = 0; localStorage.setItem('skarm-vy', 0); // börja med att visa allt
   passa(); storlekar();
-  if(ansluten) skarm.storlek(...onskat());
+  if(ansluten && !FJARR) skarm.storlek(...onskat());
   duk.focus();
 };
 
@@ -320,7 +351,7 @@ function storlekar(){
 storlekar();
 $('storlek').onchange = (e) => {
   zoom = Number(e.target.value); localStorage.setItem('skarm-storlek', zoom);
-  if(ansluten) skarm.storlek(...onskat());
+  if(ansluten && !FJARR) skarm.storlek(...onskat());
   duk.focus();
 };
 
@@ -328,6 +359,7 @@ async function anslut(){
   clearTimeout(omstart); stoppad = false;
   if(!forsok) status(T('Ansluter till skrivbordet…', 'Connecting to the desktop…'));
   let token;
+  if(FJARR) return anslutFjarr();
   try {
     const r = await fetch(FORBERED, {method:'POST'});
     if(r.redirected || r.status === 401){ location.reload(); return; }
@@ -364,13 +396,123 @@ $('bild').onchange = (e) => {
   duk.focus();
 };
 
+{% if fjarr %}
+// --- En annan dator ---------------------------------------------------------
+// Koden eller lösenordet stannar här på sidan. Det går varken till Tunnelo
+// eller till relät; se skarm/sakerhet.
+let hemlighet = null, inne = false;
+function fragaIn(text){
+  stoppad = true; ansluten = false; inne = false; hemlighet = null; clearTimeout(omstart); status('');
+  $('inlogg').hidden = false; $('inloggfel').textContent = text || '';
+  $('hemlig').value = ''; $('hemlig').focus();
+}
+const satt = () => document.querySelector('[name=satt]:checked').value;
+function bytSatt(){
+  const kod = satt() === 'kod', f = $('hemlig');
+  f.type = kod ? 'text' : 'password'; f.autocomplete = kod ? 'off' : 'current-password';
+  $('hemligtext').textContent = kod ? T('Koden som visas på datorn', 'The code shown on the computer') : T('Datorns lösenord', 'The computer’s password');
+  localStorage.setItem('fjarr-satt-' + FJARR.id, satt());
+}
+for(const r of document.querySelectorAll('[name=satt]')){
+  r.checked = r.value === (localStorage.getItem('fjarr-satt-' + FJARR.id) || 'kod');
+  r.onchange = () => { bytSatt(); $('hemlig').focus(); };
+}
+bytSatt();
+$('inlogg').onsubmit = (e) => {
+  e.preventDefault();
+  if(!$('hemlig').value.trim()) return $('hemlig').focus();
+  hemlighet = {kod:satt() === 'kod', text:$('hemlig').value};
+  $('inlogg').hidden = true; $('inloggfel').textContent = ''; forsok = 0; anslut();
+};
+
+// Enhetens nyckel skapas här och går inte att läsa ut, inte ens av sidan.
+function lager(gor){
+  return new Promise((ok, nej) => {
+    const o = indexedDB.open('tunnelo-enhet', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('nyckel');
+    o.onerror = () => nej(o.error);
+    o.onsuccess = () => { const r = gor(o.result.transaction('nyckel', 'readwrite').objectStore('nyckel'));
+      r.onsuccess = () => ok(r.result); r.onerror = () => nej(r.error); };
+  });
+}
+async function enhetsnyckel(){
+  let k = await lager(l => l.get('p256'));
+  if(!k){
+    const ny = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, false, ['sign', 'verify']);
+    // En annan flik kan ha hunnit före: den som ligger där gäller.
+    await lager(l => l.add(ny, 'p256')).catch(() => {});
+    k = await lager(l => l.get('p256'));
+  }
+  return k;
+}
+function enhetsnamn(){
+  const a = navigator.userAgent, forsta = (l) => l.find(([m]) => m.test(a))?.[1];
+  const w = forsta([[/Edg/, 'Edge'], [/Firefox|FxiOS/, 'Firefox'], [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']]) || 'Webb';
+  const o = forsta([[/Android/, 'Android'], [/iPhone|iPad/, 'iPhone/iPad'], [/Windows/, 'Windows'], [/Mac OS/, 'Mac'], [/CrOS/, 'ChromeOS'], [/Linux/, 'Linux']]);
+  return o ? `${w}, ${o}` : w;
+}
+let avtryck = '';
+async function signera(){
+  try {
+    const k = await enhetsnyckel(), publik = new Uint8Array(await crypto.subtle.exportKey('raw', k.publicKey));
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', publik));
+    avtryck = [0, 2, 4].map(i => [h[i], h[i + 1]].map(b => b.toString(16).padStart(2, '0')).join('')).join(' ').toUpperCase();
+    const s = await crypto.subtle.sign({name:'ECDSA', hash:'SHA-256'}, k.privateKey, skarm.att_signera());
+    skarm.enhet(publik, new Uint8Array(s), enhetsnamn());
+  } catch(e){
+    console.warn('skarm: enhetsnyckel', e); skarm.koppla_ner();
+    fragaIn(T('Webbläsaren kunde inte skapa en nyckel. Privata fönster kan hindra det.', 'The browser could not create a key. Private windows can prevent it.'));
+  }
+}
+async function anslutFjarr(){
+  if(!hemlighet) return fragaIn();
+  let b;
+  try {
+    const r = await fetch({{ url_for('fjarr_biljett')|tojson }}, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:FJARR.id})});
+    if(r.redirected || r.status === 401 || r.status === 403){ location.reload(); return; }
+    b = (await r.json()).biljett;
+  } catch(e){ return igen(); }
+  if(!forsok) status(T('Kontrollerar…', 'Checking…'));
+  skarm.anslut_fjarr(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/rela/klient?biljett=${encodeURIComponent(b)}`, FJARR.id, hemlighet.kod, hemlighet.text);
+}
+/** Returnerar true när händelsen är färdigbehandlad. */
+function fjarrHandelse(vad, text){
+  const kod = hemlighet?.kod;
+  if(vad === 'signera') signera();
+  else if(vad === 'vantar') status(T('Väntar på att någon godkänner vid datorn. Den här enhetens kod: ', 'Waiting for someone to approve at the computer. This device’s code: ') + avtryck);
+  else if(vad === 'nekad'){ skarm.koppla_ner(); fragaIn(T('Anslutningen nekades vid datorn.', 'The connection was refused at the computer.')); }
+  else if(vad === 'valkommen'){
+    inne = true; const namn = text.slice(text.indexOf(' ') + 1);
+    document.title = `${FJARR.namn || namn} · Tunnelo`;
+    status(T('Hämtar skärmen…', 'Fetching the screen…'));
+  }
+  else if(vad === 'fjarrfel') fragaIn(text === 'Losen' ? (kod ? T('Koden stämmer inte. Kontrollera att den inte bytts.', 'The code is wrong. Check that it has not changed.') : T('Lösenordet stämmer inte.', 'The password is wrong.'))
+    : text === 'Version' ? T('Tunnelo Värd på datorn behöver uppdateras.', 'Tunnelo Host on the computer needs to be updated.')
+    : T('Anslutningen var skadad och stängdes.', 'The connection was damaged and was closed.'));
+  else if(vad === 'bruten'){
+    skarm.koppla_ner();
+    if(inne && !kod){ ansluten = false; igen(); return true; }      // samma lösenord en gång till
+    if(!inne && forsok && !kod && text === 'offline'){ igen(); return true; }
+    fragaIn(inne ? T('Anslutningen bröts. Koden gäller bara en gång, så be om en ny.', 'The connection was lost. A code only works once, so ask for a new one.')
+      : text === 'offline' ? T('Datorn är inte igång, eller kör inte Tunnelo Värd.', 'The computer is off, or is not running Tunnelo Host.')
+      : text === 'upptagen' ? T('Datorn är upptagen. Försök om en stund.', 'The computer is busy. Try again in a while.')
+      : kod ? T('Datorn tog inte emot koden. Den kan ha gått ut.', 'The computer did not accept the code. It may have expired.')
+      : T('Datorn tog inte emot. Efter flera försök får man vänta en stund.', 'The computer did not accept. After several attempts you have to wait.'));
+  }
+  else return false;
+  return true;
+}
+{% else %}
+const fjarrHandelse = null, anslutFjarr = null;
+{% endif %}
 let fel = '';
 function handelse(vad, text){
-  if(vad === 'ansluten'){ ansluten = true; fel = ''; if(bildval) skarm.bildlage(bildval); skarm.storlek(...onskat()); // kan ha ändrats under anslutningen
+  if(vad === 'ansluten'){ ansluten = true; fel = ''; if(bildval) skarm.bildlage(bildval); if(!FJARR) skarm.storlek(...onskat()); // kan ha ändrats under anslutningen
     if($('ljud').ariaPressed === 'true') skarm.ljud(true); }
   else if(vad === 'bild'){ status(''); forsok = 0; }
   else if(vad === 'fel') fel = oversatt(text);
   else if(vad === 'farger') farger = Number(text);
+  else if(FJARR && fjarrHandelse(vad, text)) return;
   else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + T(' Försöker igen…', ' Trying again…'), true); }
   else if(vad === 'hejdad'){ ansluten = false; stoppad = true; mikAv(); status(oversatt(text), true); }
   else if(vad === 'urklipp'){ senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }

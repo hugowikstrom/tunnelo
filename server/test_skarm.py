@@ -3,6 +3,9 @@
 Kör den riktiga appen ur en kopia i en tillfällig katalog, så att användare,
 nycklar och sparade anslutningar aldrig rörs. Agenten är en attrapp.
 """
+import base64
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -170,6 +173,35 @@ class SkarmTests(unittest.TestCase):
         a.close(), b.close()
         self.assertEqual(sorted({len(x) for x in re.findall(b"S+", bytes(allt))} - {k * len(stor) for k in range(6)}), [])
         self.assertEqual({len(x) % 50 for x in re.findall(b"p+", bytes(allt))}, {0})
+
+    def test_fjarr_bara_inloggad_och_med_relat_installerat(self):
+        a, v = self.klient("b@x.se"), {"id": "123456789"}
+        self.w.RELA_NYCKEL_FIL = str(Path(self.tmp.name) / "rela.key")
+        self.assertEqual(a.post("/fjarr/biljett", json=v).status_code, 400)
+        self.assertEqual(a.get("/fjarr/session?id=123456789").status_code, 302)
+        self.assertNotIn(b'value="fjarr"', a.get("/").data)
+        nyckel = b"n" * 40
+        Path(self.w.RELA_NYCKEL_FIL).write_bytes(nyckel + b"\n")
+        try:
+            self.assertIn(b'value="fjarr"', a.get("/").data)
+            self.assertIn(self.klient().post("/fjarr/biljett", json=v).status_code, (302, 403))
+            self.assertEqual(self.klient().get("/fjarr/session?id=123456789").status_code, 302)
+            for fel in ("12345678", "123456789,1", "../../etc", "", None):
+                self.assertEqual(a.post("/fjarr/biljett", json={"id": fel}).status_code, 400)
+            data, sigill = a.post("/fjarr/biljett", json=v).json["biljett"].split(".")
+            las = lambda x: base64.urlsafe_b64decode(x + "==")
+            self.assertEqual(las(sigill), hmac.new(nyckel, data.encode(), hashlib.sha256).digest())
+            b = json.loads(las(data))
+            self.assertEqual((b["id"], b["epost"]), ("123456789", "b@x.se"))
+            self.assertLessEqual(b["ut"], time.time() + 60)
+            sida = a.get("/fjarr/session?id=123456789").data
+            self.assertIn(b"anslut_fjarr", sida)
+            self.assertNotIn(b"anslut_fjarr", self.klient("a@x.se", True).get("/skarm/session").data)
+            self.w.RELA_URL = "http://127.0.0.1:1"   # relät är nere
+            a.post("/anslutningar/spara", json={"anslutning": {"klient": "fjarr", "host": "123456789", "user": "fjarr", "port": "22"}})
+            self.assertEqual(a.get("/anslutningar/lage").json["lage"]["fjarr@123456789:22"]["svarar"], False)
+        finally:
+            os.unlink(self.w.RELA_NYCKEL_FIL)
 
     def test_video_komprimeras_inte_av_websocketen(self):
         environ = {"PATH_INFO": "/skarm/ws", "HTTP_SEC_WEBSOCKET_EXTENSIONS": "permessage-deflate"}

@@ -136,8 +136,15 @@
             <small>{{ 'Terminal on the machine running Tunnelo' if en else 'Terminal på maskinen som kör Tunnelo' }}</small></span></label>
           {% if is_admin %}<label class="bred"><input type="radio" name="var" value="skarm"><span>{{ 'Remote desktop' if en else 'Fjärrskrivbord' }}
             <small>{{ 'The whole screen of this server, with mouse, keyboard and sound' if en else 'Hela skärmen på den här servern, med mus, tangentbord och ljud' }}</small></span></label>{% endif %}
+          {% if fjarr_pa|default(false) %}<label class="bred"><input type="radio" name="var" value="fjarr"><span>{{ 'Another computer, with ID' if en else 'En annan dator, med id' }}
+            <small>{{ 'The screen of a computer running Tunnelo Host. Works behind routers and firewalls.' if en else 'Skärmen på en dator som kör Tunnelo Värd. Fungerar bakom routrar och brandväggar.' }}</small></span></label>{% endif %}
         </div>
       </fieldset>
+      <div class="falt" id="idrad" hidden>
+        <label for="datorid">{{ 'Computer ID' if en else 'Datorns id' }}</label>
+        <input type="text" id="datorid" inputmode="numeric" autocomplete="off" placeholder="123 456 789">
+        <div class="tips">{{ 'Nine digits, shown in Tunnelo Host on that computer. You enter the code or password when you connect.' if en else 'Nio siffror som visas i Tunnelo Värd på den datorn. Koden eller lösenordet skriver du när du ansluter.' }}</div>
+      </div>
       <div class="par" id="adressrad">
         <div class="falt">
           <label for="host">{{ 'Address' if en else 'Adress' }}</label>
@@ -219,12 +226,13 @@
 
   // --- Data. Servern är sanningen, ANSL är en spegel i minnet. ---
   let ANSL = [], LAGE = null;
-  const arSkarm = (c) => c.klient === 'skarm';
+  const arSkarm = (c) => c.klient === 'skarm', arFjarr = (c) => c.klient === 'fjarr', arBild = (c) => arSkarm(c) || arFjarr(c);
+  const delatId = (id) => String(id).replace(/(\d{3})(?=\d)/g, '$1 ');
   const idFor = (c) => `${c.user}@${c.host}:${c.port}`;
   const lageFor = (c) => LAGE?.[arSkarm(c) ? SKARM : idFor(c)];
   const lokal = (c) => LOKALA.includes(String(c.host).trim().toLowerCase());
-  const visaNamn = (c) => c.namn || (arSkarm(c) ? T('Skrivbordet', 'The desktop') : lokal(c) ? T('Den här servern', 'This server') : c.host);
-  const adress = (c) => arSkarm(c) ? T('Hela skärmen på den här servern', 'The whole screen of this server')
+  const visaNamn = (c) => c.namn || (arFjarr(c) ? T('Dator ', 'Computer ') + delatId(c.host) : arSkarm(c) ? T('Skrivbordet', 'The desktop') : lokal(c) ? T('Den här servern', 'This server') : c.host);
+  const adress = (c) => arFjarr(c) ? 'ID ' + delatId(c.host) : arSkarm(c) ? T('Hela skärmen på den här servern', 'The whole screen of this server')
     : `${c.user}@${c.host}` + (String(c.port) === '22' ? '' : ':' + c.port);
 
   const post = (url, data) => fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
@@ -271,6 +279,7 @@
     const l = lageFor(c);
     const [klass, text] = !l ? ['', T('Kontrollerar…', 'Checking…')]
       : l.oppna ? ['ok', T('Öppen nu', 'Open now') + (l.oppna > 1 ? ` (${l.oppna})` : '')]
+      : arFjarr(c) ? (l.svarar ? ['ok', T('Ansluten', 'Online')] : ['nere', T('Inte igång', 'Offline')])
       : !l.svarar ? ['nere', T('Svarar inte', 'Not responding')]
       : !l.kand ? ['okand', T('Ny server, inte godkänd än', 'New server, not approved yet')]
       : ['ok', T('Svarar', 'Online') + (l.ms > 1 ? ` · ${l.ms} ms` : '')];
@@ -281,7 +290,7 @@
     k.dataset.id = idFor(c);
     const oppnaKnapp = el('button', {type:'button', onclick:() => oppna(c)}, visaNamn(c));
     const rubrik = el('div', {className:'rubrik'},
-      el('div', {className:'bild'}, svg(arSkarm(c) ? BILD.skarm : BILD.term)),
+      el('div', {className:'bild'}, svg(arBild(c) ? BILD.skarm : BILD.term)),
       el('div', {className:'titel'}, el('h3', {title:visaNamn(c)}, oppnaKnapp), el('div', {className:'adress', title:adress(c)}, adress(c))));
     if(!c.virtuell){
       const stj = el('button', {type:'button', className:'ikon stjarna' + (c.favorit ? ' pa' : ''), ariaPressed:String(!!c.favorit),
@@ -293,7 +302,7 @@
       rubrik.append(stj, mer);
     }
     const fakta = el('div', {className:'fakta'});
-    if(!arSkarm(c) && ['tmux', 'screen'].includes(c.klient))
+    if(!arBild(c) && ['tmux', 'screen'].includes(c.klient))
       fakta.append(el('span', {}, T('Fortsätter där du var', 'Continues where you left off') + ` (${c.klient})`));
     if(c.auto) fakta.append(el('span', {}, T('Öppnas när du loggar in', 'Opens when you log in')));
     if(c.cmd) fakta.append(el('code', {title:c.cmd}, '$ ' + c.cmd));
@@ -343,9 +352,9 @@
     meny = el('div', {className:'meny', role:'menu'});
     meny.knapp = knapp;
     meny.append(val(T('Redigera', 'Edit'), () => redigera(c)));
-    if(!arSkarm(c)) meny.append(val(T('Skapa en liknande', 'Create a similar one'), () => redigera(c, true)));
+    if(!arBild(c)) meny.append(val(T('Skapa en liknande', 'Create a similar one'), () => redigera(c, true)));
     meny.append(val(c.auto ? T('Öppna inte automatiskt', 'Do not open automatically') : T('Öppna när jag loggar in', 'Open when I log in'), () => uppdatera(c, {auto:!c.auto})));
-    if(!arSkarm(c) && !lokal(c)) meny.append(c.pkey
+    if(!arBild(c) && !lokal(c)) meny.append(c.pkey
       ? val(T('Glöm SSH-nyckeln', 'Forget the SSH key'), () => uppdatera(c, {}, ['pkey']))
       : val(T('Logga in med nyckel i stället för lösenord', 'Use a key instead of a password'), () => installNyckel(c)));
     if(c.losen) meny.append(val(T('Glöm lösenordet', 'Forget the password'), () => uppdatera(c, {}, ['losen'])));
@@ -410,14 +419,14 @@
   }
 
   // --- Öppna ---
-  const sidaFor = (c) => arSkarm(c) ? '/skarm/session' : '/terminal/session?' + new URLSearchParams({host:c.host, user:c.user, port:c.port});
+  const sidaFor = (c) => arSkarm(c) ? '/skarm/session' : arFjarr(c) ? '/fjarr/session?id=' + encodeURIComponent(c.host) : '/terminal/session?' + new URLSearchParams({host:c.host, user:c.user, port:c.port});
   // Ett namn per anslutning: ett fönster som redan är öppet används igen.
   const fonsterFor = (c) => arSkarm(c) ? 'tunnelo_skarm' : 'tunnelo_' + idFor(c);
   const oppnaFonster = (c, url) => window.open(url || sidaFor(c), fonsterFor(c), 'width=1100,height=740');
 
   async function oppna(c){
     const l = lageFor(c);
-    if(!arSkarm(c) && l && l.svarar && !l.kand) return godkann(c);
+    if(!arBild(c) && l && l.svarar && !l.kand) return godkann(c);
     await oppnaNu(c);
   }
   async function oppnaNu(c){
@@ -469,9 +478,10 @@
     document.querySelectorAll('#ny .falt > .felrad:not(#formfel)').forEach(e => e.remove());
   }
   function anpassaFalt(){
-    const andrar = !!redigerar && arSkarm(redigerar), skarm = andrar || vald('var') === 'skarm', har = vald('var') === 'har';
+    const andrar = !!redigerar && arBild(redigerar), fjarr = andrar ? arFjarr(redigerar) : vald('var') === 'fjarr',
+      skarm = andrar || fjarr || vald('var') === 'skarm', har = vald('var') === 'har';
     document.querySelectorAll('#ny .ssh').forEach(e => { e.hidden = skarm; });
-    $('var-falt').hidden = andrar; $('adressrad').hidden = skarm || har;
+    $('var-falt').hidden = andrar; $('adressrad').hidden = skarm || har; $('idrad').hidden = !fjarr || andrar;
     $('losentips').textContent = redigerar?.pkey ? T('Behövs inte: inloggningen sker med nyckel.', 'Not needed: you log in with a key.')
       : redigerar?.losen ? T('Sparat. Lämna tomt för att behålla det.', 'Saved. Leave empty to keep it.')
       : har ? T('Behövs oftast inte på den här servern.', 'Usually not needed on this server.')
@@ -479,11 +489,11 @@
   }
   function redigera(c, kopia){
     redigerar = c && !kopia ? c : null; klientVald = !!c;
-    document.querySelector('[name=var][value=skarm]')?.closest('label').toggleAttribute('hidden', !!c);
+    for(const v of ['skarm', 'fjarr']) document.querySelector(`[name=var][value=${v}]`)?.closest('label').toggleAttribute('hidden', !!c);
     const v = c || {host:'', user:'', port:'22', tset:['claude'], klient:'standard', mus:true};
     $('ny').reset(); rensaFel();
     $('rubrik').textContent = redigerar ? T('Redigera ', 'Edit ') + visaNamn(c) : T('Ny anslutning', 'New connection');
-    radio('var', c && lokal(c) ? 'har' : 'annan'); radio('klient', arSkarm(v) ? 'standard' : v.klient || 'standard');
+    radio('var', c && lokal(c) ? 'har' : 'annan'); radio('klient', arBild(v) ? 'standard' : v.klient || 'standard');
     $('host').value = lokal(v) ? '' : v.host; $('port').value = v.port; $('user').value = v.user;
     $('namn').value = kopia ? '' : v.namn || ''; $('cmd').value = v.cmd || '';
     $('mus').checked = v.mus !== false; $('auto').checked = !!v.auto && !kopia;
@@ -522,10 +532,21 @@
 
   function las(){
     rensaFel(); tolkaAdress();
-    if(redigerar && arSkarm(redigerar)) return Object.assign({}, redigerar, {namn:$('namn').value.trim()});
+    if(redigerar && arBild(redigerar)) return Object.assign({}, redigerar, {namn:$('namn').value.trim()});
     if(vald('var') === 'skarm'){
       // Det finns bara ett skrivbord. Är det redan sparat används det kortet.
       const p = Object.assign({host:'localhost', user:'skrivbord', port:'22', tset:[], favorit:false, senast:0}, ANSL.find(arSkarm), {klient:'skarm'});
+      if($('namn').value.trim()) p.namn = $('namn').value.trim();
+      return p;
+    }
+    if(vald('var') === 'fjarr'){
+      const id = $('datorid').value.replace(/[\s-]/g, '');
+      if(!/^\d{9}$/.test(id)){
+        $('datorid').setAttribute('aria-invalid', 'true');
+        $('idrad').append(el('div', {className:'felrad'}, T('Id:t är nio siffror.', 'The ID is nine digits.')));
+        $('datorid').focus(); return null;
+      }
+      const p = Object.assign({host:id, user:'fjarr', port:'22', tset:[], favorit:false, senast:0}, ANSL.find(x => arFjarr(x) && x.host === id), {klient:'fjarr'});
       if($('namn').value.trim()) p.namn = $('namn').value.trim();
       return p;
     }
@@ -567,7 +588,7 @@
     e.preventDefault();
     const p = las(); if(!p) return;
     const l = lageFor(p);
-    if(arSkarm(p) || lokal(p) || (l && l.kand)){
+    if(arBild(p) || lokal(p) || (l && l.kand)){
       const w = oppnaFonster(p, 'about:blank');
       p.senast = Date.now();
       const gammal = redigerar && idFor(redigerar); $('redigerare').close();

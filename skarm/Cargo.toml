@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protokoll", "karna", "agent", "klient"]
+members = ["protokoll", "karna", "sakerhet", "rela", "vard", "agent", "klient"]
 
 [profile.release]
 lto = true

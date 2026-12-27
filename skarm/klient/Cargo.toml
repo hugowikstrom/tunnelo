@@ -8,6 +8,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 protokoll = { path = "../protokoll" }
+sakerhet = { path = "../sakerhet" }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

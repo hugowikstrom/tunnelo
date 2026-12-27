@@ -4,6 +4,7 @@
 //! canvas. Skickar tillbaka tangenter och mus. Sidans JavaScript
 //! sköter bara menyn och inloggningen.
 
+mod fjarr;
 mod ljud;
 mod rutor;
 
@@ -28,6 +29,8 @@ struct App {
     /// `(händelse, text)`: "ansluten", "bild" (den första), "bruten", "hejdad", "urklipp", "fel".
     beratta: js_sys::Function,
     ws: RefCell<Option<(WebSocket, Vec<Closure<dyn FnMut(MessageEvent)>>)>>,
+    /// Krypteringen till en dator utanför servern. `None` för det egna skrivbordet.
+    fjarr: RefCell<Option<fjarr::Fjarr>>,
     avkodare: RefCell<Option<VideoDecoder>>,
     avkodarfel: Cell<u8>,
     /// Hoppar över allt till nästa nyckelbild.
@@ -66,13 +69,62 @@ fn nu() -> f64 {
 impl App {
     fn skicka(&self, m: FranKlient) {
         if let Some((ws, _)) = &*self.ws.borrow() {
-            if ws.ready_state() == WebSocket::OPEN {
-                let _ = ws.send_with_u8_array(&m.koda());
+            if ws.ready_state() != WebSocket::OPEN {
+                return;
+            }
+            let m = match &mut *self.fjarr.borrow_mut() {
+                Some(f) => f.las_in(&m.koda()),
+                None => Some(m.koda()),
+            };
+            if let Some(m) = m {
+                let _ = ws.send_with_u8_array(&m);
             }
         }
     }
     fn beratta(&self, vad: &str, text: &str) {
         let _ = self.beratta.call2(&JsValue::NULL, &vad.into(), &text.into());
+    }
+
+    fn skicka_ra(&self, m: &[u8]) {
+        if let Some((ws, _)) = &*self.ws.borrow() {
+            let _ = ws.send_with_u8_array(m);
+        }
+    }
+
+    /// Bilden börjar här, för det egna skrivbordet direkt och annars när datorn
+    /// sagt välkommen.
+    fn borja(&self) {
+        let (bredd, hojd, skala100) = self.onskad.get();
+        // Agenten kan ha startat om och räknar då bilderna från noll.
+        self.pa_vag.borrow_mut().clear();
+        self.rutor.duken_andrad();
+        self.rutor.rensa_film(self);
+        self.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: self.rutor.lage(), stort: self.stort });
+        self.beratta("ansluten", "");
+    }
+
+    fn ta_ram(self: &Rc<Self>, b: &[u8]) {
+        let nytt = match &mut *self.fjarr.borrow_mut() {
+            Some(f) => f.ta(b),
+            None => Ok(fjarr::Nytt::Skarm(vec![])),
+        };
+        use fjarr::Nytt::*;
+        match nytt {
+            Ok(Skarm(m)) if m.is_empty() => self.ta_emot(b),
+            Ok(Skarm(m)) => self.ta_emot(&m),
+            Ok(Skicka(m)) => self.skicka_ra(&m),
+            Ok(Signera) => self.beratta("signera", ""),
+            Ok(Vantar) => self.beratta("vantar", ""),
+            Ok(Nekad) => self.beratta("nekad", ""),
+            Ok(Valkommen { ratt, namn }) => {
+                self.beratta("valkommen", &format!("{ratt} {namn}"));
+                self.borja();
+            }
+            Err(e) => {
+                self.koppla_ner();
+                self.beratta("fjarrfel", &e.to_string());
+            }
+        }
     }
 
     fn mat(&self, vad: u8, ms: f64) {
@@ -267,6 +319,7 @@ impl App {
             }
             let _ = ws.close();
         }
+        self.fjarr.borrow_mut().take();
         if let Some(a) = self.avkodare.borrow_mut().take() {
             if a.state() != CodecState::Closed {
                 let _ = a.close();
@@ -456,6 +509,7 @@ impl Skarm {
             film_ctx,
             beratta,
             ws: Default::default(),
+            fjarr: Default::default(),
             avkodare: Default::default(),
             avkodarfel: Cell::new(0),
             vantar_nyckel: Cell::new(true),
@@ -513,33 +567,54 @@ impl Skarm {
     }
 
     pub fn anslut(&self, url: &str, bredd: u16, hojd: u16, skala100: u16) -> Result<(), JsValue> {
+        self.oppna(url, (bredd, hojd, skala100), None)
+    }
+
+    /// Till en dator med Tunnelo Värd. Lösenordet används här och skickas aldrig.
+    /// Händelserna: "signera" (svara med `enhet`), "vantar", "nekad",
+    /// "valkommen" (rättigheter och namn), "fjarrfel" (`Losen`, `Version`, `Trasigt`).
+    pub fn anslut_fjarr(&self, url: &str, id: &str, kod: bool, hemlighet: &str) -> Result<(), JsValue> {
+        self.oppna(url, (0, 0, 100), Some(fjarr::Fjarr::ny(id, kod, hemlighet)))
+    }
+    /// Det som enhetens nyckel ska signera (ECDSA P-256, SHA-256).
+    pub fn att_signera(&self) -> Vec<u8> {
+        self.0.fjarr.borrow().as_ref().map_or(vec![], |f| f.att_signera())
+    }
+    pub fn enhet(&self, nyckel: Vec<u8>, signatur: Vec<u8>, namn: &str) {
+        let m = self.0.fjarr.borrow_mut().as_mut().and_then(|f| f.enhet(&nyckel, &signatur, namn));
+        if let Some(m) = m {
+            self.0.skicka_ra(&m);
+        }
+    }
+
+    fn oppna(&self, url: &str, onskad: (u16, u16, u16), fjarr: Option<(fjarr::Fjarr, Vec<u8>)>) -> Result<(), JsValue> {
         self.0.koppla_ner();
         self.0.vantar_nyckel.set(true);
         self.0.vantar_forsta.set(true);
-        self.0.onskad.set((bredd, hojd, skala100));
+        self.0.onskad.set(onskad);
+        let (fjarr, forsta) = fjarr.unzip();
+        *self.0.fjarr.borrow_mut() = fjarr;
         self.0.senast_hord.set(nu());
         let ws = WebSocket::new(url)?;
         ws.set_binary_type(BinaryType::Arraybuffer);
         let a = self.0.clone();
-        let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| {
-            let (bredd, hojd, skala100) = a.onskad.get();
-            // Agenten kan ha startat om och räknar då bilderna från noll.
-            a.pa_vag.borrow_mut().clear();
-            a.rutor.duken_andrad();
-            a.rutor.rensa_film(&a);
-            a.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: a.rutor.lage(), stort: a.stort });
-            a.beratta("ansluten", "");
+        let oppen = Closure::<dyn FnMut(MessageEvent)>::new(move |_| match &forsta {
+            Some(m) => a.skicka_ra(m),
+            None => a.borja(),
         });
         let a = self.0.clone();
         let medd = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
             if let Ok(b) = e.data().dyn_into::<js_sys::ArrayBuffer>() {
-                a.ta_emot(&js_sys::Uint8Array::new(&b).to_vec());
+                a.ta_ram(&js_sys::Uint8Array::new(&b).to_vec());
             } else if let Some(t) = e.data().as_string() {
                 a.beratta("fel", &t);
             }
         });
         let a = self.0.clone();
-        let stangd = Closure::<dyn FnMut(MessageEvent)>::new(move |_| a.beratta("bruten", ""));
+        let stangd = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+            let varfor = js_sys::Reflect::get(&e, &"reason".into()).ok().and_then(|r| r.as_string()).unwrap_or_default();
+            a.beratta("bruten", &varfor);
+        });
         ws.set_onopen(Some(oppen.as_ref().unchecked_ref()));
         ws.set_onmessage(Some(medd.as_ref().unchecked_ref()));
         ws.set_onclose(Some(stangd.as_ref().unchecked_ref()));

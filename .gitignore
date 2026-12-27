@@ -36,3 +36,6 @@ server/known_hosts
 server/inbjudningar.json
 
 skarm/target/
+
+# delas med relät
+server/rela.key

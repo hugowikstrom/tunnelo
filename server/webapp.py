@@ -36,6 +36,7 @@ import os
 import sys
 sys.path.insert(0, "/home/hugo/aiserver/lib")
 import webbauth
+import re
 import secrets
 import smtplib
 import socket
@@ -543,6 +544,7 @@ def injicera_sprak():
         "t": lambda nyckel: sprak.t(nyckel, lang),
         "lang": lang,
         "sprak_lista": sprak.SPRAK,
+        "fjarr_pa": rela_nyckel() is not None,
     }
 
 
@@ -1863,6 +1865,72 @@ def skarm_ws(ws):
         agent.close()
 
 
+# --- Datorer med Tunnelo Värd (tunnelo-rela) ---------------------------------
+# De ringer själva ut till relät, så de går att nå bakom NAT. Tunnelo släpper
+# fram inloggade användare med en biljett. Lösenordet till datorn, och allt som
+# visas, är krypterat mellan webbläsaren och datorn och passerar aldrig här.
+RELA_NYCKEL_FIL = os.environ.get("TUNNELO_RELA_NYCKEL", os.path.join(HAR, "rela.key"))
+RELA_URL = os.environ.get("TUNNELO_RELA_URL", "http://127.0.0.1:8255")
+RELA_BILJETT_GILTIG = 60
+
+
+def rela_nyckel():
+    """Nyckeln som delas med relät, eller None om det inte är installerat."""
+    try:
+        with open(RELA_NYCKEL_FIL, "rb") as f:
+            nyckel = f.read().strip()
+    except OSError:
+        return None
+    return nyckel if len(nyckel) >= 32 else None
+
+
+def rela_biljett(nyckel, dator, epost):
+    """Ett bevis till relät. Gäller en gång, en minut, för en dator."""
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")
+    data = b64(json.dumps({"id": dator, "epost": epost, "nr": secrets.token_urlsafe(16),
+                           "ut": int(time.time()) + RELA_BILJETT_GILTIG}).encode())
+    return (data + b"." + b64(hmac.new(nyckel, data, hashlib.sha256).digest())).decode()
+
+
+def rela_lage(idn):
+    """Vilka datorer är anslutna till relät? id -> bool. Tomt om relät är nere."""
+    idn = [i for i in idn if re.fullmatch(r"[0-9]{9}", i)]
+    if not idn:
+        return {}
+    try:
+        with urllib.request.urlopen(f"{RELA_URL}/intern/lage?id={','.join(idn)}", timeout=2) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return {}
+
+
+@app.route("/fjarr/session")
+def fjarr_session():
+    """Sidan som visar en dator med Tunnelo Värd."""
+    dator = request.args.get("id", "")
+    if not inloggad():
+        return redirect(url_for("login"))
+    if not rela_nyckel() or not re.fullmatch(r"[0-9]{9}", dator):
+        return redirect(url_for("home"))
+    namn = next((c.get("namn") for c in las_anslutningar_alla().get(session.get("epost", ""), [])
+                 if c.get("klient") == "fjarr" and c.get("host") == dator), "")
+    return render_template("skarm_session.html", fjarr={"id": dator, "namn": namn or ""})
+
+
+@app.route("/fjarr/biljett", methods=["POST"])
+def fjarr_biljett():
+    """En biljett till relät. Som i skarm_prepare räcker inte kakan där."""
+    if not inloggad():
+        return {"fel": "ej inloggad"}, 403
+    nyckel = rela_nyckel()
+    dator = str((request.get_json(silent=True) or {}).get("id") or "")
+    if not nyckel or not re.fullmatch(r"[0-9]{9}", dator):
+        return {"fel": "ogiltig"}, 400
+    epost = session.get("epost", "")
+    app.logger.info("tunnelo: fjarr %s av %s", dator, epost)
+    return {"biljett": rela_biljett(nyckel, dator, epost)}
+
+
 @app.route("/anslutningar", methods=["GET"])
 def hamta_anslutningar():
     """Anslutningarna för den inloggade e-posten (delas mellan enheter)."""
@@ -1989,8 +2057,9 @@ def anslutningar_lage():
     if not inloggad():
         return {"fel": "ej inloggad"}, 403
     epost = session.get("epost", "")
-    mina = [c for c in las_anslutningar_alla().get(epost, [])
-            if c.get("klient") != "skarm"][:100]
+    sparade = las_anslutningar_alla().get(epost, [])
+    mina = [c for c in sparade if c.get("klient") not in ("skarm", "fjarr")][:100]
+    fjarr = [c for c in sparade if c.get("klient") == "fjarr"][:100]
 
     def lage(c):
         host, port = str(c.get("host")), str(c.get("port") or 22)
@@ -2004,6 +2073,9 @@ def anslutningar_lage():
 
     with ThreadPoolExecutor(16) as pool:
         ut = dict(pool.map(lage, mina))
+    uppe = rela_lage([str(c.get("host")) for c in fjarr])
+    for c in fjarr:
+        ut[_idfor(c)] = {"svarar": bool(uppe.get(str(c.get("host")))), "kand": True, "oppna": 0}
     if ar_admin():
         try:
             with socket.socket(socket.AF_UNIX) as s:

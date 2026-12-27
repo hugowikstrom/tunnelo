@@ -1,0 +1,85 @@
+//! Tunnelo Värd: installeras på datorn som ska gå att nå, även bakom NAT.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod konfig;
+mod natet;
+mod skarm;
+mod sparr;
+mod sprak;
+mod tillstand;
+mod ui;
+mod urklipp;
+
+use konfig::Konfig;
+use sakerhet::losen;
+use sprak::t;
+use tillstand::Tillstand;
+
+pub type Fel = Box<dyn std::error::Error + Send + Sync>;
+
+fn hjalp() {
+    println!("{}", t(
+        "tunnelo-vard                    fönster med id och engångskod
+tunnelo-vard --bakgrund         utan fönster, för servrar
+tunnelo-vard --losen            skapa ett starkt lösenord och slå på obevakad åtkomst
+tunnelo-vard --losen-av         slå av obevakad åtkomst
+tunnelo-vard --enheter          visa godkända och väntande enheter
+tunnelo-vard --godkann KOD      godkänn en väntande enhet
+tunnelo-vard --glom KOD         ta bort en godkänd enhet
+
+Starta om programmet efter --losen, --losen-av och --glom.",
+        "tunnelo-vard                    window with ID and one-time code
+tunnelo-vard --bakgrund         no window, for servers
+tunnelo-vard --losen            create a strong password and turn on unattended access
+tunnelo-vard --losen-av         turn off unattended access
+tunnelo-vard --enheter          list approved and waiting devices
+tunnelo-vard --godkann CODE     approve a waiting device
+tunnelo-vard --glom CODE        remove an approved device
+
+Restart the program after --losen, --losen-av and --glom."));
+}
+
+fn main() -> Result<(), Fel> {
+    let arg: Vec<String> = std::env::args().skip(1).collect();
+    let mut k = Konfig::las()?;
+    let sok = |l: &[konfig::Godkand], a: &str| l.iter().find(|e| e.fingeravtryck.replace(' ', "").eq_ignore_ascii_case(&a.replace(' ', ""))).cloned();
+    let okand = t("Ingen enhet har den koden. Se --enheter.", "No device has that code. See --enheter.");
+    match arg.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
+        [] => kor(k, true),
+        ["--bakgrund"] => kor(k, false),
+        ["--losen"] => {
+            let l = losen::nytt_losen();
+            k.satt_losen(Some(&l))?;
+            println!("{l}");
+            Ok(())
+        }
+        ["--losen-av"] => k.satt_losen(None),
+        ["--enheter"] => {
+            ui::enhetslista(&k);
+            Ok(())
+        }
+        ["--godkann", a] => k.godkann(sok(&k.vantar, a).ok_or(okand)?),
+        ["--glom", a] => {
+            let e = sok(&k.enheter, a).ok_or(okand)?;
+            k.enheter.retain(|x| x.nyckel != e.nyckel);
+            k.spara()
+        }
+        _ => {
+            hjalp();
+            Ok(())
+        }
+    }
+}
+
+fn kor(k: Konfig, fonster: bool) -> Result<(), Fel> {
+    let ti = Tillstand::ny(k, fonster);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let nat = natet::kor(ti.clone(), skarm::Skarm::ny());
+    if fonster {
+        rt.spawn(nat);
+        ui::kor(ti)
+    } else {
+        rt.block_on(nat);
+        Ok(())
+    }
+}
