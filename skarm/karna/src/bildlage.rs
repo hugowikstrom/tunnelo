@@ -70,6 +70,10 @@ impl Bildlage {
     pub fn farger(&self) -> Farger {
         self.farger
     }
+    /// Färre färger betyder att linan är smal, eller ska skonas.
+    pub fn packa_hart(&self) -> bool {
+        self.farger != Farger::Alla
+    }
     fn snal(&self) -> bool {
         matches!(self.val, Val::Snal | Val::Gra)
     }

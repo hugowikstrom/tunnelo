@@ -80,6 +80,8 @@ struct Inre {
     har_bild: bool,
     ny: bool,
     andrad: Instant,
+    /// När det äldsta som inte lästs än hände.
+    ny_sedan: Instant,
     bild: Bildlage,
     /// När skärmen senast lästes respektive gick till videokodaren.
     last: Instant,
@@ -99,6 +101,8 @@ struct Inre {
     slut_vid: Option<Instant>,
     /// En skärmbild är på väg tillbaka från grafikkortet.
     laser: Option<Instant>,
+    /// En tangent eller ett klick som inte synts än.
+    tryckt: Option<Instant>,
     /// Minnet från en färdigräknad bild, till nästa.
     ledig: Vec<u32>,
     glom: bool,
@@ -172,6 +176,7 @@ impl Inre {
         let ut = &mut self.sek.rutor;
         ut.iter_mut().zip(s.rutor).skip(!forsta as usize).for_each(|(a, b)| *a += b);
         self.sek.tid(Tid::Rakna, tid);
+        self.sek.tid(Tid::Packa, s.packtid);
         self.lage.minne = fyllnad;
     }
     /// Flera portioner får vara på väg, annars styr linans svarstid takten.
@@ -217,8 +222,8 @@ impl Strom {
         let nu = Instant::now();
         let s = Strom(Arc::new((
             Mutex::new(Inre {
-                kalla: None, slakt: 0, klient: None, flode: Flode::ny(nu), har_bild: false, ny: false, andrad: nu,
-                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
+                kalla: None, slakt: 0, klient: None, flode: Flode::ny(nu), har_bild: false, ny: false, andrad: nu, ny_sedan: nu,
+                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, tryckt: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
                 omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, rakna: Rakna::default(),
                 sek: Sekund::default(), lage: Lage::default(),
             }),
@@ -300,9 +305,15 @@ impl Strom {
             if i.slakt == slakt {
                 i.har_bild = true;
                 i.sek.fangade += 1;
+                // Efter en sekund är det inte troligt att det är svaret.
+                if let Some(t) = i.tryckt.take().map(|t| t.elapsed()).filter(|t| t.as_millis() < 1000) {
+                    i.sek.tid(Tid::Program, t);
+                }
                 i.sek.hoppade += i.ny as u32;
-                i.ny = true;
                 i.andrad = Instant::now();
+                if !std::mem::replace(&mut i.ny, true) {
+                    i.ny_sedan = i.andrad;
+                }
                 i.ny_film = true;
                 i.slut_vid = (i.film > 0).then(|| i.andrad + Duration::from_millis(FILM_SLUT + 30));
             }
@@ -357,7 +368,9 @@ impl Strom {
             if i.slakt != slakt {
                 return;
             }
-            i.laser = None;
+            if let Some(t) = i.laser.take() {
+                i.sek.tid(Tid::Las, t.elapsed());
+            }
             i.ram = Some((Ram { b: br, h: ho, px }, foton));
         });
     }
@@ -395,17 +408,21 @@ impl Strom {
         let borjan = Instant::now();
         let (mut forsta, mut tvinga) = (true, false);
         loop {
-            let (har, kbit, film_efter) = self.med(|i| {
+            let (har, kbit, film_efter, hart) = self.med(|i| {
                 let stort = i.klient.as_ref().is_some_and(|k| k.stort);
                 let har = std::mem::take(&mut i.glom).then_some((i.minne, if stort { STORT } else { LITET }));
-                (har, i.flode.lina(), i.bild.film_efter())
+                (har, i.flode.lina(), i.bild.film_efter(), i.bild.packa_hart())
             });
             if let Some(har) = har {
                 // En ny duk är tom även om minnet finns kvar.
                 tvinga = true;
                 if har != (minne.lage(), minne.storlek()) {
-                    *minne = Rutminne::ny(har.1);
+                    *minne = Rutminne::med_packning(har.1, hart);
                 }
+            }
+            if hart != minne.hart {
+                // Färgerna byttes, så allt skickas ändå på nytt.
+                *minne = Rutminne::med_packning(minne.storlek(), hart);
             }
             minne.film_efter = film_efter;
             minne.foton.clone_from(&foton);
@@ -486,7 +503,9 @@ impl Strom {
                 if i.film > 0 && i.ny_film && !kod_kvar.is_zero() {
                     vanta = vanta.min(kod_kvar);
                 }
-                if i.film > 0 && (i.ny_film && kod_kvar.is_zero() || i.vill_nyckel) && i.laser.is_none() && i.flode.plats() {
+                // Rutorna och filmen turas om. Annars står allt utanför filmen still.
+                let rutornas = i.ny && las_kvar.is_zero() && i.last <= i.kodad && i.ram.is_none() && i.plats();
+                if i.film > 0 && !rutornas && (i.ny_film && kod_kvar.is_zero() || i.vill_nyckel) && i.laser.is_none() && i.flode.plats() {
                     self.koda(&mut i, nu);
                     continue;
                 }
@@ -507,6 +526,8 @@ impl Strom {
                 }
                 if i.ny && las_kvar.is_zero() && i.laser.is_none() && kodar.is_none() && i.ram.is_none() && i.plats() {
                     i.ny = false;
+                    let t = i.ny_sedan.elapsed();
+                    i.sek.tid(Tid::Vanta, t);
                     self.las_skarm(&mut i);
                     continue;
                 }
@@ -628,6 +649,10 @@ impl Strom {
                 let _ = k.ut.send(m.koda());
             }
         });
+    }
+    /// En tangent eller ett klick kom från klienten.
+    pub fn tryck(&self) {
+        self.0 .0.lock().unwrap().tryckt.get_or_insert_with(Instant::now);
     }
     pub fn matt(&self, prov: &[(u8, u16)]) {
         self.0 .0.lock().unwrap().sek.klient(prov);

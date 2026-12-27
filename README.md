@@ -58,11 +58,13 @@ skickas som nummer, flyttat innehåll som en kopiering, och i rutor som liknar
 något tidigare bara punkterna som skiljer. Räcker linan inte till blir det färre
 bilder i sekunden, aldrig suddigt.
 
-Text och ytor går genom zstd med en lång ordbok. Foton hittar inget i en ordbok, så
+Text och ytor går genom zstd med en lång ordbok: lätt packat normalt, eftersom det kommer
+fram fortast, och hårt när färgerna är minskade (smal lina, Snål, Grå). Foton hittar inget i en ordbok, så
 varje punkt gissas ur grannarna och bara felet skickas, rANS-kodat efter hur
 orolig omgivningen är (`protokoll/src/foto.rs`).
 
-Undantaget är film: foton som byts fyra gånger i rad går som H.264, bara i de
+Undantaget är film: foton som byts fyra gånger i rad (två i Snabb, aldrig kanten på ett
+fönster som flyttas) går som H.264, bara i de
 rutorna. När filmen stått still i 0,2 s blir de också förlustfria (`hitta_film`).
 
 En filmruta har med en `Yta`: den del där något rört sig. Videon ritas bara där, i

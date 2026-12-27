@@ -61,9 +61,19 @@ fn utfor(id: u64, s: &Strom, d: &mut dyn Dator, las: &mut impl FnMut() -> Option
             }
             Some(FranKlient::Kvitto(n, ms)) => s.kvitto(n, ms),
             Some(FranKlient::Matt(v)) => s.matt(&v),
-            Some(FranKlient::Tangent { kod, ner }) => d.tangent(kod, ner),
+            Some(FranKlient::Tangent { kod, ner }) => {
+                if ner {
+                    s.tryck();
+                }
+                d.tangent(kod, ner);
+            }
             Some(FranKlient::Mus { x, y }) => d.mus(x, y),
-            Some(FranKlient::Knapp { knapp, ner }) => d.knapp(knapp, ner),
+            Some(FranKlient::Knapp { knapp, ner }) => {
+                if ner {
+                    s.tryck();
+                }
+                d.knapp(knapp, ner);
+            }
             Some(FranKlient::Rulla { dx, dy }) => d.rulla(dx, dy),
             Some(FranKlient::SlappAllt) => d.slapp_allt(),
             Some(FranKlient::Text(t)) => d.text(&t),

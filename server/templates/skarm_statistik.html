@@ -169,7 +169,8 @@ function rita(){
   graf($('g-kvot'), [{namn:'mindre', farg:'var(--s1)', v:kvot, text:ganger}], false, true);
 
   const delar = [['Nätet, tur och retur','nat','Ping mellan webbläsaren och servern'],['Koda film','kod','Grafikkortet i servern'],['Avkoda och rita film','avkoda','I webbläsaren'],
-    ['Räkna ut rutor','rakna','I servern'],['Packa upp och måla rutor','mala','I webbläsaren'],['Rutor fram och kvitterade','rutor','Nätet och målningen tillsammans']];
+    ['Programmet svarar','program','Från att trycket når servern tills skärmen ändras'],['Väntan på tur','vanta','Från att skärmen ändras tills den börjar läsas'],['Läsa skärmen','las','Från grafikkortet i servern'],
+    ['Räkna ut rutor','rakna','I servern, med komprimeringen'],['därav komprimering','packa','I servern'],['Packa upp och måla rutor','mala','I webbläsaren'],['Rutor fram och kvitterade','rutor','Nätet och målningen tillsammans']];
   const langst = Math.max(...delar.map(x => t(x[1]) || 0), 1);
   $('steg').replaceChildren(...delar.map(([n, k, tips]) => stapel(n, (t(k) || 0) / langst, ms(t(k)), t(k) == null ? '' : `(${ms(t(k, 1))})`, false, tips)));
 

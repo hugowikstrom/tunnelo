@@ -24,8 +24,16 @@ pub enum Tid {
     Video,
     /// Från att rutorna skickas tills kvittot är tillbaka.
     Rutor,
+    /// Från att en tangent eller ett klick kom hit tills skärmen ändrades.
+    Program,
+    /// Från att skärmen ändrades tills den började läsas.
+    Vanta,
+    /// Från grafikkortet till minnet.
+    Las,
+    /// Den del av `Rakna` som är komprimering.
+    Packa,
 }
-const NAMN: [&str; 8] = ["nat", "avkoda", "mala", "svar", "kod", "rakna", "video", "rutor"];
+const NAMN: [&str; 12] = ["nat", "avkoda", "mala", "svar", "kod", "rakna", "video", "rutor", "program", "vanta", "las", "packa"];
 
 /// Tider i fack som växer med en fjärdedels oktav från 0,25 ms. Då går sekunder
 /// att slå ihop till timmar och ändå ge rätt median, på tio procent när.
@@ -65,14 +73,14 @@ pub struct Sekund {
     /// bilden visas i hos klienten, i promille.
     pub fel: [u32; 3],
     pub visas: u16,
-    tider: [Hist; 8],
+    tider: [Hist; 12],
 }
 
 impl Default for Sekund {
     fn default() -> Self {
         Sekund {
             fangade: 0, hoppade: 0, nya: 0, ra: 0, video: 0, video_byte: 0, nycklar: 0, rutmedd: 0, rut_byte: 0, rut_upp: 0,
-            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], fel: [0; 3], visas: 0, tider: [Hist([0; FACK]); 8],
+            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], fel: [0; 3], visas: 0, tider: [Hist([0; FACK]); 12],
         }
     }
 }
