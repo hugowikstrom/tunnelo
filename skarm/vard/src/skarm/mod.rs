@@ -20,6 +20,25 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// Den vid datorn vill inte visa skärmen. Då ska den inte fångas igen av sig
+/// själv, till skillnad från efter andra fel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Slut {
+    /// Slutade dela med skrivbordets egen knapp.
+    Stoppad,
+    /// Nekade, eller svarade inte på, frågan om att dela.
+    Nekad,
+}
+impl std::fmt::Display for Slut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Slut::Stoppad => "delningen stoppades vid datorn",
+            Slut::Nekad => "skrivbordets fråga om att dela skärmen fick inget ja",
+        })
+    }
+}
+impl std::error::Error for Slut {}
+
 /// Vad varje plattform måste kunna. Bor i en egen tråd.
 pub trait Fangst: Sized {
     fn ny() -> Result<Self, Fel>;
@@ -74,6 +93,7 @@ pub struct Skarm {
     urklipp: crate::urklipp::Urklipp,
     /// Hur många som vill se skärmen. Den fångas bara medan någon gör det.
     tittar: Arc<(Mutex<usize>, Condvar)>,
+    vid_slut: Arc<Mutex<Option<Box<dyn Fn(Slut) + Send>>>>,
 }
 
 /// Skärmen fångas så länge den här finns.
@@ -88,6 +108,7 @@ impl Tittar {
 impl Drop for Tittar {
     fn drop(&mut self) {
         *self.0.0.lock().unwrap() -= 1;
+        self.0.1.notify_all();
     }
 }
 /// Så länge fångas skärmen efter att den siste gått, ifall det bara var ett avbrott.
@@ -97,22 +118,33 @@ impl Skarm {
     pub fn ny() -> Self {
         let s = Strom::ny();
         let t = s.clone();
-        let sk = Skarm { urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))), s, pekare: Arc::default(), tittar: Arc::default() };
+        let sk = Skarm { urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))), s, pekare: Arc::default(), tittar: Arc::default(), vid_slut: Arc::default() };
         let t = sk.clone();
         std::thread::Builder::new().name("fangst".into()).spawn(move || {
             let mut paus = 500;
             loop {
-            drop(t.tittar.1.wait_while(t.tittar.0.lock().unwrap(), |n| *n == 0).unwrap());
-            let borjan = Instant::now();
-            if let Err(e) = t.fanga::<plattform::Fanga>() {
-                eprintln!("skärmen: {e}");
-            }
-            // Den som nekat att dela skärmen ska inte få frågan om och om igen.
-            paus = if borjan.elapsed() > Duration::from_secs(20) { 500 } else { (paus * 2).min(30_000) };
-            std::thread::sleep(Duration::from_millis(paus));
+                let vanta = |medan: fn(&mut usize) -> bool| drop(t.tittar.1.wait_while(t.tittar.0.lock().unwrap(), medan).unwrap());
+                vanta(|n| *n == 0);
+                let borjan = Instant::now();
+                if let Err(e) = t.fanga::<plattform::Fanga>() {
+                    eprintln!("skärmen: {e}");
+                    if let Some(s) = e.downcast_ref::<Slut>() {
+                        if let Some(f) = &*t.vid_slut.lock().unwrap() {
+                            f(*s);
+                        }
+                        // Fråga eller fånga inte igen förrän alla gått och någon ny kommer.
+                        vanta(|n| *n > 0);
+                    }
+                }
+                paus = if borjan.elapsed() > Duration::from_secs(20) { 500 } else { (paus * 2).min(30_000) };
+                std::thread::sleep(Duration::from_millis(paus));
             }
         }).unwrap();
         sk
+    }
+    /// Anropas när någon vid datorn slutar dela genom skrivbordet.
+    pub fn vid_slut(&self, f: impl Fn(Slut) + Send + 'static) {
+        *self.vid_slut.lock().unwrap() = Some(Box::new(f));
     }
 
     /// På Wayland frågar skrivbordet en gång om skärmen får delas. Det måste ske
@@ -192,7 +224,7 @@ impl Skarm {
 
     pub fn betjana(&self, id: u64, ratter: u8, stopp: Arc<AtomicBool>, ut: Sender<Vec<u8>>, las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
         let _tittar = Tittar::ny(&self.tittar);
-        let mut d = Vakt { d: plattform::Styr::ny()?, ratter, stopp, sk: self.clone() };
+        let mut d = Vakt { d: plattform::Styr::ny(stopp.clone())?, ratter, stopp, sk: self.clone() };
         session::betjana(id, &self.s, &mut d, ut, las)
     }
 }

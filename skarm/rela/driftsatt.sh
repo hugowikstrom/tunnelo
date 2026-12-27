@@ -14,4 +14,5 @@ systemctl --user daemon-reload
 systemctl --user enable -q tunnelo-rela
 systemctl --user restart tunnelo-rela
 sleep 1
-curl -fsS "http://127.0.0.1:8255/intern/lage?id=100000000"; echo
+# Utan Tunnelos rubrik ska svaret vara 403.
+[ "$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:8255/intern/lage?id=1&epost=x")" = 403 ] && echo "relät är uppe"

@@ -39,6 +39,8 @@ const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 const VERSION: u8 = 1;
 /// Klartext per Noise-meddelande. Taket är 65 535 med 16 byte sigill.
 const STYCKE: usize = 60_000;
+/// Ett stycke med sin byte och sitt sigill.
+pub const MAX_PAKET: usize = STYCKE + 17;
 /// Så stort får ett hopsatt meddelande bli.
 pub const MAX: usize = 33 * 1024 * 1024;
 /// Handskakningens meddelanden är alla små.
@@ -206,61 +208,58 @@ pub struct Kanal {
     pub hash: [u8; 32],
 }
 pub struct Skriv(Arc<StatelessTransportState>, u64);
-pub struct Las(Arc<StatelessTransportState>, u64);
+pub struct Las {
+    t: Arc<StatelessTransportState>,
+    nr: u64,
+    max: usize,
+    delar: Vec<u8>,
+}
 
 impl Kanal {
     fn ny(n: HandshakeState) -> Result<Self, Fel> {
         let hash = n.get_handshake_hash().try_into().map_err(trasigt)?;
         let t = Arc::new(n.into_stateless_transport_mode().map_err(trasigt)?);
-        Ok(Kanal { ut: Skriv(t.clone(), 0), in_: Las(t, 0), hash })
+        Ok(Kanal { ut: Skriv(t.clone(), 0), in_: Las { t, nr: 0, max: MAX, delar: vec![] }, hash })
     }
 }
 
 impl Skriv {
-    /// Ett meddelande blir ett paket. Stora delas i stycken; första byten i varje
-    /// säger om det kommer fler, så att relät inte kan hugga av i en skarv.
-    pub fn las_in(&mut self, m: &[u8]) -> Vec<u8> {
+    /// Stora meddelanden delas i paket om högst `MAX_PAKET`, så att relät aldrig
+    /// behöver hålla mer än så. Första byten i varje säger om det kommer fler.
+    pub fn las_in(&mut self, m: &[u8]) -> Vec<Vec<u8>> {
         let antal = m.len().div_ceil(STYCKE).max(1);
-        let mut ut = Vec::with_capacity(m.len() + antal * 19);
         let mut klar = Vec::with_capacity(STYCKE.min(m.len()) + 1);
-        for i in 0..antal {
+        (0..antal).map(|i| {
             klar.clear();
             klar.push((i + 1 < antal) as u8);
             klar.extend_from_slice(&m[i * STYCKE..((i + 1) * STYCKE).min(m.len())]);
-            let start = ut.len();
-            ut.extend_from_slice(&((klar.len() + 16) as u16).to_le_bytes());
-            ut.resize(start + 2 + klar.len() + 16, 0);
-            self.0.write_message(self.1, &klar, &mut ut[start + 2..]).expect("stycket ryms");
+            let mut ut = vec![0; klar.len() + 16];
+            self.0.write_message(self.1, &klar, &mut ut).expect("stycket ryms");
             self.1 += 1;
-        }
-        ut
+            ut
+        }).collect()
     }
 }
 
 impl Las {
-    /// Vid `Err` är kanalen förbrukad: ändrat, omspelat, borttaget eller i oordning.
-    pub fn las_upp(&mut self, mut p: &[u8]) -> Result<Vec<u8>, Fel> {
-        if p.len() > MAX {
+    /// Så stort får ett helt meddelande bli härifrån och framåt.
+    pub fn tak(&mut self, max: usize) {
+        self.max = max;
+    }
+    /// `None` medan det kommer mer. Vid `Err` är kanalen förbrukad: ändrat,
+    /// omspelat, borttaget eller i oordning.
+    pub fn las_upp(&mut self, p: &[u8]) -> Result<Option<Vec<u8>>, Fel> {
+        if p.len() < 17 || p.len() > MAX_PAKET || self.delar.len() + p.len() - 17 > self.max {
             return Err(Fel::Trasigt);
         }
-        let mut ut = Vec::with_capacity(p.len());
-        loop {
-            let (n, r) = p.split_at_checked(2).ok_or(Fel::Trasigt)?;
-            let (s, r) = r.split_at_checked(u16::from_le_bytes([n[0], n[1]]) as usize).ok_or(Fel::Trasigt)?;
-            if s.len() < 17 {
-                return Err(Fel::Trasigt);
-            }
-            let start = ut.len();
-            ut.resize(start + s.len() - 16, 0);
-            self.0.read_message(self.1, s, &mut ut[start..]).map_err(trasigt)?;
-            self.1 += 1;
-            let mer = ut.remove(start);
-            p = r;
-            match (mer, p.is_empty()) {
-                (0, true) => return Ok(ut),
-                (1, false) => {}
-                _ => return Err(Fel::Trasigt),
-            }
+        let mut klar = vec![0; p.len() - 16];
+        self.t.read_message(self.nr, p, &mut klar).map_err(trasigt)?;
+        self.nr += 1;
+        self.delar.extend_from_slice(&klar[1..]);
+        match klar[0] {
+            0 => Ok(Some(std::mem::take(&mut self.delar))),
+            1 => Ok(None),
+            _ => Err(Fel::Trasigt),
         }
     }
 }
@@ -281,6 +280,10 @@ mod prov {
         Ok((k.svar(&m)?, v))
     }
 
+    fn alla(l: &mut Las, p: &[Vec<u8>]) -> Result<Option<Vec<u8>>, Fel> {
+        p.iter().try_fold(None, |forra: Option<Vec<u8>>, p| { assert!(forra.is_none()); l.las_upp(p) })
+    }
+
     #[test]
     fn ratt_losen_ger_samma_kanal_och_fel_ger_inget() {
         let f = Losenfil::las(&Losenfil::ny("rätt häst batteri").spara()).unwrap();
@@ -288,8 +291,8 @@ mod prov {
         assert_eq!(k.hash, v.hash);
         for n in [0, 1, STYCKE - 1, STYCKE, STYCKE + 1, 300_000] {
             let m: Vec<u8> = (0..n).map(|i| (i * 7) as u8).collect();
-            assert!(v.in_.las_upp(&k.ut.las_in(&m)).unwrap() == m);
-            assert!(k.in_.las_upp(&v.ut.las_in(&m)).unwrap() == m);
+            assert!(alla(&mut v.in_, &k.ut.las_in(&m)) == Ok(Some(m.clone())));
+            assert!(alla(&mut k.in_, &v.ut.las_in(&m)) == Ok(Some(m)));
         }
         assert_eq!(koppla("123456789", Satt::Losen, "fel häst batteri", "123456789", &f).err(), Some(Fel::Losen));
         // Relät kopplar till en annan dator med samma lösenord.
@@ -325,22 +328,30 @@ mod prov {
         let f = Losenfil::ny("x");
         let ny = || koppla("1", Satt::Losen, "x", "1", &f).unwrap();
         let stor = vec![5u8; STYCKE * 2 + 9];
-        for angrepp in 0..5 {
+        for angrepp in 0..6 {
             let (mut k, mut v) = ny();
             let (a, b) = (k.ut.las_in(&stor), k.ut.las_in(b"b"));
+            assert!(a.len() == 3 && a.iter().all(|p| p.len() <= MAX_PAKET));
             let p = match angrepp {
-                0 => { let mut a = a.clone(); a[1000] ^= 1; a }         // ändrat
-                1 => b.clone(),                                          // ett borttaget
-                2 => a[..STYCKE + 19].to_vec(),                          // avhugget i skarven
-                3 => { assert!(v.in_.las_upp(&a).is_ok()); a.clone() }   // omspelat
-                _ => v.ut.las_in(b"eko"),                                // tillbaka till avsändaren
+                0 => { let mut a = a; a[0][1000] ^= 1; a }                  // ändrat
+                1 => b,                                                      // ett borttaget
+                2 => vec![a[0].clone(), a[2].clone()],                       // ett stycke borttaget
+                3 => { assert!(alla(&mut v.in_, &a).is_ok()); a }            // omspelat
+                4 => vec![a[1].clone(), a[0].clone()],                       // i oordning
+                _ => v.ut.las_in(b"eko"),                                    // tillbaka till avsändaren
             };
-            let ut = if angrepp == 4 { v.in_.las_upp(&p) } else { v.in_.las_upp(&p) };
-            assert_eq!(ut, Err(Fel::Trasigt), "angrepp {angrepp}");
+            assert_eq!(alla(&mut v.in_, &p), Err(Fel::Trasigt), "angrepp {angrepp}");
         }
+        // Avhugget blir aldrig ett helt meddelande, och taket gäller summan.
+        let (mut k, mut v) = ny();
+        let a = k.ut.las_in(&stor);
+        assert_eq!(alla(&mut v.in_, &a[..2]), Ok(None));
+        let (mut k, mut v) = ny();
+        v.in_.tak(STYCKE + 10);
+        assert_eq!(alla(&mut v.in_, &k.ut.las_in(&stor)), Err(Fel::Trasigt));
         // Förra anslutningens trafik duger inte i nästa.
         let ((mut k, _), (_, mut v)) = (ny(), ny());
-        assert_eq!(v.in_.las_upp(&k.ut.las_in(b"a")), Err(Fel::Trasigt));
+        assert_eq!(alla(&mut v.in_, &k.ut.las_in(b"a")), Err(Fel::Trasigt));
     }
 
     #[test]

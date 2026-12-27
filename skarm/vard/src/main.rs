@@ -28,8 +28,10 @@ tunnelo-vard --losen-av         slå av obevakad åtkomst
 tunnelo-vard --enheter          visa godkända och väntande enheter
 tunnelo-vard --godkann KOD      godkänn en väntande enhet
 tunnelo-vard --glom KOD         ta bort en godkänd enhet
+tunnelo-vard --pausa            koppla ner alla, och släpp inte in någon med lösenordet
+tunnelo-vard --fortsatt         låt lösenordet gälla igen
 
-Ändringarna gäller direkt för nya anslutningar.",
+Ändringarna gäller direkt, även för den som redan är ansluten.",
         "tunnelo-vard                    window with ID and one-time code
 tunnelo-vard --minimerad        the same window, minimized at start
 tunnelo-vard --bakgrund         no window, for servers
@@ -38,8 +40,10 @@ tunnelo-vard --losen-av         turn off unattended access
 tunnelo-vard --enheter          list approved and waiting devices
 tunnelo-vard --godkann CODE     approve a waiting device
 tunnelo-vard --glom CODE        remove an approved device
+tunnelo-vard --pausa            disconnect everyone, and let nobody in with the password
+tunnelo-vard --fortsatt         let the password work again
 
-Changes apply to new connections right away."));
+Changes apply right away, also to those already connected."));
 }
 
 fn main() -> Result<(), Fel> {
@@ -58,6 +62,8 @@ fn main() -> Result<(), Fel> {
             Ok(())
         }
         ["--losen-av"] => k.satt_losen(None),
+        ["--pausa"] => k.pausa(true),
+        ["--fortsatt"] => k.pausa(false),
         ["--enheter"] => {
             ui::enhetslista(&k);
             Ok(())
@@ -82,6 +88,11 @@ fn kor(k: Konfig, fonster: Option<bool>) -> Result<(), Fel> {
     if ti.titta(|i| i.konfig.har_losen()) {
         skarm.be_om_lov();
     }
+    let t2 = ti.clone();
+    skarm.vid_slut(move |s| match s {
+        skarm::Slut::Stoppad => t2.avbryt(),
+        skarm::Slut::Nekad => t2.delas_inte(),
+    });
     let nat = natet::kor(ti.clone(), skarm.clone());
     if let Some(minimerat) = fonster {
         rt.spawn(nat);

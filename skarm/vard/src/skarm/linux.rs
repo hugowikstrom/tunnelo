@@ -3,6 +3,7 @@
 use super::{wayland, x11, Fangst, Pekarform};
 use crate::Fel;
 use karna::session::Dator;
+use std::sync::{atomic::AtomicBool, Arc};
 
 fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -37,7 +38,8 @@ impl Fangst for Fanga {
 
 pub struct Styr;
 impl Styr {
-    pub fn ny() -> Result<Box<dyn Dator>, Fel> {
-        Ok(if wayland() { Box::new(wayland::Styr::default()) } else { Box::new(x11::Styr::ny()?) })
+    /// Efter `stopp` når inget mer datorn, utom att det som hålls nere släpps.
+    pub fn ny(stopp: Arc<AtomicBool>) -> Result<Box<dyn Dator>, Fel> {
+        Ok(if wayland() { Box::new(wayland::Styr::ny(stopp)) } else { Box::new(x11::Styr::ny(stopp)?) })
     }
 }

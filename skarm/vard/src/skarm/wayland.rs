@@ -2,7 +2,7 @@
 //! genom skrivbordets portal, som frågar användaren första gången. Svaret sparas
 //! som en nyckel som portalen själv kan återkalla.
 
-use super::{Fangst, Pekarform};
+use super::{Fangst, Pekarform, Slut};
 use crate::{konfig, sprak::t, Fel};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, NotifyPointerAxisOptions, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
@@ -13,9 +13,11 @@ use pipewire as pw;
 use pw::spa::{self, param::ParamType, pod::Pod};
 use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use futures_util::StreamExt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{mpsc, Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{channel, error::TrySendError, Receiver, Sender};
 
 const LOV: &str = "portal";
 
@@ -31,14 +33,30 @@ enum Vill {
     Mus(f64, f64),
     Knapp(i32, bool),
     Rulla(f64, f64),
+    /// Allt före är utfört.
+    Klar(mpsc::Sender<()>),
 }
 
+/// Med `stopp` utförs det bara så länge ingen tryckt Avbryt.
+type Post = (Option<Arc<AtomicBool>>, Vill);
+/// Så mycket får vänta på portalen. Mer bromsar klienten.
+const KO: usize = 64;
 /// Dit styrningen skickas. Byts när skärmen fångas på nytt.
-static STYR: Mutex<Option<UnboundedSender<Vill>>> = Mutex::new(None);
+static STYR: Mutex<Option<Sender<Post>>> = Mutex::new(None);
 
-fn mata(v: Vill) {
-    if let Some(s) = &*STYR.lock().unwrap() {
-        let _ = s.send(v);
+fn mata(stopp: Option<&Arc<AtomicBool>>, v: Vill) {
+    let Some(s) = STYR.lock().unwrap().clone() else { return };
+    let (borjan, mut p) = (Instant::now(), (stopp.cloned(), v));
+    loop {
+        // Svarar inte portalen får inte den som avbryter heller vänta på den.
+        if stopp.map_or(borjan.elapsed() > Duration::from_secs(1), |s| s.load(Relaxed)) {
+            return;
+        }
+        match s.try_send(p) {
+            Err(TrySendError::Full(q)) => p = q,
+            _ => return,
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -51,17 +69,62 @@ struct Oppnad {
     logisk: Option<(i32, i32)>,
 }
 
-async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: UnboundedReceiver<Vill>, matt: Arc<Mutex<(f64, f64)>>) {
-    let oppna = async {
-        let (rd, sc) = (RemoteDesktop::new().await?, Screencast::new().await?);
+/// Varför delningen tog slut, sett från portalen.
+#[derive(Clone, Copy, PartialEq)]
+enum Stangd {
+    Nej,
+    /// Portalen har stängt. Orsaken kontrolleras.
+    Kollar,
+    AvAgaren,
+    /// Till exempel för att skärmen låstes.
+    Annars,
+}
+
+/// GNOME stänger delningen när skärmen låses. Det är inte ett Avbryt.
+async fn last() -> bool {
+    let Ok(c) = ashpd::zbus::Connection::session().await else { return false };
+    for (n, v) in [("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"), ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver")] {
+        let r = tokio::time::timeout(Duration::from_secs(1), c.call_method(Some(n), v, Some(n), "GetActive", &())).await;
+        if let Ok(Ok(true)) = r.map(|r| r.and_then(|m| m.body().deserialize::<bool>())) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Portalens förbindelse delas av hela programmet och dör med miljön den skapades
+/// i. Därför en enda, som lever lika länge som programmet.
+static TRADAR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("portal").enable_all().build().expect("trådar")
+});
+
+async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: Receiver<Post>, matt: Arc<Mutex<(f64, f64)>>, stangd: Arc<Mutex<Stangd>>) {
+    let start = async {
+        let rd = RemoteDesktop::new().await?;
         let s = rd.create_session(Default::default()).await?;
+        Ok::<_, Fel>((rd, s))
+    };
+    let start = tokio::time::timeout(Duration::from_secs(15), start).await;
+    let (rd, s) = match start.unwrap_or_else(|_| Err("portalen svarar inte".into())) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = klar.send(Err(e));
+            return;
+        }
+    };
+    let oppna = async {
+        let sc = Screencast::new().await?;
         let lov = konfig::las_fil(LOV).and_then(|b| String::from_utf8(b).ok());
         let d = SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
             .set_persist_mode(PersistMode::ExplicitlyRevoked).set_restore_token(lov.as_deref());
         rd.select_devices(&s, d).await?.response()?;
         let pekare = if sc.available_cursor_modes().await?.contains(CursorMode::METADATA) { CursorMode::METADATA } else { CursorMode::HIDDEN };
         sc.select_sources(&s, SelectSourcesOptions::default().set_cursor_mode(pekare).set_sources(SourceType::MONITOR).set_multiple(false)).await?.response()?;
-        let r = rd.start(&s, None, Default::default()).await?.response()?;
+        // Ett nej, eller en ruta som stängdes, är också ett svar.
+        let r = rd.start(&s, None, Default::default()).await?.response().map_err(|e| match e {
+            ashpd::Error::Response(_) => Fel::from(Slut::Nekad),
+            e => e.into(),
+        })?;
         // Nyckeln gäller en gång. Varje start ger en ny.
         if !r.devices().contains(DeviceType::KEYBOARD | DeviceType::POINTER) {
             // Spara inte svaret: då kommer frågan igen nästa gång.
@@ -73,25 +136,41 @@ async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: UnboundedReceiver
         }
         let st = r.streams().first().ok_or("ingen skärm valdes")?;
         let o = Oppnad { fd: sc.open_pipe_wire_remote(&s, Default::default()).await?, nod: st.pipe_wire_node_id(), logisk: st.size() };
-        Ok::<_, Fel>((rd, s, o))
+        Ok::<_, Fel>((o, s.receive_closed().await?))
     };
-    match oppna.await {
+    // Den som väntar ger upp efter en stund. Då ska frågan bort från skärmen.
+    let svar = tokio::time::timeout(SVARSTID, oppna).await.unwrap_or_else(|_| Err(Slut::Nekad.into()));
+    match svar {
         Err(e) => {
             let _ = klar.send(Err(e));
         }
-        Ok((rd, s, o)) => {
+        Ok((o, stangs)) => {
             let (nod, logisk) = (o.nod, o.logisk);
             if klar.send(Ok(o)).is_ok() {
-                styr(&rd, &s, nod, logisk, &matt, vill).await;
+                let mut stangs = std::pin::pin!(stangs);
+                tokio::select! {
+                    _ = styr(&rd, &s, nod, logisk, &matt, vill) => {}
+                    _ = stangs.next() => {
+                        *stangd.lock().unwrap() = Stangd::Kollar;
+                        // Låset hinner efter.
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                        let v = if last().await { Stangd::Annars } else { Stangd::AvAgaren };
+                        *stangd.lock().unwrap() = v;
+                    }
+                }
             }
-            let _ = s.close().await; // skrivbordets egen markering om delning släcks
         }
     }
+    let _ = s.close().await; // skrivbordets egen markering om delning släcks
 }
 
-async fn styr(rd: &RemoteDesktop, s: &Session<RemoteDesktop>, nod: u32, logisk: Option<(i32, i32)>, matt: &Mutex<(f64, f64)>, mut vill: UnboundedReceiver<Vill>) {
+async fn styr(rd: &RemoteDesktop, s: &Session<RemoteDesktop>, nod: u32, logisk: Option<(i32, i32)>, matt: &Mutex<(f64, f64)>, mut vill: Receiver<Post>) {
     let lage = |ner| if ner { KeyState::Pressed } else { KeyState::Released };
-    while let Some(v) = vill.recv().await {
+    while let Some((stopp, v)) = vill.recv().await {
+        // Efter Avbryt töms kön utan att något når datorn, utom det som släpper.
+        if stopp.is_some_and(|s| s.load(Relaxed)) {
+            continue;
+        }
         let r = match v {
             Vill::Tangent(k, ner) => rd.notify_keyboard_keycode(s, k, lage(ner), Default::default()).await,
             Vill::Vila => {
@@ -105,6 +184,10 @@ async fn styr(rd: &RemoteDesktop, s: &Session<RemoteDesktop>, nod: u32, logisk: 
                 rd.notify_pointer_motion_absolute(s, nod, x * sx, y * sy, Default::default()).await
             }
             Vill::Knapp(k, ner) => rd.notify_pointer_button(s, k, lage(ner), Default::default()).await,
+            Vill::Klar(k) => {
+                let _ = k.send(());
+                Ok(())
+            }
             Vill::Rulla(x, y) => rd.notify_pointer_axis(s, x, y, NotifyPointerAxisOptions::default()).await,
         };
         if let Err(e) = r {
@@ -133,22 +216,36 @@ pub struct Fanga {
     sedd: u64,
     stopp: pw::channel::Sender<()>,
     trad: Option<std::thread::JoinHandle<()>>,
+    stangd: Arc<Mutex<Stangd>>,
+}
+impl Fanga {
+    /// Strömmen och portalen säger till var för sig: vänta in dem.
+    fn varfor(&self, e: String) -> Fel {
+        let borjan = Instant::now();
+        loop {
+            match *self.stangd.lock().unwrap() {
+                Stangd::AvAgaren => return Slut::Stoppad.into(),
+                Stangd::Annars => return e.into(),
+                Stangd::Nej if borjan.elapsed() > Duration::from_millis(500) => return e.into(),
+                Stangd::Kollar if borjan.elapsed() > Duration::from_secs(5) => return e.into(),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Fangst for Fanga {
     fn ny() -> Result<Self, Fel> {
         let (klar, oppnad) = mpsc::channel();
-        let (till, vill) = unbounded_channel();
+        let (till, vill) = channel(KO);
+        let stangd = Arc::new(Mutex::new(Stangd::Nej));
+        let st = stangd.clone();
         let punkter = Arc::new(Mutex::new((1.0, 1.0)));
         let p = punkter.clone();
-        std::thread::Builder::new().name("portal".into()).spawn(move || {
-            match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt.block_on(portal(klar, vill, p)),
-                Err(e) => eprintln!("portalen: {e}"),
-            }
-        })?;
+        TRADAR.spawn(portal(klar, vill, p, st));
         // Användaren kan behöva svara på frågan om att dela skärmen.
-        let o = oppnad.recv_timeout(Duration::from_secs(120)).map_err(|_| "ingen svarade på skrivbordets fråga om att dela skärmen")??;
+        let o = oppnad.recv().map_err(|_| "portalen svarar inte")??;
         let bild = Arc::new(Mutex::new(Bild::default()));
         let (stopp, stoppad) = pw::channel::channel();
         let b = bild.clone();
@@ -156,7 +253,7 @@ impl Fangst for Fanga {
             let r = strom(o, stoppad, b.clone());
             b.lock().unwrap().slut = Some(r.err().map_or("skärmdelningen avslutades".into(), |e| e.to_string()));
         })?;
-        let mut f = Fanga { bild, matt: (0, 0), ut: vec![], sedd: 0, stopp, trad: Some(trad) };
+        let mut f = Fanga { bild, matt: (0, 0), ut: vec![], sedd: 0, stopp, trad: Some(trad), stangd };
         for _ in 0..500 {
             std::thread::sleep(Duration::from_millis(10));
             let i = f.bild.lock().unwrap();
@@ -179,8 +276,10 @@ impl Fangst for Fanga {
     }
     fn andrad(&mut self) -> Result<bool, Fel> {
         let i = self.bild.lock().unwrap();
-        if let Some(e) = &i.slut {
-            return Err(e.clone().into());
+        if i.slut.is_some() || *self.stangd.lock().unwrap() != Stangd::Nej {
+            let e = i.slut.clone().unwrap_or("delningen stängdes".into());
+            drop(i);
+            return Err(self.varfor(e));
         }
         if (i.b, i.h) != self.matt {
             return Err("skärmen bytte storlek".into());
@@ -213,6 +312,8 @@ fn pod(o: spa::pod::Object) -> Result<Vec<u8>, Fel> {
     Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(vec![]), &spa::pod::Value::Object(o)).map_err(|e| format!("{e:?}"))?.0.into_inner())
 }
 
+/// Så länge får frågan om att dela skärmen stå obesvarad.
+const SVARSTID: Duration = Duration::from_secs(120);
 const ANDRUM: Duration = Duration::from_millis(20);
 /// Pekare upp till så här många punkter. Mutter kräver 384.
 const PEKARE: i32 = 1024;
@@ -373,17 +474,26 @@ unsafe fn las_pekare(b: *const spa::sys::spa_buffer) -> Option<Pekarform> {
 
 // --- Styrningen ---------------------------------------------------------------
 
-#[derive(Default)]
 pub struct Styr {
+    stopp: Arc<AtomicBool>,
     tangenter: BTreeSet<i32>,
     knappar: BTreeSet<i32>,
+}
+
+impl Styr {
+    pub fn ny(stopp: Arc<AtomicBool>) -> Self {
+        Styr { stopp, tangenter: BTreeSet::new(), knappar: BTreeSet::new() }
+    }
+    fn mata(&self, v: Vill) {
+        mata(Some(&self.stopp), v);
+    }
 }
 
 impl Dator for Styr {
     fn tangent(&mut self, kod: u16, ner: bool) {
         let k = kod as i32;
         if ner { self.tangenter.insert(k); } else { self.tangenter.remove(&k); }
-        mata(Vill::Tangent(k, ner));
+        self.mata(Vill::Tangent(k, ner));
     }
     fn text(&mut self, t: &str) {
         let doda = sys_locale::get_locale().is_some_and(|l| ["sv", "nb", "nn", "no", "da", "fi"].contains(&&l[..l.len().min(2)]));
@@ -391,37 +501,41 @@ impl Dator for Styr {
             // Ett sammansatt tecken kan gå om det som skrevs strax före.
             let ihop = tecken::sammansatt(&syms);
             if ihop {
-                mata(Vill::Vila);
+                self.mata(Vill::Vila);
             }
             for k in syms {
-                mata(Vill::Keysym(k as i32, true));
-                mata(Vill::Keysym(k as i32, false));
+                self.mata(Vill::Keysym(k as i32, true));
+                self.mata(Vill::Keysym(k as i32, false));
             }
             if ihop {
-                mata(Vill::Vila);
+                self.mata(Vill::Vila);
             }
         }
     }
     fn mus(&mut self, x: u16, y: u16) {
-        mata(Vill::Mus(x as f64, y as f64));
+        self.mata(Vill::Mus(x as f64, y as f64));
     }
     fn knapp(&mut self, knapp: u8, ner: bool) {
         // Webbläsarens numrering → evdevs BTN_*.
         let Some(&k) = [0x110, 0x112, 0x111, 0x113, 0x114].get(knapp as usize) else { return };
         if ner { self.knappar.insert(k); } else { self.knappar.remove(&k); }
-        mata(Vill::Knapp(k, ner));
+        self.mata(Vill::Knapp(k, ner));
     }
     fn rulla(&mut self, dx: f32, dy: f32) {
-        mata(Vill::Rulla(dx.clamp(-500., 500.) as f64, dy.clamp(-500., 500.) as f64));
+        self.mata(Vill::Rulla(dx.clamp(-500., 500.) as f64, dy.clamp(-500., 500.) as f64));
     }
     fn slapp_allt(&mut self) {
-        std::mem::take(&mut self.tangenter).into_iter().for_each(|k| mata(Vill::Tangent(k, false)));
-        std::mem::take(&mut self.knappar).into_iter().for_each(|k| mata(Vill::Knapp(k, false)));
+        std::mem::take(&mut self.tangenter).into_iter().for_each(|k| mata(None, Vill::Tangent(k, false)));
+        std::mem::take(&mut self.knappar).into_iter().for_each(|k| mata(None, Vill::Knapp(k, false)));
     }
     fn urklipp(&mut self, _: String) {}
 }
 impl Drop for Styr {
     fn drop(&mut self) {
         self.slapp_allt();
+        // Den som avbryter ska veta att det är över när det ser ut så.
+        let (klar, over) = mpsc::channel();
+        mata(None, Vill::Klar(klar));
+        let _ = over.recv_timeout(Duration::from_secs(1));
     }
 }

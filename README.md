@@ -179,11 +179,16 @@ dator (skarm/vard) ──WSS ut──▶ relä (skarm/rela) ◀──WSS ut─�
 - **`skarm/rela`**: `./rela/driftsatt.sh` bygger och startar `tunnelo-rela` (systemd --user, 127.0.0.1:8255) och skapar
   `server/rela.key` om den saknas. Utan den filen är hela funktionen dold i portalen.
   Caddy ska bara skicka `/rela/vard`, `/rela/klient` och `/rela/data/*` dit, aldrig `/intern/*`.
+  `/intern/*` kräver dessutom en rubrik som bara webappen kan göra. Paketen är högst 64 kB, så minnet är begränsat.
+  Datorn berättar vilka konton den släppt in: bara de får se om den är igång, och främlingar får högst tre av dess platser.
 - **`skarm/vard`**: programmet på datorn. X11, och Wayland via skrivbordets portal. `tunnelo-vard --help` visar kommandona.
 - **`skarm/paket/bygg-linux.sh`**: bygger `.deb` och en fristående fil till `server/static/vard` (inte i Git). De hämtas på `/vard`.
 
 Två sätt att komma in: **engångskod** där någon vid datorn trycker Godkänn, eller **lösenord och godkänd enhet** när ingen
-är där. Avbryt i värdens fönster stoppar allt direkt. Urklippet delas först när man slår på det för just den datorn.
+är där. Avbryt i värdens fönster stoppar allt direkt och **pausar lösenordet** tills någon vid datorn släpper på igen
+(eller kör `tunnelo-vard --fortsatt`), annars vore klienten tillbaka på en halv sekund. GNOMEs egen knapp för att sluta
+dela räknas som Avbryt, men inte att skärmen låses. `--glom`, `--losen-av` och `--pausa` bryter även pågående anslutningar.
+Urklippet delas först när man slår på det för just den datorn.
 
 Kvarvarande risk: i webbläsaren kommer klienten från servern. Den som tar över servern kan byta ut sidan.
 

@@ -1910,25 +1910,36 @@ def rela_biljett(nyckel, dator, epost):
     return (data + b"." + b64(hmac.new(nyckel, data, hashlib.sha256).digest())).decode()
 
 
-def rela_lage(idn):
-    """Vilka datorer är anslutna till relät? id -> bool. Tomt om relät är nere."""
+def _rela_fraga(vag, metod="GET", **fraga):
+    """Fråga relät. Rubriken visar att det är Tunnelo och inte en webbsida."""
+    nyckel = rela_nyckel() or b""
+    b = base64.urlsafe_b64encode(hmac.new(nyckel, b"intern", hashlib.sha256).digest())
+    r = urllib.request.Request(f"{RELA_URL}/intern/{vag}?" + urllib.parse.urlencode(fraga), method=metod,
+                               headers={"X-Tunnelo-Rela": b.rstrip(b"=").decode()})
+    with urllib.request.urlopen(r, timeout=2) as svar:
+        return svar.read()
+
+
+def rela_lage(idn, epost):
+    """Är datorerna igång? id -> bool, bara för dem som släppt in kontot.
+
+    None om relät inte svarar.
+    """
     idn = [i for i in idn if re.fullmatch(r"[0-9]{9}", i)]
     if not idn:
         return {}
     try:
-        with urllib.request.urlopen(f"{RELA_URL}/intern/lage?id={','.join(idn)}", timeout=2) as r:
-            return json.load(r)
+        return json.loads(_rela_fraga("lage", id=",".join(idn), epost=epost))
     except (OSError, ValueError):
-        return {}
+        return None
 
 
 def rela_stang(epost):
     """Kontot är borttaget: stäng dess pågående anslutningar."""
     if not rela_nyckel():
         return
-    url = f"{RELA_URL}/intern/stang?" + urllib.parse.urlencode({"epost": epost})
     try:
-        urllib.request.urlopen(urllib.request.Request(url, method="POST"), timeout=2).close()
+        _rela_fraga("stang", "POST", epost=epost)
     except OSError as e:
         app.logger.warning("tunnelo: relät svarar inte: %s", e)
 
@@ -2107,9 +2118,11 @@ def anslutningar_lage():
 
     with ThreadPoolExecutor(16) as pool:
         ut = dict(pool.map(lage, mina))
-    uppe = rela_lage([str(c.get("host")) for c in fjarr])
+    uppe = rela_lage([str(c.get("host")) for c in fjarr], epost)
     for c in fjarr:
-        ut[_idfor(c)] = {"svarar": bool(uppe.get(str(c.get("host")))), "kand": True, "oppna": 0}
+        # None: datorn har aldrig släppt in kontot, så läget lämnas inte ut.
+        svarar = False if uppe is None else uppe.get(str(c.get("host")))
+        ut[_idfor(c)] = {"svarar": svarar, "kand": True, "oppna": 0}
     if ar_admin():
         try:
             with socket.socket(socket.AF_UNIX) as s:

@@ -74,9 +74,9 @@ impl App {
             }
             let m = match &mut *self.fjarr.borrow_mut() {
                 Some(f) => f.las_in(&m.koda()),
-                None => Some(m.koda()),
+                None => vec![m.koda()],
             };
-            if let Some(m) = m {
+            for m in m {
                 let _ = ws.send_with_u8_array(&m);
             }
         }
@@ -113,6 +113,7 @@ impl App {
             Ok(Skarm(m)) if m.is_empty() => self.ta_emot(b),
             Ok(Skarm(m)) => self.ta_emot(&m),
             Ok(Skicka(m)) => self.skicka_ra(&m),
+            Ok(Inget) => self.senast_hord.set(nu()),
             Ok(Signera) => self.beratta("signera", ""),
             Ok(Vantar) => self.beratta("vantar", ""),
             Ok(Nekad) => self.beratta("nekad", ""),
@@ -581,10 +582,8 @@ impl Skarm {
         self.0.fjarr.borrow().as_ref().map_or(vec![], |f| f.att_signera())
     }
     pub fn enhet(&self, nyckel: Vec<u8>, signatur: Vec<u8>, namn: &str) {
-        let m = self.0.fjarr.borrow_mut().as_mut().and_then(|f| f.enhet(&nyckel, &signatur, namn));
-        if let Some(m) = m {
-            self.0.skicka_ra(&m);
-        }
+        let m = self.0.fjarr.borrow_mut().as_mut().map_or(vec![], |f| f.enhet(&nyckel, &signatur, namn));
+        m.iter().for_each(|m| self.0.skicka_ra(m));
     }
 
     fn oppna(&self, url: &str, onskad: (u16, u16, u16), fjarr: Option<fjarr::Fjarr>) -> Result<(), JsValue> {

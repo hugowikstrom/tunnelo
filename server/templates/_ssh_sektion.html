@@ -279,7 +279,7 @@
     const l = lageFor(c);
     const [klass, text] = !l ? ['', T('Kontrollerar…', 'Checking…')]
       : l.oppna ? ['ok', T('Öppen nu', 'Open now') + (l.oppna > 1 ? ` (${l.oppna})` : '')]
-      : arFjarr(c) ? (l.svarar ? ['ok', T('Ansluten', 'Online')] : ['nere', T('Inte igång', 'Offline')])
+      : arFjarr(c) ? (l.svarar === null ? ['', T('Läget syns när du varit inne en gång', 'Status shows after your first connection')] : l.svarar ? ['ok', T('Ansluten', 'Online')] : ['nere', T('Inte igång', 'Offline')])
       : !l.svarar ? ['nere', T('Svarar inte', 'Not responding')]
       : !l.kand ? ['okand', T('Ny server, inte godkänd än', 'New server, not approved yet')]
       : ['ok', T('Svarar', 'Online') + (l.ms > 1 ? ` · ${l.ms} ms` : '')];

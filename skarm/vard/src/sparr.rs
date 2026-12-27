@@ -64,9 +64,53 @@ impl Sparr {
     }
 }
 
+/// Enheter som inte är godkända. Varje konto har sin spärr, så att en främling
+/// inte stänger ute ägarens nya telefon. Relät kan hitta på konton: därför
+/// finns också ett tak för alla tillsammans.
+#[derive(Default)]
+pub struct Framlingar {
+    konton: HashMap<String, (Sparr, Option<Instant>)>,
+    timme: Option<(Instant, u32)>,
+}
+const PER_TIMME: u32 = 100;
+const TIMME: Duration = Duration::from_secs(3600);
+
+impl Framlingar {
+    pub fn forsok(&mut self, nu: Instant, konto: &str) -> bool {
+        self.konton.retain(|_, (_, sist)| sist.is_none_or(|t| nu - t < 24 * TIMME));
+        let t = self.timme.get_or_insert((nu, 0));
+        if nu - t.0 >= TIMME {
+            *t = (nu, 0);
+        }
+        if t.1 >= PER_TIMME {
+            return false;
+        }
+        let (s, sist) = self.konton.entry(konto.into()).or_default();
+        let ja = s.forsok(nu);
+        *sist = Some(nu);
+        t.1 += ja as u32;
+        ja
+    }
+    pub fn ratt(&mut self, konto: &str) {
+        self.konton.remove(konto);
+    }
+}
+
 #[cfg(test)]
 mod prov {
     use super::*;
+
+    #[test]
+    fn framlingar_stanger_inte_ute_varandra() {
+        let (t, mut f) = (Instant::now(), Framlingar::default());
+        while f.forsok(t, "ond") {}
+        assert!(f.forsok(t, "god"));
+        f.ratt("god");
+        // Påhittade konton hjälper inte den som gissar.
+        let n = (0..5000).filter(|n| f.forsok(t, &format!("k{n}"))).count();
+        assert!(n < PER_TIMME as usize && f.konton.len() <= PER_TIMME as usize + 1);
+        assert!(f.forsok(t + TIMME, "god"));
+    }
 
     #[test]
     fn koden_tar_slut_och_gar_ut() {

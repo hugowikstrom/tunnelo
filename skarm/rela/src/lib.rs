@@ -27,10 +27,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::timeout;
 
-/// Från datorn: samma tak som `sakerhet::MAX`, plus sigillen.
-const MAX_RAM: usize = 34 * 1024 * 1024;
-/// Från den som styr: som mest ett urklipp.
-const MAX_KLIENT: usize = 1100 * 1024;
+/// Datorerna delar det de skickar i paket som ryms här (`sakerhet::MAX_PAKET`).
+/// Relät håller som mest ett åt varje håll per koppling.
+const MAX_RAM: usize = 64 * 1024;
+/// Så länge får en mottagare vänta med att läsa.
+const SANDNING: Duration = Duration::from_secs(30);
 const HANDSKAKNING: Duration = Duration::from_secs(10);
 /// Så länge får värden på sig att ringa upp.
 const UPPRINGNING: Duration = Duration::from_secs(15);
@@ -44,10 +45,20 @@ const MAX_VARDAR_PER_IP: usize = 20;
 const MAX_REGISTRERADE: usize = 20_000;
 /// En dator som ingen anslutit till glöms efter så här många sekunder.
 const GLOMS: u64 = 30 * 86400;
-const MAX_PER_VARD: usize = 4;
+const MAX_PER_VARD: usize = 8;
+/// Och så många av platserna får konton ta som aldrig släppts in där.
+const MAX_OKANDA: usize = 3;
+/// Ett konto totalt, oavsett dator.
+const MAX_PER_KONTO: usize = 6;
+/// Så många insläppta konton minns vi per dator.
+const MAX_KANDA: usize = 50;
+/// En oanvänd dator som varit borta så här många sekunder kan få ge plats.
+const BORTA: u64 = 86400;
 /// Ett konto får inte ta alla platser hos en dator.
 const MAX_PER_VARD_OCH_KONTO: usize = 2;
 const MAX_KOPPLINGAR: usize = 100;
+/// Så länge gäller en biljett från Tunnelo, i sekunder.
+const BILJETT: u64 = 60;
 const MINUT: Duration = Duration::from_secs(60);
 const TIMME: Duration = Duration::from_secs(3600);
 
@@ -71,14 +82,21 @@ struct Vard {
 struct Dator {
     id: String,
     sedd: u64,
-    /// Har någon anslutit hit?
+    /// Har datorn släppt in någon?
     anvand: bool,
+    /// Konton som datorn släppt in, se `Rela::marke`.
+    #[serde(default)]
+    kanda: Vec<String>,
 }
 
 /// En klient som är på väg in eller inne.
 struct Koppling {
     id: String,
     epost: String,
+    /// Den hemliga adressen som datorn ringde upp på.
+    token: String,
+    /// Datorn har sagt att den släppt in klienten, nu eller en annan gång.
+    kand: bool,
     stang: Arc<Notify>,
 }
 
@@ -98,6 +116,8 @@ struct Inre {
     /// Nyckel → (fönstret tar slut, antal).
     takt: HashMap<String, (Instant, u32)>,
     kopplingar: HashMap<u64, Koppling>,
+    /// Borttagna konton → biljetter som gått ut till och med då gäller inte.
+    stangda: HashMap<String, u64>,
     nr: u64,
 }
 
@@ -123,6 +143,17 @@ pub struct Biljett {
     pub epost: String,
     pub ut: u64,
     pub nr: String,
+}
+
+fn sigill(nyckel: &[u8], vad: &[u8]) -> Vec<u8> {
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(nyckel).expect("alla längder duger");
+    m.update(vad);
+    m.finalize().into_bytes().to_vec()
+}
+/// Det Tunnelo visar upp för `/intern/*`. Porten är lokal, men det är också
+/// webbläsare och andra användare på servern.
+pub fn internt(nyckel: &[u8]) -> String {
+    B64.encode(sigill(nyckel, b"intern"))
 }
 
 /// `base64(json).base64(hmac)`, som webapp.py gör dem.
@@ -193,7 +224,7 @@ impl Rela {
         });
         if register.len() >= MAX_REGISTRERADE {
             // Den oanvända som varit borta längst får ge plats.
-            let aldst = register.iter().filter(|(_, d)| !d.anvand && !vardar.contains_key(&d.id)).min_by_key(|(_, d)| d.sedd).map(|(k, _)| k.clone());
+            let aldst = register.iter().filter(|(_, d)| !d.anvand && d.sedd + BORTA < nu() && !vardar.contains_key(&d.id)).min_by_key(|(_, d)| d.sedd).map(|(k, _)| k.clone());
             let d = aldst.and_then(|k| register.remove(&k)).ok_or("registret är fullt")?;
             idn.remove(&d.id);
         }
@@ -203,7 +234,7 @@ impl Rela {
                 break id;
             }
         };
-        register.insert(nyckel.into(), Dator { id: id.clone(), sedd: nu(), anvand: false });
+        register.insert(nyckel.into(), Dator { id: id.clone(), sedd: nu(), anvand: false, kanda: vec![] });
         if let Err(e) = self.spara(&i) {
             eprintln!("registret: {e}");
             i.register.remove(nyckel);
@@ -213,11 +244,25 @@ impl Rela {
         Ok(id)
     }
 
-    /// Någon har kommit fram till datorn. Härefter glöms den inte.
-    fn anvand(&self, id: &str) {
+    /// Så känns ett konto igen i registret, utan att adressen står där.
+    fn marke(&self, id: &str, epost: &str) -> String {
+        B64.encode(&sigill(&self.inst.nyckel, format!("kand|{id}|{epost}").as_bytes())[..12])
+    }
+
+    /// Datorn säger att den släppt in klienten med `token`. Härefter glöms den
+    /// inte, och kontot konkurrerar inte om platserna med främlingar.
+    fn inslappt(&self, id: &str, token: &str) {
         let mut i = self.inre.lock().unwrap();
-        let Some(d) = i.register.values_mut().find(|d| d.id == id && !d.anvand) else { return };
+        let Some(k) = i.kopplingar.values_mut().find(|k| k.id == id && k.token == token) else { return };
+        k.kand = true;
+        let m = self.marke(id, &k.epost);
+        let Some(d) = i.register.values_mut().find(|d| d.id == id) else { return };
+        if d.kanda.contains(&m) {
+            return;
+        }
         d.anvand = true;
+        d.kanda.insert(0, m);
+        d.kanda.truncate(MAX_KANDA);
         if let Err(e) = self.spara(&i) {
             eprintln!("registret: {e}");
         }
@@ -315,7 +360,7 @@ async fn styrkanal(r: Rel, mut s: WebSocket, ip: String) -> Result<(), axum::Err
     };
     let (till, mut ko) = mpsc::channel(8);
     let Some(nr) = r.ny_vard(&id, &ip, till) else { return stang(&mut s, "för många datorer just nu").await };
-    let ut = tjana(&mut s, &id, &mut ko).await;
+    let ut = tjana(&r, &mut s, &id, &mut ko).await;
     let mut i = r.inre.lock().unwrap();
     if i.vardar.get(&id).is_some_and(|v| v.nr == nr) {
         i.vardar.remove(&id);
@@ -323,33 +368,49 @@ async fn styrkanal(r: Rel, mut s: WebSocket, ip: String) -> Result<(), axum::Err
     ut
 }
 
-async fn tjana(s: &mut WebSocket, id: &str, ko: &mut mpsc::Receiver<String>) -> Result<(), axum::Error> {
-    s.send(Message::text(serde_json::json!({"id": id}).to_string())).await?;
+async fn skicka(s: &mut WebSocket, m: Message) -> Result<(), axum::Error> {
+    timeout(HANDSKAKNING, s.send(m)).await.map_err(axum::Error::new)?
+}
+
+#[derive(Deserialize)]
+struct Inslappt {
+    klar: String,
+}
+
+async fn tjana(r: &Rela, s: &mut WebSocket, id: &str, ko: &mut mpsc::Receiver<String>) -> Result<(), axum::Error> {
+    skicka(s, Message::text(serde_json::json!({"id": id}).to_string())).await?;
     let mut puls = tokio::time::interval(PULS);
     let mut hord = Instant::now();
     loop {
         tokio::select! {
             m = ko.recv() => match m {
-                Some(m) => s.send(Message::text(m)).await?,
+                Some(m) => skicka(s, Message::text(m)).await?,
                 None => return stang(s, "ersatt av en ny anslutning").await,
             },
             m = s.recv() => match m {
                 Some(Ok(Message::Close(_))) | None => return Ok(()),
-                Some(Ok(_)) => hord = Instant::now(),
+                Some(Ok(m)) => {
+                    hord = Instant::now();
+                    if let Message::Text(t) = m {
+                        if let Ok(k) = serde_json::from_str::<Inslappt>(&t) {
+                            r.inslappt(id, &k.klar);
+                        }
+                    }
+                }
                 Some(Err(e)) => return Err(e),
             },
             _ = puls.tick() => {
                 if hord.elapsed() > TYST {
                     return Ok(());
                 }
-                s.send(Message::Ping(Default::default())).await?;
+                skicka(s, Message::Ping(Default::default())).await?;
             }
         }
     }
 }
 
 async fn stang(s: &mut WebSocket, varfor: &'static str) -> Result<(), axum::Error> {
-    s.send(Message::Close(Some(CloseFrame { code: 4000, reason: varfor.into() }))).await
+    skicka(s, Message::Close(Some(CloseFrame { code: 4000, reason: varfor.into() }))).await
 }
 
 /// Värden ringer upp för en viss klient. Token är hemlig och gäller en gång.
@@ -392,7 +453,7 @@ async fn klient(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Fraga>, ws: 
     if finns && !r.far(format!("till {} {}", b.id, b.epost), 12, MINUT) {
         return nej(StatusCode::TOO_MANY_REQUESTS, "för många försök, vänta en minut");
     }
-    villkor(ws, MAX_KLIENT).on_upgrade(move |s| koppla(r, b, s))
+    villkor(ws, MAX_RAM).on_upgrade(move |s| koppla(r, b, s))
 }
 
 /// Platsen lämnas tillbaka även om något går fel på vägen.
@@ -412,13 +473,20 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
         let mut i = r.inre.lock().unwrap();
         let hos = i.kopplingar.values().filter(|k| k.id == b.id).count();
         let mina = i.kopplingar.values().filter(|k| k.id == b.id && k.epost == b.epost).count();
+        let kontots = i.kopplingar.values().filter(|k| k.epost == b.epost).count();
+        let okanda = i.kopplingar.values().filter(|k| k.id == b.id && !k.kand).count();
+        let marke = r.marke(&b.id, &b.epost);
+        let kand = i.register.values().any(|d| d.id == b.id && d.kanda.contains(&marke));
+        let fullt = i.kopplingar.len() >= MAX_KOPPLINGAR || kontots >= MAX_PER_KONTO || hos >= MAX_PER_VARD
+            || mina >= MAX_PER_VARD_OCH_KONTO || (!kand && okanda >= MAX_OKANDA);
         match i.vardar.get(&b.id).map(|v| v.till.clone()) {
+            _ if i.stangda.get(&b.epost).is_some_and(|t| b.ut <= *t) => Err("nekad"),
             None => Err("offline"),
-            Some(_) if i.kopplingar.len() >= MAX_KOPPLINGAR || hos >= MAX_PER_VARD || mina >= MAX_PER_VARD_OCH_KONTO => Err("upptagen"),
+            Some(_) if fullt => Err("upptagen"),
             Some(t) => {
                 i.nr += 1;
                 let nr = i.nr;
-                i.kopplingar.insert(nr, Koppling { id: b.id.clone(), epost: b.epost.clone(), stang: stangd.clone() });
+                i.kopplingar.insert(nr, Koppling { id: b.id.clone(), epost: b.epost.clone(), token: hemlig.clone(), kand, stang: stangd.clone() });
                 i.vantar.insert(hemlig.clone(), Vantar { plats });
                 Ok((t, nr))
             }
@@ -441,7 +509,6 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
         let _ = stang(&mut s, "offline").await;
         return;
     };
-    r.anvand(&b.id);
     tokio::select! {
         _ = ihop(s, vard) => {}
         _ = stangd.notified() => {} // kontot är borttaget
@@ -453,10 +520,10 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
 /// minnet.
 async fn ihop(a: WebSocket, b: WebSocket) {
     let ((mut au, mut ai), (mut bu, mut bi)) = (a.split(), b.split());
-    async fn pump(fran: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin), till: &mut (impl SinkExt<Message> + Unpin)) {
+    async fn pump(fran: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin), till: &mut (impl SinkExt<Message, Error = axum::Error> + Unpin)) {
         while let Ok(Some(Ok(m))) = timeout(Duration::from_secs(180), fran.next()).await {
             match m {
-                Message::Binary(_) => if till.send(m).await.is_err() { return },
+                Message::Binary(_) => if !matches!(timeout(SANDNING, till.send(m)).await, Ok(Ok(()))) { return },
                 Message::Close(_) => return,
                 // Pulsen svarar axum på själv, och text hör inte hemma här.
                 _ => {}
@@ -478,18 +545,38 @@ async fn ihop(a: WebSocket, b: WebSocket) {
 #[derive(Deserialize)]
 struct Idn {
     id: String,
+    epost: String,
 }
-async fn lage(State(r): State<Rel>, Query(f): Query<Idn>) -> Json<HashMap<String, bool>> {
+fn fran_tunnelo(r: &Rela, h: &HeaderMap) -> bool {
+    let visat = h.get("x-tunnelo-rela").and_then(|v| B64.decode(v.as_bytes()).ok()).unwrap_or_default();
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(&r.inst.nyckel).expect("alla längder duger");
+    m.update(b"intern");
+    m.verify_slice(&visat).is_ok()
+}
+/// Är datorerna igång? Svarar bara om dem där kontot släppts in, annars vore
+/// det ett sätt att leta fram andras.
+async fn lage(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Idn>) -> Response {
+    if !fran_tunnelo(&r, &h) {
+        return nej(StatusCode::FORBIDDEN, "bara Tunnelo");
+    }
     let i = r.inre.lock().unwrap();
-    Json(f.id.split(',').take(200).map(|id| (id.to_owned(), i.vardar.contains_key(id))).collect())
+    let fragade: HashSet<&str> = f.id.split(',').take(200).collect();
+    let mina = i.register.values().filter(|d| fragade.contains(d.id.as_str()) && d.kanda.contains(&r.marke(&d.id, &f.epost)));
+    Json(mina.map(|d| (d.id.clone(), i.vardar.contains_key(&d.id))).collect::<HashMap<_, _>>()).into_response()
 }
 
 #[derive(Deserialize)]
 struct Konto {
     epost: String,
 }
-/// Kontot är borttaget: stäng det som pågår.
-async fn stang_konto(State(r): State<Rel>, Query(f): Query<Konto>) -> StatusCode {
-    r.inre.lock().unwrap().kopplingar.values().filter(|k| k.epost == f.epost).for_each(|k| k.stang.notify_one());
+/// Kontot är borttaget: stäng det som pågår, och biljetter som redan delats ut.
+async fn stang_konto(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Konto>) -> StatusCode {
+    if !fran_tunnelo(&r, &h) {
+        return StatusCode::FORBIDDEN;
+    }
+    let (mut i, nu) = (r.inre.lock().unwrap(), nu());
+    i.stangda.retain(|_, t| *t > nu);
+    i.stangda.insert(f.epost.clone(), nu + BILJETT);
+    i.kopplingar.values().filter(|k| k.epost == f.epost).for_each(|k| k.stang.notify_one());
     StatusCode::NO_CONTENT
 }

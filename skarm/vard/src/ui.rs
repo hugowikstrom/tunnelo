@@ -93,12 +93,12 @@ impl eframe::App for Fonster {
 impl Fonster {
     /// Alltid synligt medan någon ser skärmen.
     fn aktiva(&self, ctx: &egui::Context) {
-        let a = self.ti.titta(|i| i.aktiva.iter().map(|a| (a.nr, a.namn.clone(), a.epost.clone(), a.sedan.elapsed().as_secs() / 60)).collect::<Vec<_>>());
+        let a = self.ti.titta(|i| i.aktiva.iter().map(|a| (a.namn.clone(), a.epost.clone(), a.sedan.elapsed().as_secs() / 60)).collect::<Vec<_>>());
         if a.is_empty() {
             return;
         }
         egui::TopBottomPanel::top("aktiva").frame(egui::Frame::new().fill(ROD).inner_margin(10.0)).show(ctx, |ui| {
-            for (nr, namn, epost, min) in a {
+            for (namn, epost, min) in a {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(t("Din skärm visas och kan styras", "Your screen is shared and can be controlled")).strong().color(Color32::WHITE));
@@ -106,7 +106,7 @@ impl Fonster {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(RichText::new(t("Avbryt", "Stop")).strong()).clicked() {
-                            self.ti.titta(|i| i.aktiva.iter().filter(|a| a.nr == nr).for_each(|a| { let _ = a.stang.send(true); }));
+                            self.ti.avbryt();
                         }
                     });
                 });
@@ -119,6 +119,13 @@ impl Fonster {
             ui.label(RichText::new(v).strong().color(ROD));
             if ui.button(t("Jag har kontrollerat", "I have checked")).clicked() {
                 self.ti.med(|i| i.varning = None);
+            }
+            ui.separator();
+        }
+        if self.ti.titta(|i| i.pausad() && i.konfig.har_losen() && i.aktiva.is_empty()) {
+            ui.label(RichText::new(t("Pausad. Ingen kommer in med lösenordet förrän du släpper på igen.", "Paused. Nobody gets in with the password until you allow it again.")).strong().color(ROD));
+            if ui.button(t("Släpp på igen", "Allow again")).clicked() {
+                self.fel = self.ti.slapp_pa().err().map(|e| e.to_string());
             }
             ui.separator();
         }
@@ -179,8 +186,9 @@ impl Fonster {
         ui.horizontal_wrapped(|ui| {
             if ui.button(if har { t("Skapa nytt lösenord", "Create new password") } else { t("Slå på med ett starkt lösenord", "Turn on with a strong password") }).clicked() {
                 let l = losen::nytt_losen();
-                self.satt(Some(&l));
-                self.nytt = Some(l);
+                if self.satt(Some(&l)) {
+                    self.nytt = Some(l);
+                }
             }
             if har && ui.button(t("Slå av", "Turn off")).clicked() {
                 self.satt(None);
@@ -208,14 +216,15 @@ impl Fonster {
         }
     }
 
-    fn satt(&mut self, l: Option<&str>) {
-        self.fel = self.ti.med(|i| i.konfig.satt_losen(l)).err().map(|e| e.to_string());
-        if l.is_some() {
+    fn satt(&mut self, l: Option<&str>) -> bool {
+        self.fel = self.ti.satt_losen(l).err().map(|e| e.to_string());
+        if l.is_some() && self.fel.is_none() {
             self.skarm.be_om_lov();
         }
+        self.fel.is_none()
     }
 
-    fn enheter(&self, ui: &mut egui::Ui) {
+    fn enheter(&mut self, ui: &mut egui::Ui) {
         let e = self.ti.titta(|i| i.konfig.enheter.clone());
         ui.label(RichText::new(t("Godkända enheter", "Approved devices")).strong());
         if e.is_empty() {
@@ -228,7 +237,7 @@ impl Fonster {
                     ui.label(RichText::new(&g.fingeravtryck).small().weak().monospace());
                 });
                 if ui.button(t("Ta bort", "Remove")).clicked() {
-                    self.ti.glom_enhet(&g);
+                    self.fel = self.ti.glom_enhet(&g).err().map(|e| e.to_string());
                 }
             });
         }

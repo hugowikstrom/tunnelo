@@ -21,6 +21,8 @@ pub enum Lage {
 #[derive(Debug, PartialEq)]
 pub enum Nytt {
     Skicka(Vec<u8>),
+    /// Mer kommer.
+    Inget,
     /// Sidan ska signera `att_signera` och anropa `enhet`.
     Signera,
     Vantar,
@@ -48,14 +50,14 @@ impl Fjarr {
                 (Lage::Sedan(k), Nytt::Skicka(m))
             }
             Lage::Sedan(k) => (Lage::Enhet(k.svar(b)?), Nytt::Signera),
-            Lage::Enhet(mut k) => match Besked::avkoda(&k.in_.las_upp(b)?).ok_or(Fel::Trasigt)? {
+            Lage::Enhet(mut k) => match Besked::avkoda(&k.in_.las_upp(b)?.ok_or(Fel::Trasigt)?).ok_or(Fel::Trasigt)? {
                 Besked::Vantar => (Lage::Enhet(k), Nytt::Vantar),
                 Besked::Nekad => (Lage::Slut, Nytt::Nekad),
                 Besked::Valkommen { ratt, namn } => (Lage::Oppen(k), Nytt::Valkommen { ratt, namn }),
             },
             Lage::Oppen(mut k) => {
                 let m = k.in_.las_upp(b)?;
-                (Lage::Oppen(k), Nytt::Skarm(m))
+                (Lage::Oppen(k), m.map_or(Nytt::Inget, Nytt::Skarm))
             }
         };
         self.0 = ny;
@@ -68,18 +70,20 @@ impl Fjarr {
             _ => vec![],
         }
     }
-    pub fn enhet(&mut self, nyckel: &[u8], signatur: &[u8], namn: &str) -> Option<Vec<u8>> {
+    pub fn enhet(&mut self, nyckel: &[u8], signatur: &[u8], namn: &str) -> Vec<Vec<u8>> {
         if let Lage::Start(..) = &self.0 {
-            let Lage::Start(k, m, _, Some(_)) = std::mem::replace(&mut self.0, Lage::Slut) else { return None };
+            let Lage::Start(k, m, _, Some(_)) = std::mem::replace(&mut self.0, Lage::Slut) else { return vec![] };
             self.0 = Lage::Forst(k);
-            return Some(koda_forst(nyckel, signatur, &m));
+            return vec![koda_forst(nyckel, signatur, &m)];
         }
-        let Lage::Enhet(k) = &mut self.0 else { return None };
-        Some(k.ut.las_in(&Enhet::koda(nyckel, signatur, namn)))
+        let Lage::Enhet(k) = &mut self.0 else { return vec![] };
+        k.ut.las_in(&Enhet::koda(nyckel, signatur, namn))
     }
     /// Inget går ut förrän datorn sagt välkommen.
-    pub fn las_in(&mut self, m: &[u8]) -> Option<Vec<u8>> {
-        let Lage::Oppen(k) = &mut self.0 else { return None };
-        (m.len() <= MAX_FRAN_KLIENT).then(|| k.ut.las_in(m))
+    pub fn las_in(&mut self, m: &[u8]) -> Vec<Vec<u8>> {
+        match &mut self.0 {
+            Lage::Oppen(k) if m.len() <= MAX_FRAN_KLIENT => k.ut.las_in(m),
+            _ => vec![],
+        }
     }
 }

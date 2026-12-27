@@ -6,6 +6,7 @@ use crate::Fel;
 use karna::session::Dator;
 use std::collections::BTreeSet;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
@@ -137,12 +138,13 @@ pub struct Styr {
     /// En tangent utan tecken, som lånas till det layouten saknar.
     ledig: Option<u8>,
     per: u8,
+    stopp: Arc<AtomicBool>,
 }
 /// Klienten räknar 10 för ett hack på hjulet, som Mutter.
 const KLICK: f32 = 10.0;
 
 impl Styr {
-    pub fn ny() -> Result<Self, Fel> {
+    pub fn ny(stopp: Arc<AtomicBool>) -> Result<Self, Fel> {
         let (c, nr) = x11rb::connect(None)?;
         let rot = c.setup().roots[nr].root;
         c.xtest_get_version(2, 2)?.reply().map_err(|_| "X-servern saknar XTEST")?;
@@ -150,7 +152,7 @@ impl Styr {
         let k = c.get_keyboard_mapping(min, max - min + 1)?.reply()?;
         let per = k.keysyms_per_keycode;
         let ledig = k.keysyms.chunks(per as usize).rposition(|k| k.iter().all(|s| *s == 0)).map(|n| min + n as u8);
-        Ok(Styr { c, rot, nere: BTreeSet::new(), rull: (0.0, 0.0), ledig, per })
+        Ok(Styr { c, rot, nere: BTreeSet::new(), rull: (0.0, 0.0), ledig, per, stopp })
     }
     fn mata(&self, typ: u8, vad: u8, x: i16, y: i16) {
         let _ = self.c.xtest_fake_input(typ, vad, 0, self.rot, x, y, 0);
@@ -194,6 +196,9 @@ impl Dator for Styr {
     }
     fn text(&mut self, t: &str) {
         for c in t.chars() {
+            if self.stopp.load(Relaxed) {
+                break;
+            }
             if let Err(e) = self.tecken(c) {
                 eprintln!("tecken: {e}");
                 break;
@@ -231,6 +236,9 @@ impl Dator for Styr {
         for (typ, vad) in std::mem::take(&mut self.nere) {
             self.mata(typ + 1, vad, 0, 0);
         }
+        // Vänta in servern. Stängs förbindelsen med olästa händelser kvar kastar
+        // den det sista vi skickade, och tangenten blir hängande.
+        let _ = self.c.get_input_focus().map(|r| r.reply());
     }
     fn urklipp(&mut self, _: String) {}
 }

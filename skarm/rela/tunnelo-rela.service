@@ -10,7 +10,7 @@ Environment=TUNNELO_RELA_URSPRUNG=https://tunnelo.nattviken.com
 ExecStart=%h/.local/lib/tunnelo/tunnelo-rela
 Restart=always
 RestartSec=2
-MemoryMax=768M
+MemoryMax=256M
 TasksMax=64
 LimitNOFILE=8192
 NoNewPrivileges=true

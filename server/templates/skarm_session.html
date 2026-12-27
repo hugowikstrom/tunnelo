@@ -383,6 +383,9 @@ const BESKED = {
   'Skrivbordet kräver administratör.':'The desktop requires an administrator.',
   'Skrivbordstjänsten svarar inte.':'The desktop service is not responding.',
   'Tunnelo har uppdaterats. Ladda om sidan.':'Tunnelo has been updated. Reload the page.',
+  'Anslutningen avbröts vid datorn.':'The connection was stopped at the computer.',
+  'Enheten får inte längre ansluta till datorn.':'This device may no longer connect to the computer.',
+  'Skärmen delades inte. Någon vid datorn måste godkänna det.':'The screen was not shared. Someone at the computer has to allow it.',
   'Skrivbordet öppnades i ett annat fönster.':'The desktop was opened in another window.',
 };
 const oversatt = (t) => t && T(t, BESKED[t] || t);
@@ -492,6 +495,7 @@ function fjarrHandelse(vad, text){
   else if(vad === 'fjarrfel') fragaIn(text === 'Losen' ? (kod ? T('Koden stämmer inte. Kontrollera att den inte bytts.', 'The code is wrong. Check that it has not changed.') : T('Lösenordet stämmer inte.', 'The password is wrong.'))
     : text === 'Version' ? T('Tunnelo Värd på datorn behöver uppdateras.', 'Tunnelo Host on the computer needs to be updated.')
     : T('Anslutningen var skadad och stängdes.', 'The connection was damaged and was closed.'));
+  else if(vad === 'hejdad'){ mikAv(); fragaIn(oversatt(text)); }
   else if(vad === 'bruten'){
     skarm.koppla_ner();
     if(inne && !kod){ ansluten = false; igen(); return true; }      // samma lösenord en gång till
@@ -500,7 +504,7 @@ function fjarrHandelse(vad, text){
       : text === 'offline' ? T('Datorn är inte igång, eller kör inte Tunnelo Värd.', 'The computer is off, or is not running Tunnelo Host.')
       : text === 'upptagen' ? T('Datorn är upptagen. Försök om en stund.', 'The computer is busy. Try again in a while.')
       : kod ? T('Datorn tog inte emot koden. Den kan ha gått ut.', 'The computer did not accept the code. It may have expired.')
-      : T('Datorn tog inte emot. Efter flera försök får man vänta en stund.', 'The computer did not accept. After several attempts you have to wait.'));
+      : T('Datorn tog inte emot. Någon där kan ha pausat lösenordet. Efter flera försök får man också vänta en stund.', 'The computer did not accept. Someone there may have paused the password. After several attempts you also have to wait.'));
   }
   else return false;
   return true;

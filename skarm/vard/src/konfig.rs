@@ -30,6 +30,9 @@ pub struct Konfig {
     /// Enheter som bett om att få komma in medan ingen kunde svara.
     #[serde(default)]
     pub vantar: Vec<Godkand>,
+    /// Någon vid datorn tryckte Avbryt. Lösenordet gäller inte förrän de släppt på igen.
+    #[serde(default)]
+    pub pausad: bool,
     #[serde(default)]
     pub server: Option<String>,
     #[serde(skip)]
@@ -83,12 +86,15 @@ impl Konfig {
         #[cfg(unix)]
         std::fs::set_permissions(kat, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let fil = kat.join("vard.json");
+        // Två program som startar samtidigt första gången ska få samma nyckel.
+        let las = std::fs::File::create(fil.with_extension("las"))?;
+        las.lock()?;
         match std::fs::read(&fil) {
             // En trasig fil ska synas, inte tyst ge datorn en ny identitet.
             Ok(b) => Ok(Konfig { fil, ..serde_json::from_slice(&b)? }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let nyckel = B64.encode(SigningKey::generate(&mut rand::rngs::OsRng).to_bytes());
-                let k = Konfig { nyckel, losen: None, enheter: vec![], vantar: vec![], server: None, fil };
+                let k = Konfig { nyckel, losen: None, enheter: vec![], vantar: vec![], pausad: false, server: None, fil };
                 k.spara()?;
                 Ok(k)
             }
@@ -110,8 +116,15 @@ impl Konfig {
         let las = std::fs::File::create(self.fil.with_extension("las"))?;
         las.lock()?;
         self.las_om()?;
-        f(self);
-        self.spara()
+        // Går det inte att spara ska inte heller det som visas ändras.
+        let mut ny = self.clone();
+        f(&mut ny);
+        ny.spara()?;
+        *self = ny;
+        Ok(())
+    }
+    pub fn pausa(&mut self, pausad: bool) -> Result<(), Fel> {
+        self.andra(|k| k.pausad = pausad)
     }
     /// Det som avgör vem som kommer in. Byts det under en anslutning ska ägaren veta.
     pub fn atkomst(&self) -> (Option<String>, Vec<String>) {
@@ -141,7 +154,10 @@ impl Konfig {
     /// enheter glöms: de har inget värde utan lösenordet.
     pub fn satt_losen(&mut self, l: Option<&str>) -> Result<(), Fel> {
         let ny = l.map(|l| B64.encode(Losenfil::ny(l).spara()));
-        self.andra(|k| k.losen = ny)
+        self.andra(|k| {
+            k.pausad &= ny.is_none();
+            k.losen = ny;
+        })
     }
     pub fn har_losen(&self) -> bool {
         self.losen.is_some()
@@ -170,6 +186,15 @@ mod prov {
     use super::*;
 
     #[test]
+    fn samtidig_forsta_start_ger_en_nyckel() {
+        let k = std::env::temp_dir().join(format!("vard-start-{}", std::process::id()));
+        let t: Vec<_> = (0..8).map(|_| { let k = k.clone(); std::thread::spawn(move || Konfig::ur(&k).unwrap().nyckel().unwrap().to_bytes()) }).collect();
+        let n: std::collections::HashSet<_> = t.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(n.len(), 1);
+        std::fs::remove_dir_all(k).unwrap();
+    }
+
+    #[test]
     fn sparas_skyddat_och_utan_losenordet() {
         let k = std::env::temp_dir().join(format!("vard-prov-{}", std::process::id()));
         let mut a = Konfig::ur(&k).unwrap();
@@ -190,6 +215,22 @@ mod prov {
         a.lagg_i_vantan(g("ny")).unwrap();
         let c = Konfig::ur(&k).unwrap();
         assert!(!a.har_losen() && !c.har_losen() && c.enheter.is_empty() && c.vantar.len() == 1);
+        // Ett nytt lösenord är ett nytt ja.
+        a.pausa(true).unwrap();
+        a.satt_losen(None).unwrap();
+        assert!(a.pausad);
+        a.satt_losen(Some("röd cykel under bron")).unwrap();
+        assert!(!a.pausad);
+        // Det som inte gick att spara får inte se ut att gälla.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&k, PermissionsExt::from_mode(0o500)).unwrap();
+            if std::fs::write(k.join("prov"), "").is_err() {
+                assert!(a.satt_losen(None).is_err() && a.har_losen());
+            }
+            std::fs::set_permissions(&k, PermissionsExt::from_mode(0o700)).unwrap();
+        }
         std::fs::write(k.join("vard.json"), "{").unwrap();
         assert!(Konfig::ur(&k).is_err());
         std::fs::remove_dir_all(k).unwrap();

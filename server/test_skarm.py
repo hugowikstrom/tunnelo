@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HAR = Path(__file__).parent
 
@@ -208,7 +209,13 @@ class SkarmTests(unittest.TestCase):
             self.assertNotIn(b"anslut_fjarr", self.klient("a@x.se", True).get("/skarm/session").data)
             self.w.RELA_URL = "http://127.0.0.1:1"   # relät är nere
             a.post("/anslutningar/spara", json={"anslutning": {"klient": "fjarr", "host": "123456789", "user": "fjarr", "port": "22"}})
-            self.assertEqual(a.get("/anslutningar/lage").json["lage"]["fjarr@123456789:22"]["svarar"], False)
+            lage = lambda: a.get("/anslutningar/lage").json["lage"]["fjarr@123456789:22"]["svarar"]
+            self.assertIs(lage(), False)
+            with mock.patch.object(self.w, "_rela_fraga", return_value=b"{}") as f:
+                self.assertIs(lage(), None)   # aldrig insläppt: relät lämnar inte ut läget
+                self.assertEqual(f.call_args.kwargs, {"id": "123456789", "epost": "b@x.se"})
+                f.return_value = b'{"123456789": true}'
+                self.assertIs(lage(), True)
         finally:
             os.unlink(self.w.RELA_NYCKEL_FIL)
 
