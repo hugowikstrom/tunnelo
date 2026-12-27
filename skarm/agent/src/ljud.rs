@@ -1,7 +1,7 @@
 //! Skrivbordets ljud som Opus. Körs bara medan klienten bett om det.
 
 use crate::mutter::Fel;
-use crate::strom::Strom;
+use karna::strom::Strom;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks};

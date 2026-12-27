@@ -1,0 +1,11 @@
+[package]
+name = "karna"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+protokoll = { path = "../protokoll" }
+zstd = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+png = "0.18"

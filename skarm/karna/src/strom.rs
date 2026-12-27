@@ -1,7 +1,7 @@
-//! Skärmfångst och kodning.
+//! Vad som skickas av skärmen, och när.
 //!
-//! Fångsten levererar skärmbilder som pekare till GPU-minne, och bara den
-//! senaste sparas. En egen tråd (`pumpa`) för den vidare när linan har plats.
+//! Plattformen (`Kalla`) säger till när skärmen ändrats, och bara den senaste
+//! bilden sparas. En egen tråd (`pumpa`) för den vidare när linan har plats.
 //! Därför kan sista bilden före en stillastående skärm aldrig gå förlorad, och
 //! överhoppade bilder kostar ingenting.
 //!
@@ -13,14 +13,10 @@
 use crate::bildlage::Bildlage;
 use crate::farg;
 use crate::flode::Flode;
-use crate::mutter::{Fel, Mutter};
+use crate::Fel;
 use crate::rutor::{foton_i_band, Rutminne, Svar, FILM_SLUT};
 use crate::statistik::{self, Lage, Logg, Sekund, Tid};
 use protokoll::rutor::{Ram, LITET, RUTA, STORT};
-use gstreamer as gst;
-use gstreamer::prelude::*;
-use gstreamer_video::prelude::*;
-use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
 use protokoll::{TillKlient, Val};
 use std::collections::VecDeque;
 use std::sync::{mpsc::Sender, Arc, Condvar, Mutex};
@@ -62,21 +58,26 @@ pub struct Klient {
     pub stort: bool,
 }
 
-struct Ror {
-    p: gst::Pipeline,
-    kod_in: AppSrc,
-    kodare: gst::Element,
-    still_in: AppSrc,
-    matt: (u16, u16),
+/// Skärmen så som plattformen når den. Anropas med låset taget: svara aldrig
+/// direkt, utan från en annan tråd.
+pub trait Kalla: Send + Sync {
+    fn matt(&self) -> (u16, u16);
+    /// Hämta den senaste skärmbilden. Svaret kommer i `Strom::ram_klar`.
+    fn las(&self) -> bool;
+    /// Koda den senaste skärmbilden som H.264. Svaret kommer i `Strom::video_klar`.
+    fn koda(&self, nyckel: bool);
+    /// I kbit/s.
+    fn bithastighet(&self, kbit: u32);
 }
 
 struct Inre {
-    ror: Option<Ror>,
-    /// Räknas upp vid varje ombyggnad: sena svar från ett rivet rör känns igen.
+    kalla: Option<Arc<dyn Kalla>>,
+    /// Räknas upp vid varje byte av källa: sena svar från en gammal känns igen.
     slakt: u32,
     klient: Option<Klient>,
     flode: Flode,
-    senast: Option<gst::Sample>,
+    /// Källan har lämnat minst en bild.
+    har_bild: bool,
     ny: bool,
     andrad: Instant,
     bild: Bildlage,
@@ -116,7 +117,6 @@ struct Inre {
     /// Omritningen är begärd; kontrollsumman ska räknas därefter.
     facit_vid: Option<Instant>,
     vill_facit: bool,
-    pts: u64,
     rakna: Rakna,
     sek: Sekund,
     lage: Lage,
@@ -134,7 +134,7 @@ pub struct Rakna {
 impl Inre {
     /// Färgerna ändrades: allt som syns ska skickas på nytt.
     fn nya_farger(&mut self) {
-        self.ny = self.senast.is_some();
+        self.ny = self.har_bild;
         self.klar = false;
         self.beratta_farger();
     }
@@ -144,8 +144,8 @@ impl Inre {
         }
     }
     fn satt_kbit(&self) {
-        if let Some(r) = &self.ror {
-            r.kodare.set_property("bitrate", self.flode.kbit.min(self.bild.tak()));
+        if let Some(k) = &self.kalla {
+            k.bithastighet(self.flode.kbit.min(self.bild.tak()));
         }
     }
     fn linan_mattes(&mut self) {
@@ -156,7 +156,7 @@ impl Inre {
     /// En ny skärmbild går iväg.
     fn ny_bild(&mut self) {
         self.sek.nya += 1;
-        let (b, h) = self.ror.as_ref().map_or((0, 0), |r| r.matt);
+        let (b, h) = self.kalla.as_ref().map_or((0, 0), |k| k.matt());
         self.sek.ra += b as u64 * h as u64 * 3;
     }
     /// `forsta`: meddelandet är bildens första, så de orörda är inte räknade.
@@ -209,25 +209,6 @@ impl Takt {
     }
 }
 
-/// De GPU-format som både Mutter och bildomvandlaren klarar. Fångsten slutar i
-/// en appsink, som inte har några egna krav, och då vet PipeWire inte vad den
-/// ska välja. Listan frågas ur drivrutinen eftersom den beror på grafikkortet.
-fn fangstformat(b: u16, h: u16) -> Result<gst::Caps, Fel> {
-    let mall = gst::ElementFactory::make("vapostproc").build()?.static_pad("sink").ok_or("sink")?.pad_template_caps();
-    let mut ut = gst::Caps::new_empty();
-    for (st, egenskaper) in mall.iter_with_features().filter(|(_, e)| e.contains("memory:DMABuf")) {
-        let mut st = st.to_owned();
-        st.set("width", b as i32);
-        st.set("height", h as i32);
-        st.set("max-framerate", gst::Fraction::new(60, 1));
-        ut.get_mut().unwrap().append_structure_full(st, Some(egenskaper.to_owned()));
-    }
-    if ut.is_empty() {
-        return Err("grafikkortet tar inte emot DMABuf".into());
-    }
-    Ok(ut)
-}
-
 #[derive(Clone)]
 pub struct Strom(Arc<(Mutex<Inre>, Condvar)>);
 
@@ -236,9 +217,9 @@ impl Strom {
         let nu = Instant::now();
         let s = Strom(Arc::new((
             Mutex::new(Inre {
-                ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu,
+                kalla: None, slakt: 0, klient: None, flode: Flode::ny(nu), har_bild: false, ny: false, andrad: nu,
                 bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
-                omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
+                omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, rakna: Rakna::default(),
                 sek: Sekund::default(), lage: Lage::default(),
             }),
             Condvar::new(),
@@ -269,7 +250,7 @@ impl Strom {
                 if tysta % 10 != 0 {
                     continue;
                 }
-                let matt = i.ror.as_ref().map_or((0, 0), |r| r.matt);
+                let matt = i.kalla.as_ref().map_or((0, 0), |k| k.matt());
                 (std::mem::take(&mut i.sek), Lage { matt, kbit: i.flode.kbit, lina: i.flode.lina(), bild: [i.bild.val() as u8, i.bild.farger() as u8], ..i.lage })
             };
             if let Err(e) = logg.skriv(&s, &l) {
@@ -284,157 +265,73 @@ impl Strom {
         r
     }
 
-    /// Ställer in skärmens storlek. Mutter tar storleken från mottagaren, och
-    /// ett byte under gång får fångsten att stanna, så röret byggs om.
-    pub fn storlek(&self, m: &Mutter, bredd: u16, hojd: u16) -> Result<(), Fel> {
-        // Jämna tal för 4:2:0, och inom kodarens gränser.
-        let matt = (bredd.clamp(320, 4096) & !1, hojd.clamp(240, 4096) & !1);
-        if self.med(|i| i.ror.as_ref().is_some_and(|r| r.matt == matt)) {
-            return Ok(());
-        }
-        let gammal = self.med(|i| {
+    /// Tar bort källan inför ett byte, och ger numret som nästa ska svara med.
+    pub fn riv(&self) -> (Option<Arc<dyn Kalla>>, u32) {
+        self.med(|i| {
             i.slakt += 1;
-            i.senast = None;
+            i.har_bild = false;
             i.ny = false;
             i.i_kodaren.clear();
             (i.klar, i.laser, i.ram, i.film) = (false, None, None, 0);
-            i.ror.take()
-        });
-        if let Some(r) = gammal {
-            r.p.set_state(gst::State::Null)?;
-        }
-        let slakt = self.med(|i| i.slakt);
-        let ror = self.bygg(m.nod, matt, slakt)?;
-        ror.p.set_state(gst::State::Playing)?;
+            (i.kalla.take(), i.slakt)
+        })
+    }
+    pub fn kallans_matt(&self) -> Option<(u16, u16)> {
+        self.med(|i| i.kalla.as_ref().map(|k| k.matt()))
+    }
+    pub fn galler(&self, slakt: u32) -> bool {
+        self.med(|i| i.slakt == slakt)
+    }
+    pub fn satt_kalla(&self, k: Arc<dyn Kalla>) {
         self.med(|i| {
+            let (bredd, hojd) = k.matt();
             i.vill_nyckel = true;
             if let Some(k) = &i.klient {
-                let _ = k.ut.send(TillKlient::Strom { bredd: matt.0, hojd: matt.1 }.koda());
+                let _ = k.ut.send(TillKlient::Strom { bredd, hojd }.koda());
             }
-            i.ror = Some(ror);
+            i.kalla = Some(k);
             i.satt_kbit();
         });
-        Ok(())
     }
 
-    fn bygg(&self, nod: u32, (b, h): (u16, u16), slakt: u32) -> Result<Ror, Fel> {
-        // colorimetry (omfång:matris:kurva:primärfärger): kurvan 4 är samma
-        // gamma 2,2 som Mutter lämnar. Med "bt709" räknar grafikkortet om
-        // ljusstyrkan, och allt mörkt blir märkbart ljusare.
-        // vbr och min-qp: med cbr fyller kodaren ut till full bithastighet med
-        // nollor. Vid 22 blev text i filmrutorna märkbart mjuk.
-        // Fler referensbilder sparar några procent men fördubblar kodtiden.
-        // async=false: annars väntar hela röret på att varje utgång fått sin
-        // första bild, och stillbilden får ingen förrän långt senare.
-        let p = gst::parse::launch(&format!(
-            "pipewiresrc path={nod} do-timestamp=true ! \
-             capsfilter name=form ! \
-             appsink name=fangst sync=false async=false max-buffers=1 drop=true \
-             appsrc name=kod format=time is-live=true max-buffers=2 ! vapostproc ! \
-             video/x-raw(memory:VAMemory),format=NV12,colorimetry=2:3:4:1 ! \
-             vah264enc name=kodare target-usage=6 b-frames=0 ref-frames=1 rate-control=vbr target-percentage=90 min-qp=17 key-int-max=1024 cpb-size=2000 ! \
-             video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=ut sync=false async=false \
-             appsrc name=still format=time is-live=true max-buffers=1 ! vapostproc ! video/x-raw,format=RGBx,colorimetry=1:1:4:1 ! \
-             appsink name=still_ut sync=false async=false max-buffers=1 drop=true"
-        ))?
-        .downcast::<gst::Pipeline>()
-        .map_err(|_| "inte en pipeline")?;
-        fn hitta<T: IsA<gst::Element>>(p: &gst::Pipeline, n: &str) -> Result<T, Fel> {
-            p.by_name(n).and_then(|e| e.downcast::<T>().ok()).ok_or_else(|| format!("{n} saknas").into())
-        }
-        hitta::<gst::Element>(&p, "form")?.set_property("caps", fangstformat(b, h)?);
-        let s = self.clone();
-        hitta::<AppSink>(&p, "fangst")?.set_callbacks(
-            AppSinkCallbacks::builder()
-                .new_sample(move |a| {
-                    let b = a.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    s.med(|i| {
-                        if i.slakt == slakt {
-                            i.senast = Some(b);
-                            i.sek.fangade += 1;
-                            i.sek.hoppade += i.ny as u32;
-                            i.ny = true;
-                            i.andrad = Instant::now();
-                            i.ny_film = true;
-                            i.slut_vid = (i.film > 0).then(|| i.andrad + Duration::from_millis(FILM_SLUT + 30));
-                        }
-                    });
-                    Ok(gst::FlowSuccess::Ok)
-                })
-                .build(),
-        );
-        let s = self.clone();
-        hitta::<AppSink>(&p, "ut")?.set_callbacks(
-            AppSinkCallbacks::builder()
-                .new_sample(move |a| {
-                    let b = a.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    let buf = b.buffer().ok_or(gst::FlowError::Error)?;
-                    let data = buf.map_readable().map_err(|_| gst::FlowError::Error)?.to_vec();
-                    let nyckel = !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
-                    s.med(|i| {
-                        if i.slakt != slakt {
-                            return;
-                        }
-                        let Some((nr, borjan)) = i.i_kodaren.pop_front() else { return };
-                        i.sek.tid(Tid::Kod, borjan.elapsed());
-                        i.sek.video += 1;
-                        i.sek.video_byte += data.len() as u64;
-                        i.sek.nycklar += nyckel as u32;
-                        i.flode.kodad(data.len());
-                        i.rakna.bilder += 1;
-                        i.rakna.byte += data.len() as u64;
-                        if let Some(k) = &i.klient {
-                            let _ = k.ut.send(TillKlient::Bild { nyckel, nr, data }.koda());
-                        }
-                    });
-                    Ok(gst::FlowSuccess::Ok)
-                })
-                .build(),
-        );
-        let s = self.clone();
-        hitta::<AppSink>(&p, "still_ut")?.set_callbacks(
-            AppSinkCallbacks::builder()
-                .new_sample(move |a| {
-                    let b = a.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    if let Err(e) = s.still_klar(&b, slakt) {
-                        eprintln!("stillbild: {e}");
-                    }
-                    Ok(gst::FlowSuccess::Ok)
-                })
-                .build(),
-        );
-        // En trasig GPU-kontext eller ett försvunnet PipeWire läker inte av
-        // sig självt. Börja om från början i en ny process.
-        let s = self.clone();
-        let buss = p.bus().ok_or("buss saknas")?;
-        std::thread::spawn(move || {
-            for m in buss.iter_timed(gst::ClockTime::NONE) {
-                match m.view() {
-                    gst::MessageView::Error(e) => {
-                        if s.med(|i| i.slakt == slakt) {
-                            eprintln!("GStreamer: {} ({:?})", e.error(), e.debug());
-                            std::process::exit(1);
-                        }
-                        return;
-                    }
-                    gst::MessageView::StateChanged(t)
-                        if t.current() == gst::State::Null || s.med(|i| i.slakt != slakt) =>
-                    {
-                        return;
-                    }
-                    _ => {}
-                }
+    /// Källan har en ny skärmbild.
+    pub fn ny_bild(&self, slakt: u32) {
+        self.med(|i| {
+            if i.slakt == slakt {
+                i.har_bild = true;
+                i.sek.fangade += 1;
+                i.sek.hoppade += i.ny as u32;
+                i.ny = true;
+                i.andrad = Instant::now();
+                i.ny_film = true;
+                i.slut_vid = (i.film > 0).then(|| i.andrad + Duration::from_millis(FILM_SLUT + 30));
             }
         });
-        Ok(Ror { kod_in: hitta(&p, "kod")?, kodare: hitta(&p, "kodare")?, still_in: hitta(&p, "still")?, p, matt: (b, h) })
     }
 
-    fn still_klar(&self, b: &gst::Sample, slakt: u32) -> Result<(), Fel> {
-        let info = gstreamer_video::VideoInfo::from_caps(b.caps().ok_or("caps")?)?;
-        let buf = b.buffer().ok_or("buffert")?;
-        let ram = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buf, &info)?;
-        let (br, ho, steg) = (info.width() as usize, info.height() as usize, ram.plane_stride()[0] as usize);
-        let data = ram.plane_data(0)?;
+    /// En kodad bild, som svar på `Kalla::koda` och i samma ordning.
+    pub fn video_klar(&self, slakt: u32, nyckel: bool, data: Vec<u8>) {
+        self.med(|i| {
+            if i.slakt != slakt {
+                return;
+            }
+            let Some((nr, borjan)) = i.i_kodaren.pop_front() else { return };
+            i.sek.tid(Tid::Kod, borjan.elapsed());
+            i.sek.video += 1;
+            i.sek.video_byte += data.len() as u64;
+            i.sek.nycklar += nyckel as u32;
+            i.flode.kodad(data.len());
+            i.rakna.bilder += 1;
+            i.rakna.byte += data.len() as u64;
+            if let Some(k) = &i.klient {
+                let _ = k.ut.send(TillKlient::Bild { nyckel, nr, data }.koda());
+            }
+        });
+    }
+
+    /// Skärmbilden, som svar på `Kalla::las`: fyra byte per punkt, R G B och en
+    /// som inte används, med `steg` byte per rad.
+    pub fn ram_klar(&self, slakt: u32, br: usize, ho: usize, steg: usize, data: &[u8]) {
         // Nytt minne till varje bild kostar millisekunder i 4K.
         let (mut px, farger) = self.med(|i| (std::mem::take(&mut i.ledig), i.bild.farger().tabell()));
         px.resize(br * ho, 0);
@@ -463,7 +360,6 @@ impl Strom {
             i.laser = None;
             i.ram = Some((Ram { b: br, h: ho, px }, foton));
         });
-        Ok(())
     }
 
     fn rutor(&self) {
@@ -569,7 +465,7 @@ impl Strom {
         let mut i = m.lock().unwrap();
         loop {
             let nu = Instant::now();
-            let aktiv = i.klient.as_ref().is_some_and(|k| !k.paus) && i.ror.is_some() && i.senast.is_some();
+            let aktiv = i.klient.as_ref().is_some_and(|k| !k.paus) && i.kalla.is_some() && i.har_bild;
             let mut vanta = Duration::from_secs(5);
             if aktiv {
                 vanta = self.granska(&mut i, nu).min(self.stada(&mut i, nu));
@@ -674,8 +570,7 @@ impl Strom {
     /// Hämtar skärmen från grafikkortet till `rutor`.
     fn las_skarm(&self, i: &mut Inre) {
         i.last = Instant::now();
-        let (r, s) = (i.ror.as_ref().unwrap(), i.senast.as_ref().unwrap());
-        i.laser = r.still_in.push_sample(s).is_ok().then(Instant::now);
+        i.laser = i.kalla.as_ref().unwrap().las().then(Instant::now);
     }
 
     fn koda(&self, i: &mut Inre, nu: Instant) {
@@ -685,27 +580,8 @@ impl Strom {
         i.nr = i.nr.wrapping_add(1);
         i.i_kodaren.push_back((nr, nu));
         i.flode.skickad(nr, nu);
-        i.pts += 16_666_667;
-        let s = i.senast.as_ref().unwrap();
-        // Grund kopia: samma GPU-minne, egen tidsstämpel.
-        let Some(mut b) = s.buffer_owned() else { return };
-        {
-            let b = b.make_mut();
-            b.set_pts(gst::ClockTime::from_nseconds(i.pts));
-            b.set_dts(None);
-            b.set_duration(gst::ClockTime::from_nseconds(16_666_667));
-        }
-        let r = i.ror.as_ref().unwrap();
-        if i.vill_nyckel {
-            i.vill_nyckel = false;
-            let h = gstreamer_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build();
-            r.kodare.send_event(h);
-        }
-        let Some(caps) = s.caps_owned() else { return };
-        let ny = gst::Sample::builder().buffer(&b).caps(&caps);
-        if let Err(e) = r.kod_in.push_sample(&ny.build()) {
-            eprintln!("mata kodaren: {e}");
-        }
+        let nyckel = std::mem::take(&mut i.vill_nyckel);
+        i.kalla.as_ref().unwrap().koda(nyckel);
     }
 
     // --- Klienten --------------------------------------------------------
@@ -716,8 +592,8 @@ impl Strom {
             if let Some(g) = i.klient.take() {
                 let _ = g.ut.send(TillKlient::Hejda("Skrivbordet öppnades i ett annat fönster.".into()).koda());
             }
-            if let Some(r) = &i.ror {
-                let _ = k.ut.send(TillKlient::Strom { bredd: r.matt.0, hojd: r.matt.1 }.koda());
+            if let Some((bredd, hojd)) = i.kalla.as_ref().map(|k| k.matt()) {
+                let _ = k.ut.send(TillKlient::Strom { bredd, hojd }.koda());
             }
             i.klient = Some(k);
             i.bild = Bildlage::default();
@@ -728,7 +604,7 @@ impl Strom {
             i.lage = Lage { start: statistik::nu(), ..Lage::default() };
             i.ogranskad = true;
             i.klar = false;
-            i.ny = i.senast.is_some();
+            i.ny = i.har_bild;
             i.rut_ute.clear();
             i.flode = Flode::ny(Instant::now());
             i.vill_nyckel = true;
@@ -793,7 +669,7 @@ impl Strom {
             i.glom = true;
             i.minne = (0, 0);
             i.klar = false;
-            i.ny = i.senast.is_some();
+            i.ny = i.har_bild;
         });
     }
     pub fn nyckelbild(&self) {

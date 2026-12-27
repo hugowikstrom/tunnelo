@@ -4,25 +4,21 @@
 //! kryptering sköts av Tunnelo och Caddy. Den som kan öppna socketen styr
 //! skrivbordet, och är redan samma användare.
 
-mod bildlage;
-mod farg;
-mod flode;
 mod ljud;
 mod mik;
 mod mutter;
 mod pekare;
-mod rutor;
-mod statistik;
+mod ror;
 mod tecken;
-mod strom;
 
 use mutter::{Fel, Mutter};
-use protokoll::{FranKlient, TillKlient, MAX_FRAN_KLIENT, VERSION};
+use karna::session::{self, Dator};
+use karna::strom::Strom;
+use protokoll::{TillKlient, MAX_FRAN_KLIENT};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc;
-use strom::{Klient, Strom};
 
 fn las_ram(s: &mut UnixStream) -> Option<Vec<u8>> {
     let mut l = [0; 4];
@@ -38,7 +34,7 @@ fn las_ram(s: &mut UnixStream) -> Option<Vec<u8>> {
 
 /// Ändrar storlek och skala. Returnerar skalan som gäller efteråt.
 fn anpassa(s: &Strom, m: &Mutter, bredd: u16, hojd: u16, skala100: u16) -> f64 {
-    if let Err(e) = s.storlek(m, bredd, hojd) {
+    if let Err(e) = ror::storlek(s, m, bredd, hojd) {
         eprintln!("storlek: {e}");
         std::process::exit(1);
     }
@@ -61,13 +57,79 @@ fn pekare(s: &Strom, m: &Mutter) -> Option<pekare::Pekare> {
     Some(p)
 }
 
+/// GNOME-skrivbordet, för `karna`.
+struct Skrivbord {
+    s: Strom,
+    m: Mutter,
+    nod: mik::Nod,
+    skala: f64,
+    ansluten: bool,
+    pek: Option<pekare::Pekare>,
+    ljud: Option<ljud::Ljud>,
+    mikrofon: Option<mik::Mik>,
+}
+
+impl Dator for Skrivbord {
+    fn storlek(&mut self, bredd: u16, hojd: u16, skala100: u16) {
+        // Pekarströmmen är bunden till skärmen som den såg ut.
+        drop(self.pek.take());
+        self.skala = anpassa(&self.s, &self.m, bredd, hojd, skala100);
+        if self.ansluten {
+            self.pek = pekare(&self.s, &self.m);
+        }
+    }
+    /// Först nu: pekarens första form ska nå klienten.
+    fn ansluten(&mut self) {
+        self.ansluten = true;
+        self.pek = pekare(&self.s, &self.m);
+    }
+    fn tangent(&mut self, kod: u16, ner: bool) {
+        self.m.tangent(kod, ner);
+    }
+    fn text(&mut self, t: &str) {
+        self.m.text(t);
+    }
+    /// Klienten räknar i bildpunkter, Mutter i skalade punkter.
+    fn mus(&mut self, x: u16, y: u16) {
+        self.m.mus(x as f64 / self.skala, y as f64 / self.skala);
+    }
+    fn knapp(&mut self, knapp: u8, ner: bool) {
+        self.m.knapp(knapp, ner);
+    }
+    fn rulla(&mut self, dx: f32, dy: f32) {
+        self.m.rulla(dx as f64, dy as f64);
+    }
+    fn slapp_allt(&mut self) {
+        self.m.slapp_allt();
+    }
+    fn urklipp(&mut self, t: String) {
+        self.m.satt_urklipp(t);
+    }
+    fn ljud(&mut self, pa: bool) {
+        self.ljud = None;
+        if pa {
+            self.ljud = ljud::Ljud::starta(self.s.clone()).inspect_err(|e| eprintln!("ljud: {e}")).ok();
+        }
+    }
+    fn mikrofon(&mut self, typ: u8, d: Vec<u8>) {
+        if typ == protokoll::mik::AV {
+            self.mikrofon = None;
+            return;
+        }
+        if self.mikrofon.is_none() {
+            self.mikrofon = mik::Mik::starta(self.nod.clone()).inspect_err(|e| eprintln!("mikrofon: {e}")).ok();
+        }
+        match &mut self.mikrofon {
+            Some(k) if typ == protokoll::mik::OPUS => k.opus(d),
+            Some(k) => k.ra(&d),
+            None => {}
+        }
+    }
+}
+
 fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> Result<(), Fel> {
     let mut skriv = las.try_clone()?;
     let (ut, ko) = mpsc::channel::<Vec<u8>>();
-    let forsta = las_ram(&mut las).and_then(|b| FranKlient::avkoda(&b));
-    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) = forsta else {
-        return Err("första meddelandet var inte Start".into());
-    };
     std::thread::spawn(move || {
         for b in ko {
             if skriv.write_all(&(b.len() as u32).to_le_bytes()).and_then(|_| skriv.write_all(&b)).is_err() {
@@ -76,65 +138,8 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> 
         }
         let _ = skriv.shutdown(std::net::Shutdown::Both);
     });
-    if version != VERSION {
-        ut.send(TillKlient::Hejda("Tunnelo har uppdaterats. Ladda om sidan.".into()).koda())?;
-        return Ok(());
-    }
-    m.slapp_allt();
-    let mut skala = anpassa(&s, &m, bredd, hojd, skala100);
-    s.anslut(Klient { id, ut, paus: false, stort }, minne);
-    let mut pek = pekare(&s, &m);
-    let mut ljud = None;
-    let mut mikrofon: Option<mik::Mik> = None;
-    while let Some(b) = las_ram(&mut las) {
-        // Någon annan har tagit över: sluta styra.
-        if !s.ar_aktiv(id) {
-            break;
-        }
-        match FranKlient::avkoda(&b) {
-            Some(FranKlient::Storlek { bredd, hojd, skala100 }) => {
-                m.slapp_allt();
-                // Pekarströmmen är bunden till skärmen som den såg ut.
-                drop(pek.take());
-                skala = anpassa(&s, &m, bredd, hojd, skala100);
-                pek = pekare(&s, &m);
-            }
-            Some(FranKlient::Kvitto(n, ms)) => s.kvitto(n, ms),
-            Some(FranKlient::Matt(v)) => s.matt(&v),
-            Some(FranKlient::Tangent { kod, ner }) => m.tangent(kod, ner),
-            // Klienten räknar i bildpunkter, Mutter i skalade punkter.
-            Some(FranKlient::Mus { x, y }) => m.mus(x as f64 / skala, y as f64 / skala),
-            Some(FranKlient::Knapp { knapp, ner }) => m.knapp(knapp, ner),
-            Some(FranKlient::Rulla { dx, dy }) => m.rulla(dx as f64, dy as f64),
-            Some(FranKlient::SlappAllt) => m.slapp_allt(),
-            Some(FranKlient::Text(t)) => m.text(&t),
-            Some(FranKlient::Urklipp(t)) => m.satt_urklipp(t),
-            Some(FranKlient::Ping(t)) => s.skicka(TillKlient::Pong(t)),
-            Some(FranKlient::RutKvitto(ms)) => s.rut_kvitto(ms),
-            Some(FranKlient::GlomRutor) => s.glom_rutor(),
-            Some(FranKlient::Bildlage(v)) => s.bildlage(v),
-            Some(FranKlient::NyckelbildTack) => s.nyckelbild(),
-            Some(FranKlient::Paus(p)) => s.paus(p),
-            Some(FranKlient::Ljud(true)) => {
-                ljud = ljud::Ljud::starta(s.clone()).inspect_err(|e| eprintln!("ljud: {e}")).ok()
-            }
-            Some(FranKlient::Ljud(false)) => ljud = None,
-            Some(FranKlient::Mikrofon(protokoll::mik::AV, _)) => mikrofon = None,
-            Some(FranKlient::Mikrofon(typ, d)) => {
-                if mikrofon.is_none() {
-                    mikrofon = mik::Mik::starta(nod.clone()).inspect_err(|e| eprintln!("mikrofon: {e}")).ok();
-                }
-                match &mut mikrofon {
-                    Some(k) if typ == protokoll::mik::OPUS => k.opus(d),
-                    Some(k) => k.ra(&d),
-                    None => {}
-                }
-            }
-            Some(FranKlient::Start { .. }) | None => return Err("oväntat meddelande".into()),
-        }
-    }
-    drop((ljud, mikrofon, pek));
-    Ok(())
+    let mut d = Skrivbord { s: s.clone(), m, nod, skala: 1.0, ansluten: false, pek: None, ljud: None, mikrofon: None };
+    Ok(session::betjana(id, &s, &mut d, ut, || las_ram(&mut las))?)
 }
 
 fn main() -> Result<(), Fel> {
@@ -166,11 +171,8 @@ fn main() -> Result<(), Fel> {
                     let id = id as u64;
                     let fore = s.lage().0;
                     let start = std::time::Instant::now();
-                    if let Err(e) = betjana(c, id, s.clone(), m.clone(), nod) {
+                    if let Err(e) = betjana(c, id, s.clone(), m, nod) {
                         eprintln!("klient {id}: {e}");
-                    }
-                    if s.lamna(id) {
-                        m.slapp_allt();
                     }
                     let (r, kbit, rtt) = s.lage();
                     eprintln!(

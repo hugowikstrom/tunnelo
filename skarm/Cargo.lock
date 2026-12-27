@@ -541,6 +541,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "karna"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "protokoll",
+ "zstd",
+]
+
+[[package]]
 name = "kstring"
 version = "2.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1040,10 +1049,10 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "karna",
  "pipewire",
  "png",
  "protokoll",
- "zstd",
 ]
 
 [[package]]

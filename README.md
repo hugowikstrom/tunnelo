@@ -26,7 +26,8 @@ GNOME utan skärm → Mutter ScreenCast → H.264 i GPU:n → tunnelo-skarm
 | Del | Uppgift |
 |---|---|
 | `skarm/protokoll` | Meddelandena och tangenttabellen, samma kod i båda ändar |
-| `skarm/agent` | Fångst, kodning, flödeskontroll, inmatning, urklipp och ljud |
+| `skarm/karna` | Det som är lika på alla datorer: rutminne, flödeskontroll, bildlägen och sessionen |
+| `skarm/agent` | GNOME på servern: fångst, kodning, inmatning, urklipp och ljud |
 | `skarm/klient` | WASM-klienten. Byggd version ligger i `server/static/skarm` |
 | `skarm/systemd` | `tunnelo-skrivbord` (system) startar GNOME, `tunnelo-skarm` (användare) är agenten |
 
@@ -52,7 +53,7 @@ läses ur en egen PipeWire-ström (`agent/src/pekare.rs`). Fungerar den inte syn
 webbläsarens vanliga pil.
 
 Allt som visas är förlustfritt, som PNG. Skärmen delas i rutor om 64 × 64 ur ett
-gemensamt rutminne (`agent/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända rutor
+gemensamt rutminne (`karna/src/rutor.rs`, `protokoll/src/rutor.rs`). Kända rutor
 skickas som nummer, flyttat innehåll som en kopiering, och i rutor som liknar
 något tidigare bara punkterna som skiljer. Räcker linan inte till blir det färre
 bilder i sekunden, aldrig suddigt.
@@ -73,7 +74,7 @@ efter 0,35 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som int
 
 
 ### Bildlägen
-Menyn *Bild* väljer mellan skarp bild och mindre trafik (`agent/src/bildlage.rs`):
+Menyn *Bild* väljer mellan skarp bild och mindre trafik (`karna/src/bildlage.rs`):
 
 | Läge | Färger | Annat |
 |---|---|---|
@@ -106,7 +107,7 @@ Telefoner och datorer med lite minne får 8 192 rutor, 64 MB och 8 MB (`LITET` o
 `STORT`). Statistiksidan visar hur stort minne som faktiskt behövts. Minnet
 fortsätter efter ett kort avbrott. Stämmer det inte börjar båda om från tomt.
 
-Linan mäts på de skarpa portionernas kvitton (`agent/src/flode.rs`): den näst
+Linan mäts på de skarpa portionernas kvitton (`karna/src/flode.rs`): den näst
 högsta av de fem senaste gäller. Kvittot säger hur länge webbläsaren själv
 arbetade, och den tiden räknas bort. Annars ser en långsam avkodare ut som en
 smal lina. Duken måste skapas med `willReadFrequently: false`, annars flyttar
@@ -125,7 +126,7 @@ resterna inte uppstår.
 
 Knappen "Statistik" visar fördröjning, datamängd och vad varje del av
 komprimeringen sparar; samma sida finns på `/skarm/statistik`. Agenten skriver en
-rad i sekunden medan skrivbordet är öppet (`agent/src/statistik.rs`), i
+rad i sekunden medan skrivbordet är öppet (`karna/src/statistik.rs`), i
 `~/.local/state/tunnelo-skarm`, och städar efter 14 dygn. Raderna innehåller bara
 tal om trafiken.
 
