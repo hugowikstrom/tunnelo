@@ -10,6 +10,19 @@ use karna::strom::{Kalla, Strom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Så lång tid får ett rör på sig att stängas.
+const NERTID: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Avslutar direkt, så att systemd startar en ny agent. `process::exit` städar
+/// först, och städningen väntar på samma grafikkort.
+fn avbryt(varfor: &str) -> ! {
+    extern "C" {
+        fn _exit(kod: i32) -> !;
+    }
+    eprintln!("startar om: {varfor}");
+    unsafe { _exit(1) }
+}
+
 type Senast = Arc<Mutex<Option<gst::Sample>>>;
 
 struct Ror {
@@ -31,6 +44,9 @@ impl Kalla for Ror {
     }
     fn bithastighet(&self, kbit: u32) {
         self.kodare.set_property("bitrate", kbit);
+    }
+    fn hanger(&self) {
+        avbryt("grafikkortet svarar inte");
     }
     fn koda(&self, nyckel: bool) {
         let s = self.senast.lock().unwrap();
@@ -85,7 +101,16 @@ pub fn storlek(s: &Strom, m: &Mutter, bredd: u16, hojd: u16) -> Result<(), Fel> 
         return Ok(());
     }
     let (gammal, slakt) = s.riv();
+    // Har grafikkortet hängt sig blir det gamla röret aldrig klart, och då
+    // väntar varje ny klient för evigt.
+    let (klart, vanta) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if vanta.recv_timeout(NERTID) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            avbryt("det gamla röret gick inte att stänga");
+        }
+    });
     drop(gammal);
+    drop(klart);
     let ror = bygg(s, m.nod, matt, slakt)?;
     ror.p.set_state(gst::State::Playing)?;
     s.satt_kalla(Arc::new(ror));

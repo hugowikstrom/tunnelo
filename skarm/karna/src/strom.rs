@@ -29,6 +29,8 @@ const RAKNETID: f64 = 60.0;
 const LASTRADAR: usize = 4;
 /// Så länge får grafikkortet på sig att lämna ifrån sig en skärmbild.
 const LASTID: Duration = Duration::from_millis(250);
+/// Så många avläsningar i rad utan svar, fem sekunder, är en hängning.
+const HANGER: u32 = 20;
 /// Hinner en bild inte fram på den här tiden, och skärmen ändrats, tas den nya
 /// bilden i stället. Det som inte kommit med går då först.
 const FOR_GAMMAL: Duration = Duration::from_millis(300);
@@ -68,6 +70,8 @@ pub trait Kalla: Send + Sync {
     fn koda(&self, nyckel: bool);
     /// I kbit/s.
     fn bithastighet(&self, kbit: u32);
+    /// Ingen skärmbild har kommit på flera sekunder fast det finns att hämta.
+    fn hanger(&self) {}
 }
 
 struct Inre {
@@ -101,6 +105,8 @@ struct Inre {
     slut_vid: Option<Instant>,
     /// En skärmbild är på väg tillbaka från grafikkortet.
     laser: Option<Instant>,
+    /// Avläsningar i rad som aldrig blev klara.
+    missade: u32,
     /// En tangent eller ett klick som inte synts än.
     tryckt: Option<Instant>,
     /// Minnet från en färdigräknad bild, till nästa.
@@ -223,7 +229,7 @@ impl Strom {
         let s = Strom(Arc::new((
             Mutex::new(Inre {
                 kalla: None, slakt: 0, klient: None, flode: Flode::ny(nu), har_bild: false, ny: false, andrad: nu, ny_sedan: nu,
-                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, tryckt: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
+                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, missade: 0, tryckt: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
                 omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, rakna: Rakna::default(),
                 sek: Sekund::default(), lage: Lage::default(),
             }),
@@ -368,6 +374,7 @@ impl Strom {
             if i.slakt != slakt {
                 return;
             }
+            i.missade = 0;
             if let Some(t) = i.laser.take() {
                 i.sek.tid(Tid::Las, t.elapsed());
             }
@@ -520,6 +527,10 @@ impl Strom {
                     if nu - t >= LASTID {
                         eprintln!("skärmbilden kom aldrig från grafikkortet, läser om");
                         (i.laser, i.ny) = (None, true);
+                        i.missade += 1;
+                        if i.missade % HANGER == 0 {
+                            i.kalla.as_ref().unwrap().hanger();
+                        }
                     } else {
                         vanta = vanta.min(LASTID - (nu - t));
                     }
@@ -728,5 +739,47 @@ mod prov {
         (0..20).for_each(|_| t.tog(100, 20_000, Duration::from_millis(5)));
         assert!((350..400).contains(&t.max(5_000)), "{}", t.max(5_000));
         assert_eq!(t.max(1), 8); // alltid framåt
+    }
+
+    /// Ett grafikkort som svarar på de första avläsningarna och sedan tystnar.
+    struct Tyst {
+        strom: Strom,
+        svarar: Mutex<u32>,
+        hangt: Sender<()>,
+    }
+    impl Kalla for Tyst {
+        fn matt(&self) -> (u16, u16) {
+            (64, 64)
+        }
+        fn las(&self) -> bool {
+            let mut n = self.svarar.lock().unwrap();
+            if *n > 0 {
+                *n -= 1;
+                let s = self.strom.clone();
+                std::thread::spawn(move || s.ram_klar(0, 64, 64, 256, &[0; 64 * 256]));
+            }
+            true
+        }
+        fn koda(&self, _: bool) {}
+        fn bithastighet(&self, _: u32) {}
+        fn hanger(&self) {
+            let _ = self.hangt.send(());
+        }
+    }
+
+    #[test]
+    fn ett_grafikkort_som_hanger_sig_upptacks() {
+        // Statistiken får inte hamna bland de riktiga.
+        std::env::set_var("XDG_STATE_HOME", std::env::temp_dir().join(format!("tunnelo-prov-{}", std::process::id())));
+        let s = Strom::ny();
+        let (hangt, svar) = std::sync::mpsc::channel();
+        s.satt_kalla(Arc::new(Tyst { strom: s.clone(), svarar: Mutex::new(1), hangt }));
+        let (ut, _in) = std::sync::mpsc::channel();
+        s.anslut(Klient { id: 1, ut, paus: false, stort: false }, (0, 0));
+        s.ny_bild(0);
+        // Inte för en enstaka miss, men inom några sekunder.
+        assert!(svar.recv_timeout(Duration::from_secs(2)).is_err());
+        s.ny_bild(0);
+        assert!(svar.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 }
