@@ -167,6 +167,28 @@ PipeWire: matas en virtuell källa med en uppspelning kopplas den till högtalar
 finns alltid men är tyst när knappen är av. Provmiljöer ska sätta
 `TUNNELO_SKARM_MIKROFON=nej` eller köra en egen PipeWire.
 
+## Datorer bakom NAT (Tunnelo Värd)
+
+```
+dator (skarm/vard) ──WSS ut──▶ relä (skarm/rela) ◀──WSS ut── webbläsaren
+      └──────── OPAQUE + Noise hela vägen, relät ser bara brus ────────┘
+```
+
+- **`skarm/sakerhet`**: lösenord (OPAQUE), kanal (Noise) och enhetsnycklar. Samma kod i värden och i WASM-klienten.
+- **`skarm/karna`**: det som är lika för skrivbordet och värden (rutor, flöde, statistik).
+- **`skarm/rela`**: `./rela/driftsatt.sh` bygger och startar `tunnelo-rela` (systemd --user, 127.0.0.1:8255) och skapar
+  `server/rela.key` om den saknas. Utan den filen är hela funktionen dold i portalen.
+  Caddy ska bara skicka `/rela/vard`, `/rela/klient` och `/rela/data/*` dit, aldrig `/intern/*`.
+- **`skarm/vard`**: programmet på datorn. X11, och Wayland via skrivbordets portal. `tunnelo-vard --help` visar kommandona.
+- **`skarm/paket/bygg-linux.sh`**: bygger `.deb` och en fristående fil till `server/static/vard` (inte i Git). De hämtas på `/vard`.
+
+Två sätt att komma in: **engångskod** där någon vid datorn trycker Godkänn, eller **lösenord och godkänd enhet** när ingen
+är där. Avbryt i värdens fönster stoppar allt direkt. Urklippet delas först när man slår på det för just den datorn.
+
+Kvarvarande risk: i webbläsaren kommer klienten från servern. Den som tar över servern kan byta ut sidan.
+
+Provprogrammen får aldrig hitta det riktiga skrivbordet: kör värden med `env -i`, egen `DISPLAY` och egen `HOME`.
+
 # Tunnelo
 
 Ett privat, krypterat VPN i Tailscale-stil, byggt i Python ovanpå WireGuard.
