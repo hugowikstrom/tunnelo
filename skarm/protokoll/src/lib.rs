@@ -10,7 +10,7 @@ pub mod tangenter;
 
 /// Höjs när formatet ändras. En flik med gammal klient får då ett besked om
 /// att ladda om i stället för obegripliga fel.
-pub const VERSION: u8 = 10;
+pub const VERSION: u8 = 11;
 /// Tak för ett enskilt meddelande. Skyddar mot en trasig längd.
 pub const MAX_MEDDELANDE: usize = 32 * 1024 * 1024;
 /// Klienten skickar aldrig något större än urklippet.
@@ -35,6 +35,27 @@ pub enum TillKlient {
     /// Så här ska hela bilden se ut efter meddelande `serie`, se `rutor::summa`.
     /// Klienten jämför med det den faktiskt visar.
     Facit { id: u32, serie: u32, summa: u64 },
+    /// Så många färger visas nu: 0 alla, 1 några tusen, 2 256, 3 bara grått.
+    Farger(u8),
+}
+
+/// Vad användaren valt: skarp bild eller mindre trafik.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Val {
+    /// Efter linan.
+    #[default]
+    Auto,
+    Skarp,
+    /// Film och andra foton som rör sig går tidigare som video.
+    Snabb,
+    /// Få färger och färre bilder i sekunden.
+    Snal,
+    Gra,
+}
+impl Val {
+    pub fn fran(b: u8) -> Option<Self> {
+        [Val::Auto, Val::Skarp, Val::Snabb, Val::Snal, Val::Gra].get(b as usize).copied()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +87,7 @@ pub enum FranKlient {
     Matt(Vec<(u8, u16)>),
     /// 20 ms ur webbläsarens mikrofon, se `mik`. Första paketet slår på.
     Mikrofon(u8, Vec<u8>),
+    Bildlage(Val),
 }
 
 pub mod mik {
@@ -160,6 +182,7 @@ impl TillKlient {
             Facit { id, serie, summa } => {
                 med(9, &[&id.to_le_bytes(), &serie.to_le_bytes(), &summa.to_le_bytes()])
             }
+            Farger(f) => med(10, &[&[*f]]),
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -178,6 +201,7 @@ impl TillKlient {
             7 => Hejda(l.text()?),
             8 => Pekare { x: l.u16()?, y: l.u16()?, png: l.rest() },
             9 => Facit { id: l.u32()?, serie: l.u32()?, summa: l.u32()? as u64 | (l.u32()? as u64) << 32 },
+            10 => Farger(l.u8()?),
             _ => return None,
         })
     }
@@ -216,6 +240,7 @@ impl FranKlient {
                 med(17, &[&b])
             }
             Mikrofon(typ, d) => med(18, &[&[*typ], d]),
+            Bildlage(v) => med(19, &[&[*v as u8]]),
         }
     }
     pub fn avkoda(b: &[u8]) -> Option<Self> {
@@ -250,6 +275,7 @@ impl FranKlient {
                 Matt(r.chunks_exact(3).map(|p| (p[0], u16::from_le_bytes([p[1], p[2]]))).collect())
             }
             18 => Mikrofon(l.u8()?, l.rest()),
+            19 => Bildlage(Val::fran(l.u8()?)?),
             _ => return None,
         })
     }
@@ -282,6 +308,8 @@ mod prov {
             F::Mikrofon(mik::OPUS, vec![1, 2]),
             F::Mikrofon(mik::AV, vec![]),
             F::Matt(vec![(0, 123), (3, u16::MAX)]),
+            F::Bildlage(Val::Auto),
+            F::Bildlage(Val::Gra),
         ] {
             assert_eq!(F::avkoda(&m.koda()), Some(m));
         }
@@ -296,6 +324,7 @@ mod prov {
             T::Hejda("tagen".into()),
             T::Pekare { x: 4, y: 7, png: vec![1] },
             T::Facit { id: 2, serie: 3, summa: 0x0123_4567_89ab_cdef },
+            T::Farger(2),
         ] {
             assert_eq!(T::avkoda(&m.koda()), Some(m));
         }

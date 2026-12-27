@@ -87,6 +87,8 @@ pub struct Lage {
     /// Rutminnet: använda platser, alla platser, byte i ordboken, dess tak,
     /// byte i förrådet och dess tak.
     pub minne: [u64; 6],
+    /// Valt bildläge och färgerna som visas, som i protokollet.
+    pub bild: [u8; 2],
 }
 
 impl Sekund {
@@ -114,9 +116,9 @@ impl Sekund {
 
     fn rad(&self, nu: u64, l: &Lage) -> String {
         let mut s = format!(
-            "{{\"t\":{nu},\"start\":{},\"matt\":[{},{}],\"kbit\":{},\"lina\":{},\"minne\":{:?},\"fangade\":{},\"hoppade\":{},\"nya\":{},\
+            "{{\"t\":{nu},\"start\":{},\"matt\":[{},{}],\"kbit\":{},\"lina\":{},\"minne\":{:?},\"bild\":{:?},\"fangade\":{},\"hoppade\":{},\"nya\":{},\
              \"ra\":{},\"video\":{},\"video_byte\":{},\"nycklar\":{},\"rutmedd\":{},\"rut_byte\":{},\"rut_upp\":{},\"rutor\":{:?},\"glomda\":{},\"foto\":{:?},\"film\":{},\"behov\":{:?},\"fel\":{:?},\"visas\":{},\"tider\":{{",
-            l.start, l.matt.0, l.matt.1, l.kbit, l.lina, l.minne, self.fangade, self.hoppade, self.nya, self.ra, self.video,
+            l.start, l.matt.0, l.matt.1, l.kbit, l.lina, l.minne, l.bild, self.fangade, self.hoppade, self.nya, self.ra, self.video,
             self.video_byte, self.nycklar, self.rutmedd, self.rut_byte, self.rut_upp, self.rutor, self.glomda, self.foto, self.film, self.behov, self.fel, self.visas
         );
         let mut komma = "";

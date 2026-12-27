@@ -1,11 +1,11 @@
-<!doctype html>
-<html lang="sv">
+{% set en = lang == 'en' %}<!doctype html>
+<html lang="{{ lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
 <meta name="theme-color" content="#161b22">
 {% include "_app.html" %}
-<title>Skrivbord — Tunnelo</title>
+<title>{{ 'Desktop' if en else 'Skrivbord' }} — Tunnelo</title>
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;overflow:hidden;
@@ -65,21 +65,21 @@
 </style>
 </head>
 <body>
-<div id="yta"><canvas id="duk" tabindex="0" aria-label="Skrivbordet"></canvas><canvas id="film" aria-hidden="true" hidden></canvas></div>
-<div id="status" role="status"><span id="statustext">Startar…</span>
-  <button id="igen" data-egen hidden>Anslut igen</button></div>
-<textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="Skriv på skrivbordet" tabindex="-1"></textarea>
-<iframe id="statistikram" title="Statistik" hidden></iframe>
+<div id="yta"><canvas id="duk" tabindex="0" aria-label="{{ 'The desktop' if en else 'Skrivbordet' }}"></canvas><canvas id="film" aria-hidden="true" hidden></canvas></div>
+<div id="status" role="status"><span id="statustext">{{ 'Starting…' if en else 'Startar…' }}</span>
+  <button id="igen" data-egen hidden>{{ 'Reconnect' if en else 'Anslut igen' }}</button></div>
+<textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="{{ 'Type on the desktop' if en else 'Skriv på skrivbordet' }}" tabindex="-1"></textarea>
+<iframe id="statistikram" title="{{ 'Statistics' if en else 'Statistik' }}" hidden></iframe>
 <div id="tips" hidden></div>
-<div id="tangenter" data-egen role="toolbar" aria-label="Specialtangenter" hidden></div>
-<button id="fram" data-egen aria-label="Tangentbord" aria-pressed="false" title="Visa eller dölj tangentbordet" hidden>⌨</button>
-<button id="installningar" data-egen aria-expanded="false" aria-controls="botten" hidden>⚙ Inställningar</button>
+<div id="tangenter" data-egen role="toolbar" aria-label="{{ 'Special keys' if en else 'Specialtangenter' }}" hidden></div>
+<button id="fram" data-egen aria-label="{{ 'Keyboard' if en else 'Tangentbord' }}" aria-pressed="false" title="{{ 'Show or hide the keyboard' if en else 'Visa eller dölj tangentbordet' }}" hidden>⌨</button>
+<button id="installningar" data-egen aria-expanded="false" aria-controls="botten" hidden>⚙ {{ 'Settings' if en else 'Inställningar' }}</button>
 <div id="botten" data-egen>
-  <button data-hem hidden aria-label="Till startsidan" title="Till startsidan">⌂</button>
+  <button data-hem hidden aria-label="{{ 'Home page' if en else 'Till startsidan' }}" title="{{ 'Home page' if en else 'Till startsidan' }}">⌂</button>
   <span id="matare"></span>
-  <select id="kombo" aria-label="Skicka tangenter">
-    <option value="">Skicka tangenter…</option>
-    <option value="MetaLeft">Super (översikt)</option>
+  <select id="kombo" aria-label="{{ 'Send keys' if en else 'Skicka tangenter' }}">
+    <option value="">{{ 'Send keys…' if en else 'Skicka tangenter…' }}</option>
+    <option value="MetaLeft">{{ 'Super (overview)' if en else 'Super (översikt)' }}</option>
     <option value="AltLeft Tab">Alt+Tab</option>
     <option value="AltLeft F4">Alt+F4</option>
     <option value="ControlLeft KeyW">Ctrl+W</option>
@@ -87,21 +87,29 @@
     <option value="ControlLeft KeyN">Ctrl+N</option>
     <option value="Escape">Esc</option>
     <option value="F11">F11</option>
-    <option value="MetaLeft KeyL">Lås skärmen</option>
+    <option value="MetaLeft KeyL">{{ 'Lock the screen' if en else 'Lås skärmen' }}</option>
     <option value="ControlLeft AltLeft Delete">Ctrl+Alt+Del</option>
   </select>
-  <select id="skarmyta" aria-label="Skrivbordets upplösning" title="Skrivbordets upplösning, jämfört med fönstret"></select>
-  <select id="vy" aria-label="Zoom" title="Zoom. Ctrl+Alt+Z växlar mellan hela skrivbordet och skarpt. Nyp för att zooma fritt."></select>
-  <select id="storlek" aria-label="Storlek på text och knappar" title="Storlek på text och knappar"></select>
-  <button id="skriv" title="Visa skärmtangentbordet">Tangentbord</button>
-  <button id="ljud" aria-pressed="false">Ljud</button>
-  <button id="mikrofon" aria-pressed="false" title="Använd den här enhetens mikrofon i program på skrivbordet">Mikrofon</button>
-  <button id="statistik" aria-pressed="false" title="Fördröjning och komprimering">Statistik</button>
-  <button id="helskarm">Helskärm</button>
+  <select id="bild" aria-label="{{ 'Picture mode' if en else 'Bildläge' }}" title="{{ 'Auto reduces the colours when the connection is slow' if en else 'Auto minskar färgerna när linan är långsam' }}">
+    <option value="0">{{ 'Picture: auto' if en else 'Bild: auto' }}</option>
+    <option value="1">{{ 'Picture: sharp' if en else 'Bild: skarp' }}</option>
+    <option value="2">{{ 'Picture: fast' if en else 'Bild: snabb' }}</option>
+    <option value="3">{{ 'Picture: low data, 256 colours' if en else 'Bild: snål, 256 färger' }}</option>
+    <option value="4">{{ 'Picture: lowest data, greyscale' if en else 'Bild: snålast, gråskala' }}</option>
+  </select>
+  <select id="skarmyta" aria-label="{{ 'Desktop resolution' if en else 'Skrivbordets upplösning' }}" title="{{ 'Desktop resolution, relative to the window' if en else 'Skrivbordets upplösning, jämfört med fönstret' }}"></select>
+  <select id="vy" aria-label="Zoom" title="{{ 'Zoom. Ctrl+Alt+Z switches between the whole desktop and 100 %. Pinch to zoom freely.' if en else 'Zoom. Ctrl+Alt+Z växlar mellan hela skrivbordet och skarpt. Nyp för att zooma fritt.' }}"></select>
+  <select id="storlek" aria-label="{{ 'Size of text and buttons' if en else 'Storlek på text och knappar' }}" title="{{ 'Size of text and buttons' if en else 'Storlek på text och knappar' }}"></select>
+  <button id="skriv" title="{{ 'Show the on-screen keyboard' if en else 'Visa skärmtangentbordet' }}">{{ 'Keyboard' if en else 'Tangentbord' }}</button>
+  <button id="ljud" aria-pressed="false">{{ 'Sound' if en else 'Ljud' }}</button>
+  <button id="mikrofon" aria-pressed="false" title="{{ "Use this device's microphone in programs on the desktop" if en else 'Använd den här enhetens mikrofon i program på skrivbordet' }}">{{ 'Microphone' if en else 'Mikrofon' }}</button>
+  <button id="statistik" aria-pressed="false" title="{{ 'Latency and compression' if en else 'Fördröjning och komprimering' }}">{{ 'Statistics' if en else 'Statistik' }}</button>
+  <button id="helskarm">{{ 'Full screen' if en else 'Helskärm' }}</button>
 </div>
 
 <script type="module">
 import start, { Skarm } from {{ url_for('static', filename='skarm/skarm.js')|tojson }};
+const T = (sv, en) => {{ 'en' if en else 'sv' }};
 const $ = (id) => document.getElementById(id);
 const duk = $('duk'), film = $('film'), yta = $('yta');
 // url_for ger en absolut ws://-adress för websockets, även bakom https.
@@ -272,13 +280,13 @@ function vyer(){
   const hela = matt().css * dpr(), val = [1, 1.5, 2].filter(z => z > hela * 1.01);
   if(vy && !val.includes(vy)) val.push(vy);
   const pr = (z) => Math.round(z * 100) + ' %';
-  $('vy').replaceChildren(new Option(hela < .99 ? `Visa hela (${pr(hela)})` : 'Visa hela', 0, false, !vy),
-    ...val.sort((a, b) => a - b).map(z => new Option(z === 1 ? 'Skarpt (100 %)' : `Zoom ${pr(z)}`, z, false, z === vy)));
+  $('vy').replaceChildren(new Option(hela < .99 ? `${T('Visa hela', 'Show all')} (${pr(hela)})` : T('Visa hela', 'Show all'), 0, false, !vy),
+    ...val.sort((a, b) => a - b).map(z => new Option(z === 1 ? T('Skarpt (100 %)', 'Sharp (100 %)') : `Zoom ${pr(z)}`, z, false, z === vy)));
 }
 $('vy').onchange = (e) => {
   const r = yta.getBoundingClientRect();
   zooma(Number(e.target.value), r.width / 2, r.height / 2);
-  if(vy) tips('För musen mot kanten för att se resten av skrivbordet.');
+  if(vy) tips(T('För musen mot kanten för att se resten av skrivbordet.', 'Move the mouse to the edge to see the rest of the desktop.'));
   duk.focus();
 };
 
@@ -287,7 +295,7 @@ function ytor(){
   if(mest > val.at(-1) + .1) val.push(9);
   const vald = val.includes(ytan) ? ytan : val.at(-1); // fönstret kan ha vuxit
   $('skarmyta').replaceChildren(...val.map(y => { const m = matt(y);
-    return new Option(`${y === 1 ? 'Som fönstret' : y === 9 ? 'Största' : String(y).replace('.', ',') + '×'} · ${m.b} × ${m.h}`, y, false, y === vald); }));
+    return new Option(`${y === 1 ? T('Som fönstret', 'Same as window') : y === 9 ? T('Största', 'Largest') : T(String(y).replace('.', ','), y) + '×'} · ${m.b} × ${m.h}`, y, false, y === vald); }));
 }
 $('skarmyta').onchange = (e) => {
   ytan = Number(e.target.value); localStorage.setItem('skarm-yta', ytan);
@@ -318,13 +326,13 @@ $('storlek').onchange = (e) => {
 
 async function anslut(){
   clearTimeout(omstart); stoppad = false;
-  if(!forsok) status('Ansluter till skrivbordet…');
+  if(!forsok) status(T('Ansluter till skrivbordet…', 'Connecting to the desktop…'));
   let token;
   try {
     const r = await fetch(FORBERED, {method:'POST'});
     if(r.redirected || r.status === 401){ location.reload(); return; }
     const d = await r.json();
-    if(!d.token){ stoppad = true; status(d.fel || 'Nekad.', true); return; }
+    if(!d.token){ stoppad = true; status(oversatt(d.fel) || T('Nekad.', 'Denied.'), true); return; }
     token = d.token;
   } catch(e){ return igen(); }
   skarm.anslut(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS}?token=${encodeURIComponent(token)}`, ...onskat());
@@ -333,18 +341,38 @@ function igen(){
   ansluten = false;
   if(stoppad) return;
   const s = Math.min(8, 0.5 * 2 ** forsok++);
-  status('Anslutningen bröts. Försöker igen…', true);
+  status(T('Anslutningen bröts. Försöker igen…', 'The connection was lost. Trying again…'), true);
   clearTimeout(omstart); omstart = setTimeout(anslut, s * 1000);
 }
 
+// Besked från servern och agenten, som bara talar svenska.
+const BESKED = {
+  'Skrivbordet kräver administratör.':'The desktop requires an administrator.',
+  'Skrivbordstjänsten svarar inte.':'The desktop service is not responding.',
+  'Tunnelo har uppdaterats. Ladda om sidan.':'Tunnelo has been updated. Reload the page.',
+  'Skrivbordet öppnades i ett annat fönster.':'The desktop was opened in another window.',
+};
+const oversatt = (t) => t && T(t, BESKED[t] || t);
+
+// Bildläget gäller den här webbläsaren. Agenten börjar alltid i auto.
+let bildval = Number(localStorage.getItem('skarm-bild')) || 0, farger = 0;
+const FARGER = [null, T('färre färger', 'fewer colours'), T('256 färger', '256 colours'), T('gråskala', 'greyscale')];
+$('bild').value = bildval;
+$('bild').onchange = (e) => {
+  bildval = Number(e.target.value); localStorage.setItem('skarm-bild', bildval);
+  if(ansluten) skarm.bildlage(bildval);
+  duk.focus();
+};
+
 let fel = '';
 function handelse(vad, text){
-  if(vad === 'ansluten'){ ansluten = true; fel = ''; skarm.storlek(...onskat()); // kan ha ändrats under anslutningen
+  if(vad === 'ansluten'){ ansluten = true; fel = ''; if(bildval) skarm.bildlage(bildval); skarm.storlek(...onskat()); // kan ha ändrats under anslutningen
     if($('ljud').ariaPressed === 'true') skarm.ljud(true); }
   else if(vad === 'bild'){ status(''); forsok = 0; }
-  else if(vad === 'fel') fel = text;
-  else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + ' Försöker igen…', true); }
-  else if(vad === 'hejdad'){ ansluten = false; stoppad = true; mikAv(); status(text, true); }
+  else if(vad === 'fel') fel = oversatt(text);
+  else if(vad === 'farger') farger = Number(text);
+  else if(vad === 'bruten'){ skarm.koppla_ner(); igen(); if(fel) status(fel + T(' Försöker igen…', ' Trying again…'), true); }
+  else if(vad === 'hejdad'){ ansluten = false; stoppad = true; mikAv(); status(oversatt(text), true); }
   else if(vad === 'urklipp'){ senasteUrklipp = text; navigator.clipboard?.writeText(text).catch(() => {}); }
 }
 
@@ -374,9 +402,9 @@ $('helskarm').onclick = async () => {
   await document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(() => {});
   duk.focus();
   if(!document.fullscreenElement) return;
-  if(!kanLasa) return tips('Esc lämnar helskärm. Den här webbläsaren behåller vissa genvägar själv; Chrome och Edge släpper igenom alla.');
-  try { await navigator.keyboard.lock(); tips('Hela tangentbordet går till skrivbordet. Håll Esc intryckt för att lämna helskärm.'); }
-  catch(e){ tips('Webbläsaren nekade tangentbordslåset. Vissa genvägar stannar här.'); }
+  if(!kanLasa) return tips(T('Esc lämnar helskärm. Den här webbläsaren behåller vissa genvägar själv; Chrome och Edge släpper igenom alla.', 'Esc leaves full screen. This browser keeps some shortcuts to itself; Chrome and Edge pass them all on.'));
+  try { await navigator.keyboard.lock(); tips(T('Hela tangentbordet går till skrivbordet. Håll Esc intryckt för att lämna helskärm.', 'The whole keyboard goes to the desktop. Hold Esc to leave full screen.')); }
+  catch(e){ tips(T('Webbläsaren nekade tangentbordslåset. Vissa genvägar stannar här.', 'The browser refused the keyboard lock. Some shortcuts stay here.')); }
 };
 document.addEventListener('fullscreenchange', () => {
   placera();
@@ -422,13 +450,13 @@ window.addEventListener('pointerdown', (e) => {
 $('installningar').onclick = () => meny(!$('botten').classList.contains('framme'));
 document.addEventListener('fullscreenchange', () => {
   meny(false);
-  $('helskarm').textContent = document.fullscreenElement ? 'Lämna helskärm' : 'Helskärm';
+  $('helskarm').textContent = document.fullscreenElement ? T('Lämna helskärm', 'Leave full screen') : T('Helskärm', 'Full screen');
 });
 $('kombo').onchange = (e) => { if(e.target.value) skarm.kombination(e.target.value.split(' ')); e.target.value = ''; duk.focus(); };
 $('igen').onclick = () => { forsok = 0; anslut(); duk.focus(); };
 $('ljud').onclick = (e) => {
   const pa = e.currentTarget.ariaPressed !== 'true';
-  try { skarm.ljud(pa); e.currentTarget.ariaPressed = String(pa); } catch(x){ tips('Webbläsaren kan inte spela ljudet.'); }
+  try { skarm.ljud(pa); e.currentTarget.ariaPressed = String(pa); } catch(x){ tips(T('Webbläsaren kan inte spela ljudet.', 'The browser cannot play the sound.')); }
   duk.focus();
 };
 // Mikrofonen är på tills man stänger av den, även med fliken i bakgrunden: man
@@ -438,17 +466,17 @@ function mikAv(){ mikStang?.(); mikStang = null; $('mikrofon').ariaPressed = 'fa
 $('mikrofon').onclick = async () => {
   duk.focus();
   if(mikVantar) return;
-  if(mikStang){ mikAv(); tips('Mikrofonen är av.'); return; }
+  if(mikStang){ mikAv(); tips(T('Mikrofonen är av.', 'The microphone is off.')); return; }
   mikVantar = true;
   try {
     const { starta } = await import({{ url_for('static', filename='app/mikrofon.js')|tojson }});
-    mikStang = await starta((typ, d) => { if(ansluten) skarm.mikrofon(typ, d); }, () => { mikAv(); tips('Mikrofonen försvann.'); });
+    mikStang = await starta((typ, d) => { if(ansluten) skarm.mikrofon(typ, d); }, () => { mikAv(); tips(T('Mikrofonen försvann.', 'The microphone disappeared.')); });
     if(stoppad){ mikAv(); return; }
     $('mikrofon').ariaPressed = 'true';
-    tips('Mikrofonen är på. I programmet heter den ”Mikrofonen i Tunnelo”.');
+    tips(T('Mikrofonen är på. I programmet heter den ”Mikrofonen i Tunnelo”.', 'The microphone is on. In the program it is called ”Mikrofonen i Tunnelo”.'));
   } catch(x){
-    tips(x.name === 'NotAllowedError' ? 'Webbläsaren fick inte använda mikrofonen. Tillåt den i adressfältet och försök igen.'
-      : x.name === 'NotFoundError' ? 'Enheten har ingen mikrofon.' : 'Mikrofonen gick inte att starta.');
+    tips(x.name === 'NotAllowedError' ? T('Webbläsaren fick inte använda mikrofonen. Tillåt den i adressfältet och försök igen.', 'The browser was not allowed to use the microphone. Allow it in the address bar and try again.')
+      : x.name === 'NotFoundError' ? T('Enheten har ingen mikrofon.', 'The device has no microphone.') : T('Mikrofonen gick inte att starta.', 'The microphone could not be started.'));
     console.warn('skarm: mikrofon', x);
   } finally { mikVantar = false; }
 };
@@ -513,11 +541,11 @@ falt.addEventListener('keydown', (e) => {
 
 const GRUND = [['Esc', 'Escape'], ['Tab', 'Tab'], ['Ctrl', '+ControlLeft'], ['Alt', '+AltLeft'], ['Super', '+MetaLeft'],
   ['Home', 'Home'], ['↑', 'ArrowUp'], ['End', 'End'],
-  ['Fn', 'fn'], ['Skift', '+ShiftLeft'], ['Del', 'Delete'], ['PgUp', 'PageUp'], ['PgDn', 'PageDown'],
+  ['Fn', 'fn'], [T('Skift', 'Shift'), '+ShiftLeft'], ['Del', 'Delete'], ['PgUp', 'PageUp'], ['PgDn', 'PageDown'],
   ['←', 'ArrowLeft'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']];
 const FN = [...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ['F' + n, 'F' + n]), ['Fn', 'fn'],
-  ...[9, 10, 11, 12].map(n => ['F' + n, 'F' + n]), ['Kopiera', 'ControlLeft KeyC'], ['Klistra', 'ControlLeft KeyV'], ['Fönster', 'AltLeft Tab']];
-const NAMN = {'↑':'Pil upp', '↓':'Pil ned', '←':'Pil vänster', '→':'Pil höger'};
+  ...[9, 10, 11, 12].map(n => ['F' + n, 'F' + n]), [T('Kopiera', 'Copy'), 'ControlLeft KeyC'], [T('Klistra', 'Paste'), 'ControlLeft KeyV'], [T('Fönster', 'Window'), 'AltLeft Tab']];
+const NAMN = {'↑':T('Pil upp', 'Arrow up'), '↓':T('Pil ned', 'Arrow down'), '←':T('Pil vänster', 'Arrow left'), '→':T('Pil höger', 'Arrow right')};
 function tangenter(fn){
   rad.replaceChildren(...(fn ? FN : GRUND).map(([text, kod]) => {
     const k = document.createElement('button'); k.type = 'button'; k.textContent = text; k.tabIndex = -1;
@@ -591,11 +619,11 @@ document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(do
 setInterval(() => {
   if(!ansluten) return;
   const [bilder, kb, ms, tyst] = skarm.puls();
-  $('matare').textContent = `${bilder} bilder/s · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms${punkt() * dpr() < .99 ? ` · förminskat till ${Math.round(punkt() * dpr() * 100)} %` : ''}`;
+  $('matare').textContent = `${bilder} ${T('bilder/s', 'fps')} · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms${punkt() * dpr() < .99 ? ` · ${T('förminskat till', 'scaled to')} ${Math.round(punkt() * dpr() * 100)} %` : ''}${farger ? ' · ' + FARGER[farger] : ''}`;
   if(tyst > 8000 && !document.hidden){ skarm.koppla_ner(); igen(); }
 }, 1000);
 
-if(!('VideoDecoder' in window)) status('Webbläsaren saknar WebCodecs. Använd en aktuell Chrome, Edge, Safari eller Firefox på datorn.');
+if(!('VideoDecoder' in window)) status(T('Webbläsaren saknar WebCodecs. Använd en aktuell Chrome, Edge, Safari eller Firefox på datorn.', 'The browser lacks WebCodecs. Use a current Chrome, Edge, Safari or Firefox on a computer.'));
 else {
   await start();
   // Det stora minnet tar upp till 400 MB. Telefoner och svaga datorer får det lilla.

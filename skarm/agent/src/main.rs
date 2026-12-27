@@ -4,6 +4,8 @@
 //! kryptering sköts av Tunnelo och Caddy. Den som kan öppna socketen styr
 //! skrivbordet, och är redan samma användare.
 
+mod bildlage;
+mod farg;
 mod flode;
 mod ljud;
 mod mik;
@@ -110,6 +112,7 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> 
             Some(FranKlient::Ping(t)) => s.skicka(TillKlient::Pong(t)),
             Some(FranKlient::RutKvitto(ms)) => s.rut_kvitto(ms),
             Some(FranKlient::GlomRutor) => s.glom_rutor(),
+            Some(FranKlient::Bildlage(v)) => s.bildlage(v),
             Some(FranKlient::NyckelbildTack) => s.nyckelbild(),
             Some(FranKlient::Paus(p)) => s.paus(p),
             Some(FranKlient::Ljud(true)) => {
@@ -141,17 +144,17 @@ fn main() -> Result<(), Fel> {
     let t = s.clone();
     std::thread::spawn(move || {
         let kor = || -> Result<(), Fel> {
+            let katalog = std::env::var("XDG_RUNTIME_DIR")?;
+            let bana = std::env::var("TUNNELO_SKARM_SOCKET").unwrap_or(format!("{katalog}/tunnelo-skarm.sock"));
+            // Kör redan en agent ska den få vara i fred. Före GNOME: annars dyker en extra skärm upp där.
+            if UnixStream::connect(&bana).is_ok() {
+                return Err(format!("en annan agent lyssnar redan på {bana}").into());
+            }
             let u = t.clone();
             let m = Mutter::anslut(move |text| u.skicka(TillKlient::Urklipp(text)))?;
             // Skärmen finns även utan klient, så att program har någonstans
             // att vara och ligger kvar mellan besöken.
             anpassa(&t, &m, 1920, 1080, 100);
-            let katalog = std::env::var("XDG_RUNTIME_DIR")?;
-            let bana = std::env::var("TUNNELO_SKARM_SOCKET").unwrap_or(format!("{katalog}/tunnelo-skarm.sock"));
-            // Kör redan en agent ska den få vara i fred.
-            if UnixStream::connect(&bana).is_ok() {
-                return Err(format!("en annan agent lyssnar redan på {bana}").into());
-            }
             let _ = std::fs::remove_file(&bana);
             let l = UnixListener::bind(&bana)?;
             std::fs::set_permissions(&bana, std::fs::Permissions::from_mode(0o600))?;

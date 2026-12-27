@@ -10,16 +10,18 @@
 //! det spelas film: så länge det finns sådana kodas skärmen också som video,
 //! och webbläsaren visar den bara just där.
 
+use crate::bildlage::Bildlage;
+use crate::farg;
 use crate::flode::Flode;
 use crate::mutter::{Fel, Mutter};
-use crate::rutor::{Rutminne, Svar, FILM_SLUT};
+use crate::rutor::{foton_i_band, Rutminne, Svar, FILM_SLUT};
 use crate::statistik::{self, Lage, Logg, Sekund, Tid};
 use protokoll::rutor::{Ram, LITET, RUTA, STORT};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_video::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
-use protokoll::TillKlient;
+use protokoll::{TillKlient, Val};
 use std::collections::VecDeque;
 use std::sync::{mpsc::Sender, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -77,8 +79,13 @@ struct Inre {
     senast: Option<gst::Sample>,
     ny: bool,
     andrad: Instant,
+    bild: Bildlage,
+    /// När skärmen senast lästes respektive gick till videokodaren.
+    last: Instant,
+    kodad: Instant,
     /// Skärmen på väg till `rutor`.
-    ram: Option<Ram>,
+    /// Med rutorna som var foton innan färgerna minskades.
+    ram: Option<(Ram, Vec<bool>)>,
     /// Storleken på rutmeddelanden som klienten inte kvitterat.
     /// Med tiden den skickades och allt som då var på väg.
     rut_ute: VecDeque<(usize, Instant, usize)>,
@@ -125,6 +132,27 @@ pub struct Rakna {
 }
 
 impl Inre {
+    /// Färgerna ändrades: allt som syns ska skickas på nytt.
+    fn nya_farger(&mut self) {
+        self.ny = self.senast.is_some();
+        self.klar = false;
+        self.beratta_farger();
+    }
+    fn beratta_farger(&self) {
+        if let Some(k) = &self.klient {
+            let _ = k.ut.send(TillKlient::Farger(self.bild.farger() as u8).koda());
+        }
+    }
+    fn satt_kbit(&self) {
+        if let Some(r) = &self.ror {
+            r.kodare.set_property("bitrate", self.flode.kbit.min(self.bild.tak()));
+        }
+    }
+    fn linan_mattes(&mut self) {
+        if self.bild.linan(self.flode.matt_lina(), Instant::now()) {
+            self.nya_farger();
+        }
+    }
     /// En ny skärmbild går iväg.
     fn ny_bild(&mut self) {
         self.sek.nya += 1;
@@ -209,7 +237,7 @@ impl Strom {
         let s = Strom(Arc::new((
             Mutex::new(Inre {
                 ror: None, slakt: 0, klient: None, flode: Flode::ny(nu), senast: None, ny: false, andrad: nu,
-                ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
+                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
                 omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, pts: 0, rakna: Rakna::default(),
                 sek: Sekund::default(), lage: Lage::default(),
             }),
@@ -242,7 +270,7 @@ impl Strom {
                     continue;
                 }
                 let matt = i.ror.as_ref().map_or((0, 0), |r| r.matt);
-                (std::mem::take(&mut i.sek), Lage { matt, kbit: i.flode.kbit, lina: i.flode.lina(), ..i.lage })
+                (std::mem::take(&mut i.sek), Lage { matt, kbit: i.flode.kbit, lina: i.flode.lina(), bild: [i.bild.val() as u8, i.bild.farger() as u8], ..i.lage })
             };
             if let Err(e) = logg.skriv(&s, &l) {
                 eprintln!("statistik: {e}");
@@ -279,12 +307,12 @@ impl Strom {
         let ror = self.bygg(m.nod, matt, slakt)?;
         ror.p.set_state(gst::State::Playing)?;
         self.med(|i| {
-            ror.kodare.set_property("bitrate", i.flode.kbit);
             i.vill_nyckel = true;
             if let Some(k) = &i.klient {
                 let _ = k.ut.send(TillKlient::Strom { bredd: matt.0, hojd: matt.1 }.koda());
             }
             i.ror = Some(ror);
+            i.satt_kbit();
         });
         Ok(())
     }
@@ -408,26 +436,32 @@ impl Strom {
         let (br, ho, steg) = (info.width() as usize, info.height() as usize, ram.plane_stride()[0] as usize);
         let data = ram.plane_data(0)?;
         // Nytt minne till varje bild kostar millisekunder i 4K.
-        let mut px = self.med(|i| std::mem::take(&mut i.ledig));
+        let (mut px, farger) = self.med(|i| (std::mem::take(&mut i.ledig), i.bild.farger().tabell()));
         px.resize(br * ho, 0);
-        let del = ho.div_ceil(LASTRADAR).max(1);
-        std::thread::scope(|t| {
+        // Hela rader av rutor till varje tråd.
+        let del = ho.div_ceil(LASTRADAR).next_multiple_of(RUTA);
+        let foton = std::thread::scope(|t| {
+            let mut tradar = Vec::new();
             for (ut, in_) in px.chunks_mut(del * br).zip(data.chunks(del * steg)) {
-                t.spawn(move || {
+                tradar.push(t.spawn(move || {
                     for (ut, rad) in ut.chunks_mut(br).zip(in_.chunks(steg)) {
-                        for (u, p) in ut.iter_mut().zip(rad[..br * 4].chunks_exact(4)) {
-                            *u = u32::from_le_bytes([p[0], p[1], p[2], 255]);
-                        }
+                        let rad = rad[..br * 4].chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255]));
+                        ut.iter_mut().zip(rad).for_each(|(u, p)| *u = p);
                     }
-                });
+                    let Some(t) = farger else { return Vec::new() };
+                    let foton = ut.chunks(br * RUTA).flat_map(|b| foton_i_band(b, br)).collect();
+                    ut.iter_mut().for_each(|p| *p = farg::byt(t, *p));
+                    foton
+                }));
             }
+            tradar.into_iter().flat_map(|t| t.join().expect("lästråden")).collect()
         });
         self.med(|i| {
             if i.slakt != slakt {
                 return;
             }
             i.laser = None;
-            i.ram = Some(Ram { b: br, h: ho, px });
+            i.ram = Some((Ram { b: br, h: ho, px }, foton));
         });
         Ok(())
     }
@@ -438,10 +472,10 @@ impl Strom {
         let mut takt = Takt { byte: 3000.0, ms: 0.2 };
         loop {
             let mut i = cv.wait_while(m.lock().unwrap(), |i| i.ram.is_none() && !i.vill_facit).unwrap();
-            if let Some(ram) = i.ram.take() {
+            if let Some((ram, foton)) = i.ram.take() {
                 drop(i);
                 cv.notify_all(); // nästa bild kan läsas medan den här räknas
-                if let Err(e) = self.visa(&mut minne, &mut takt, &ram) {
+                if let Err(e) = self.visa(&mut minne, &mut takt, &ram, foton) {
                     eprintln!("rutor: {e}");
                     self.glom_rutor();
                 }
@@ -460,15 +494,15 @@ impl Strom {
     }
 
     /// Skickar en skärmbild, i portioner om den är stor.
-    fn visa(&self, minne: &mut Rutminne, takt: &mut Takt, ram: &Ram) -> Result<(), Fel> {
+    fn visa(&self, minne: &mut Rutminne, takt: &mut Takt, ram: &Ram, foton: Vec<bool>) -> Result<(), Fel> {
         let (m, cv) = &*self.0;
         let borjan = Instant::now();
         let (mut forsta, mut tvinga) = (true, false);
         loop {
-            let (har, kbit) = self.med(|i| {
+            let (har, kbit, film_efter) = self.med(|i| {
                 let stort = i.klient.as_ref().is_some_and(|k| k.stort);
                 let har = std::mem::take(&mut i.glom).then_some((i.minne, if stort { STORT } else { LITET }));
-                (har, i.flode.lina())
+                (har, i.flode.lina(), i.bild.film_efter())
             });
             if let Some(har) = har {
                 // En ny duk är tom även om minnet finns kvar.
@@ -477,6 +511,8 @@ impl Strom {
                     *minne = Rutminne::ny(har.1);
                 }
             }
+            minne.film_efter = film_efter;
+            minne.foton.clone_from(&foton);
             let start = Instant::now();
             let plan = minne.planera(ram, forsta);
             let film = minne.film();
@@ -499,8 +535,8 @@ impl Strom {
             }
             if film > 0 && i.film == 0 {
                 i.ny_film = true; // filmen börjar med bilden vi nu ser
-                if let (Some(kbit), Some(r)) = (i.flode.film_borjar(), &i.ror) {
-                    r.kodare.set_property("bitrate", kbit);
+                if i.flode.film_borjar().is_some() {
+                    i.satt_kbit();
                 }
             }
             i.film = film;
@@ -545,7 +581,16 @@ impl Strom {
                 if let Some(t) = kodar {
                     vanta = vanta.min(t - nu);
                 }
-                if i.film > 0 && (i.ny_film || i.vill_nyckel) && i.laser.is_none() && i.flode.plats() {
+                let mellan = i.bild.mellan();
+                let kvar = |sist: Instant| (sist + mellan).saturating_duration_since(nu);
+                let (kod_kvar, las_kvar) = (kvar(i.kodad), kvar(i.last));
+                if i.ny && !las_kvar.is_zero() {
+                    vanta = vanta.min(las_kvar);
+                }
+                if i.film > 0 && i.ny_film && !kod_kvar.is_zero() {
+                    vanta = vanta.min(kod_kvar);
+                }
+                if i.film > 0 && (i.ny_film && kod_kvar.is_zero() || i.vill_nyckel) && i.laser.is_none() && i.flode.plats() {
                     self.koda(&mut i, nu);
                     continue;
                 }
@@ -564,7 +609,7 @@ impl Strom {
                         vanta = vanta.min(LASTID - (nu - t));
                     }
                 }
-                if i.ny && i.laser.is_none() && kodar.is_none() && i.ram.is_none() && i.plats() {
+                if i.ny && las_kvar.is_zero() && i.laser.is_none() && kodar.is_none() && i.ram.is_none() && i.plats() {
                     i.ny = false;
                     self.las_skarm(&mut i);
                     continue;
@@ -628,12 +673,14 @@ impl Strom {
 
     /// Hämtar skärmen från grafikkortet till `rutor`.
     fn las_skarm(&self, i: &mut Inre) {
+        i.last = Instant::now();
         let (r, s) = (i.ror.as_ref().unwrap(), i.senast.as_ref().unwrap());
         i.laser = r.still_in.push_sample(s).is_ok().then(Instant::now);
     }
 
     fn koda(&self, i: &mut Inre, nu: Instant) {
         i.ny_film = false;
+        i.kodad = nu;
         let nr = i.nr;
         i.nr = i.nr.wrapping_add(1);
         i.i_kodaren.push_back((nr, nu));
@@ -673,6 +720,8 @@ impl Strom {
                 let _ = k.ut.send(TillKlient::Strom { bredd: r.matt.0, hojd: r.matt.1 }.koda());
             }
             i.klient = Some(k);
+            i.bild = Bildlage::default();
+            i.beratta_farger();
             i.glom = true;
             i.minne = minne;
             i.sek = Sekund::default();
@@ -713,11 +762,10 @@ impl Strom {
             if let Some(t) = i.flode.senaste.take() {
                 i.sek.tid(Tid::Video, t);
             }
-            if let Some(kbit) = ny {
-                if let Some(r) = &i.ror {
-                    r.kodare.set_property("bitrate", kbit);
-                }
+            if ny.is_some() {
+                i.satt_kbit();
             }
+            i.linan_mattes();
         });
     }
     pub fn satt_omritare(&self, f: Box<dyn Fn() + Send>) {
@@ -728,7 +776,16 @@ impl Strom {
             if let Some((_, nar, ute)) = i.rut_ute.pop_front() {
                 i.flode.rutor_framme(ute, nar.elapsed().saturating_sub(Duration::from_millis(eget.into())), Instant::now());
                 i.sek.tid(Tid::Rutor, nar.elapsed());
+                i.linan_mattes();
             }
+        });
+    }
+    pub fn bildlage(&self, v: Val) {
+        self.med(|i| {
+            if i.bild.valj(v) {
+                i.nya_farger();
+            }
+            i.satt_kbit();
         });
     }
     pub fn glom_rutor(&self) {

@@ -1653,7 +1653,7 @@ SKARM_STAPLAR = 120
 _SKARM_SUMMOR = ("fangade", "hoppade", "nya", "ra", "video", "video_byte", "nycklar",
                  "rutmedd", "rut_byte", "rut_upp", "glomda", "film")
 _SKARM_LISTOR = {"rutor": 5, "foto": 2, "behov": 6}
-_SKARM_NU = ("t", "start", "matt", "kbit", "lina", "minne")
+_SKARM_NU = ("t", "start", "matt", "kbit", "lina", "minne", "bild")
 
 
 def _skarm_rader(fran, till):
@@ -1718,7 +1718,7 @@ def _skarm_minuter(fran, till):
                             continue
                         m = d["minuter"].setdefault(r["t"] // 60 * 60, _skarm_tom())
                         _skarm_lagg(m, r)
-                        m.update((k, r[k]) for k in _SKARM_NU if k != "t")
+                        m.update((k, r.get(k)) for k in _SKARM_NU if k != "t")
             except OSError:
                 pass
         return [{**m, "t": t} for dygn in range(fran // 86400, till // 86400 + 1)
@@ -1748,7 +1748,7 @@ def skarm_sammanstall(rader, fran, till):
         d["tider"] = {n: [_skarm_percentil(h, .5), _skarm_percentil(h, .95), sum(h.values())]
                       for n, h in d["tider"].items()}
     return {"fran": fran, "till": till, "steg": steg, "allt": allt,
-            "nu": sist and {k: sist[k] for k in _SKARM_NU},
+            "nu": sist and {k: sist.get(k) for k in _SKARM_NU},
             "delar": [{"t": fran + i * steg, **delar[i]} for i in sorted(delar)]}
 
 

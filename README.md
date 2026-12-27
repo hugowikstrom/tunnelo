@@ -72,6 +72,26 @@ efter 0,35 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som int
 (minnet, duken) och avkodarstopp, och `visas` är skalan bilden visas i, i promille.
 
 
+### Bildlägen
+Menyn *Bild* väljer mellan skarp bild och mindre trafik (`agent/src/bildlage.rs`):
+
+| Läge | Färger | Annat |
+|---|---|---|
+| Auto (förval) | Alla. Under 2,5 Mbit/s 4 096, under 1,2 Mbit/s 256 | Sänker efter 2 s, höjer efter 8 s på dubbelt så bra lina |
+| Skarp | Alla | |
+| Snabb | Alla | Film blir video efter två ändringar i stället för fyra |
+| Snål | 256 | Högst 15 bilder/s, film högst 1,5 Mbit/s |
+| Snålast | 16 grå | Som snål |
+
+Färgerna minskas innan bilden delas i rutor (`farg.rs`), så rutminnet och
+kontrollsumman är desamma. Foton måste däremot kännas igen på originalfärgerna
+(`foton_i_band`), annars ser film ut som text och går som rutor. På arbetsdagens
+381 skärmbilder nedan blev det 17,7 MB med alla färger, 13,1 MB med 4 096, 12,0 MB med
+256 och 10,9 MB i grått.
+
+Skrivbordssidan finns på svenska och engelska: `T(sv, en)` i skriptet. Besked från
+agenten och servern översätts i `BESKED`.
+
 Hur mycket båda sidor minns är mätt på 381 skärmbilder från en arbetsdag och en
 film i ett hörn:
 

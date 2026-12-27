@@ -33,9 +33,8 @@ const NIVA: i32 = 9;
 const SKYMT: u64 = 700;
 /// Så många trådar packar foton.
 const TRADAR: usize = 6;
-/// Så här lätt blir en ruta film: så många ändringar i rad med ett foto i,
-/// med högst så många millisekunder emellan. Bredvid film räcker vad som helst.
-const FILM_ANDRINGAR: u8 = 4;
+/// Film är ändringar i rad (`Rutminne::film_efter`) med ett foto i, med högst så
+/// många millisekunder emellan. Bredvid film räcker vad som helst.
 const FILM_TAKT: u64 = 700;
 /// Så många ändringar i rad med text gör den skarp, fast den rör sig.
 const FILM_SKRIFT: u8 = 3;
@@ -94,6 +93,10 @@ pub struct Rutminne {
     /// Portioner som varje skärmruta fått vänta på att bli aktuell.
     vantat: Vec<u16>,
     rorelse: Vec<Rorelse>,
+    pub film_efter: u8,
+    /// Rutor som var foton innan färgerna minskades. Efteråt ser de ut som text.
+    /// Tom när alla färger är med.
+    pub foton: Vec<bool>,
     start: Instant,
     /// Räknar nya rutor. Med `utslangda` (ruta → klocka) går det att säga hur
     /// stort förrådet hade behövt vara. Bara för statistiken.
@@ -162,7 +165,7 @@ impl Rutminne {
         Rutminne {
             id, serie: 0, zstd: None, platser: HashMap::new(), lediga: (0..storlek.platser as u16).rev().collect(), forra: Ram::default(),
             forra_karta: Vec::new(), forra_film: Vec::new(), nycklar: vec![0; storlek.platser], flytt: Vec::new(), storlek,
-            packat: 0, byte: 0, vantat: Vec::new(), rorelse: Vec::new(), start: Instant::now(), klocka: 0, utslangda: HashMap::new(),
+            packat: 0, byte: 0, vantat: Vec::new(), rorelse: Vec::new(), film_efter: 4, foton: Vec::new(), start: Instant::now(), klocka: 0, utslangda: HashMap::new(),
             #[cfg(test)]
             tid: None,
         }
@@ -240,7 +243,7 @@ impl Rutminne {
                 let yta = if self.forra_karta[i] == TOM { HELA } else { andrad_yta(&bit, &self.forra, (x, y)) };
                 let r = &mut self.rorelse[i];
                 (r.summa, r.senast) = (summa, nu);
-                r.skrift = if skrift(&bit) { (r.skrift + 1).min(FILM_SKRIFT) } else { 0 };
+                r.skrift = if skrift(&bit) && !self.foton.get(i).is_some_and(|f| *f) { (r.skrift + 1).min(FILM_SKRIFT) } else { 0 };
                 r.yta = forena(r.yta, yta);
             }
         }
@@ -339,13 +342,14 @@ impl Rutminne {
             let foto = matches!(s.kalla, Kalla::Foto);
             s.var.retain(|&i| {
                 let r = self.rorelse[i];
+                let foto = foto || self.foton.get(i).is_some_and(|f| *f);
                 let andringar = if nu - r.senast <= FILM_TAKT { r.andringar.saturating_add(1) } else { 1 };
                 let granne = || match filmgrannar(&self.rorelse, i, kol) {
                     0 => false,
                     1 => !skrift(&s.bit), // text intill en film ska vara skarp
                     _ => true,
                 };
-                let film = andringar >= FILM_ANDRINGAR && (foto || granne());
+                let film = andringar >= self.film_efter && (foto || granne());
                 let yta = if !film || self.forra_karta[i] == TOM { HELA } else { andrad_yta(&s.bit, &self.forra, (i % kol * RUTA, i / kol * RUTA)) };
                 self.rorelse[i] = Rorelse { andringar, senast: nu, film, summa: s.nyckel, skrift: 0, yta };
                 if film {
@@ -618,7 +622,21 @@ fn ren(bit: &Bitar) -> Kalla {
 /// Fotografi eller film: grannar är nästan aldrig exakt lika. Då är det billigare
 /// att gissa punkterna än att leta efter dem i ordboken.
 fn foto(bit: &Bitar) -> bool {
-    bit.chunks_exact(RUTA).map(|r| r.windows(2).filter(|p| p[0] == p[1]).count()).sum::<usize>() < RUTA * RUTA * FOTOGRANS / 100
+    bit.chunks_exact(RUTA).map(lika).sum::<usize>() < FOTO_LIKA
+}
+const FOTO_LIKA: usize = RUTA * RUTA * FOTOGRANS / 100;
+fn lika(rad: &[u32]) -> usize {
+    rad.windows(2).filter(|p| p[0] == p[1]).count()
+}
+/// Vilka rutor i ett band av högst `RUTA` rader som är foton. Rutor som sticker
+/// utanför är det inte.
+pub fn foton_i_band(px: &[u32], b: usize) -> Vec<bool> {
+    let mut n = vec![0; b.div_ceil(RUTA)];
+    for rad in px.chunks_exact(b) {
+        n.iter_mut().zip(rad.chunks(RUTA)).for_each(|(n, r)| *n += lika(r) + RUTA - r.len());
+    }
+    let saknas = (RUTA - (px.len() / b).min(RUTA)) * (RUTA - 1);
+    n.into_iter().map(|n| n + saknas < FOTO_LIKA).collect()
 }
 const FOTOGRANS: usize = 25;
 
@@ -1017,6 +1035,30 @@ mod prov {
         assert!(!skrift(&bit));
     }
 
+    #[test]
+    fn film_kanns_igen_aven_med_fa_farger() {
+        use crate::farg::{byt, Farger};
+        let t = Farger::Farre.tabell().unwrap();
+        for (med, ska) in [(false, false), (true, true)] {
+            let mut m = Rutminne::ny(LITET);
+            for i in 0..12 {
+                // Mjukt, som film: få hopp när färgerna är få.
+                let px = (0..256 * 192usize).map(|p| {
+                    let v = 60 + (p % 256 + p / 256 + i * 9) as u32 / 4 + (p * 7919 + i * 31) as u32 % 3;
+                    0xff00_0000 | v << 16 | (v + 20) << 8 | (v + 60)
+                }).collect::<Vec<u32>>();
+                if med {
+                    m.foton = px.chunks(256 * RUTA).flat_map(|b| foton_i_band(b, 256)).collect();
+                    assert!(m.foton.iter().all(|f| *f));
+                }
+                m.tid = Some(i as u64 * 40);
+                let r = Ram { b: 256, h: 192, px: px.iter().map(|p| byt(t, *p)).collect() };
+                m.nasta(&r, usize::MAX, true).unwrap();
+            }
+            assert_eq!(m.film() == 12, ska);
+        }
+    }
+
     /// `cargo test --release -- --ignored --nocapture tid`
     #[test]
     #[ignore]
@@ -1074,6 +1116,8 @@ mod prov {
         let (mut nu, mut ut, mut foto, mut rutor, mut behov, mut glomda) = (0, 0, [0; 2], [0u32; 5], [0u32; 6], 0);
         let (mut pack, mut upp, mut mest, mut filmbyte) = (0.0, 0.0, 0.0f64, 0);
         let bilder = filer("BILDER");
+        use crate::farg::{byt, Farger};
+        let farger = [Farger::Alla, Farger::Tusental, Farger::Farre, Farger::Gra][tal("FARG", 0)];
         for (n, f) in bilder.iter().enumerate() {
             let mut r = las(f);
             let varv = if film.is_empty() || n % 20 != 10 { 1 } else { film.len() };
@@ -1081,10 +1125,11 @@ mod prov {
                 if varv > 1 {
                     klistra(&mut r, &film[v], 200, 100);
                 }
+                let r = &Ram { px: farger.tabell().map_or_else(|| r.px.clone(), |t| r.px.iter().map(|p| byt(t, *p)).collect()), ..r };
                 nu += if varv > 1 { 41 } else { 2000 };
                 m.tid = Some(nu);
                 let t = Instant::now();
-                let s = m.nasta(&r, usize::MAX, true).unwrap();
+                let s = m.nasta(r, usize::MAX, true).unwrap();
                 let tid = t.elapsed().as_secs_f64() * 1e3;
                 let l = s.m.koda().len();
                 (pack, mest) = (pack + tid, mest.max(tid));

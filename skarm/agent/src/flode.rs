@@ -64,6 +64,11 @@ impl Flode {
         m.get(1).or(m.first()).copied().unwrap_or(self.kbit)
     }
 
+    /// Som `lina`, men inget förrän den är mätt.
+    pub fn matt_lina(&self) -> Option<u32> {
+        (!self.lina.is_empty()).then(|| self.lina())
+    }
+
     /// På en snabb lina beror en kö på att webbläsaren är upptagen. Sämre film
     /// hjälper inte mot det. Är linan inte mätt än gissas ingenting.
     fn golv(&self) -> u32 {

@@ -151,7 +151,7 @@ function rita(){
   const a = d.allt, tomt = !a.sek;
   $('tomt').hidden = !tomt; $('innehall').hidden = tomt;
   if(tomt){ $('tomt').textContent = 'Inga mätvärden för perioden. De samlas medan skrivbordet är öppet.'; $('info').textContent = ''; return; }
-  $('info').textContent = `${d.nu.matt.join(' × ')} · linan klarar minst ${tal(d.nu.lina / 1000, 1)} Mbit/s`;
+  $('info').textContent = `${d.nu.matt.join(' × ')} · linan klarar minst ${tal(d.nu.lina / 1000, 1)} Mbit/s${d.nu.bild ? ` · bild ${['auto', 'skarp', 'snabb', 'snål', 'gråskala'][d.nu.bild[0]]}${['', ', färre färger', ', 256 färger', ''][d.nu.bild[1]]}` : ''}`;
   const ruta = (rubrik, stort, liten) => el('div', {className:'kort'}, el('span', {textContent:rubrik}), el('b', {textContent:stort}), el('span', {textContent:liten}));
   const t = (n, i = 0) => a.tider[n]?.[i] ?? null;
   $('tal').replaceChildren(

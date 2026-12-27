@@ -7,7 +7,7 @@
 mod ljud;
 mod rutor;
 
-use protokoll::{matt, tangenter, FranKlient, TillKlient, VERSION};
+use protokoll::{matt, tangenter, FranKlient, TillKlient, Val, VERSION};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -136,6 +136,7 @@ impl App {
                 *self.pekare.borrow_mut() = Some(if png.is_empty() { Form::Gomd } else { Form::ny(x, y, &png) });
                 self.visa_pekare();
             }
+            Some(TillKlient::Farger(f)) => self.beratta("farger", &f.to_string()),
             None => console::warn_1(&"skarm: okänt meddelande".into()),
         }
     }
@@ -571,6 +572,12 @@ impl Skarm {
     }
     pub fn urklipp(&self, t: String) {
         self.0.skicka(FranKlient::Urklipp(t));
+    }
+    /// 0 auto, 1 skarp, 2 snabb, 3 snål, 4 grå. Skickas efter varje anslutning.
+    pub fn bildlage(&self, val: u8) {
+        if let Some(v) = Val::fran(val) {
+            self.0.skicka(FranKlient::Bildlage(v));
+        }
     }
     pub fn slapp(&self) {
         self.0.slapp();
