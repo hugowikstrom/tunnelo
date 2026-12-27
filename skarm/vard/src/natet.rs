@@ -297,3 +297,23 @@ pub fn sattets_namn(s: Satt) -> &'static str {
         Satt::Losen => t("lösenordet", "the password"),
     }
 }
+
+#[cfg(test)]
+mod prov {
+    /// Proven i övrigt går okrypterat till en lokal server. Det här fångar att
+    /// TLS alls går att sätta upp: ett fel ska komma från nätet, inte en krasch.
+    #[tokio::test]
+    async fn wss_gar_att_satta_upp() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("wss://localhost:{}", l.local_addr().unwrap().port());
+        let (r, halsning) = tokio::join!(super::ring(&url), async {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = [0; 3];
+            tokio::io::AsyncReadExt::read_exact(&mut s, &mut b).await.unwrap();
+            b
+        });
+        assert!(r.is_err());
+        assert_eq!(halsning[..2], [0x16, 3], "TLS ClientHello");
+    }
+}

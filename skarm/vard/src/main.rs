@@ -83,6 +83,8 @@ fn main() -> Result<(), Fel> {
 /// `fonster`: ska det börja minimerat? `None` är utan fönster.
 fn kor(k: Konfig, fonster: Option<bool>) -> Result<(), Fel> {
     let ti = Tillstand::ny(k, fonster.is_some());
+    // Flera bibliotek drar in var sin kryptering, och då måste en väljas.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let skarm = skarm::Skarm::ny();
     if ti.titta(|i| i.konfig.har_losen()) {
