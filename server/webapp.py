@@ -5,10 +5,8 @@ En HTTP-brygga in i maskiner du redan kan nå. Logga in i webbläsaren och få
 en riktig terminal, en filhanterare eller ett grafiskt skrivbord — utan
 SSH-klient, från vilken enhet som helst.
 
-Nätverkslagret sköts av Tailscale. Tidigare byggde Tunnelo ett eget
-hub-and-spoke-VPN med WireGuard; det är borttaget eftersom Tailscale löser
-samma problem med ACL:er, MagicDNS och NAT-traversering. Med det försvann
-också enhetshanteringen, QR-koderna och curl-installationsskripten.
+Dessutom nätet mellan datorerna (nat.py och nat/): Tunnelo sätter dem på samma
+krypterade nät, direkt mellan varandra när det går och annars via relä.
 
 Kör:
     ./venv/bin/python webapp.py
@@ -20,7 +18,7 @@ Inloggning: e-postbaserad magisk länk, bunden till webbläsaren som begärde
 den. Första användaren skapas via setup-flödet och blir admin.
 
 Miljövariabler:
-    TUNNELO_WEBPORT        port för webbsidan (default 80)
+    TUNNELO_WEBPORT        port för webbsidan (default 8090)
     TUNNELO_KNOWN_HOSTS    kända SSH-värdnycklar (default server/known_hosts)
     TUNNELO_RESEND_KEY     Resend-nyckel för utskick av inloggningslänkar
     TUNNELO_SMTP_HOST      SMTP-server som alternativ till Resend. Utan någon
@@ -49,7 +47,7 @@ from datetime import timedelta
 from email.message import EmailMessage
 
 # Ladda hemligheter/inställningar från server/.env (KEY=VALUE per rad) om filen
-# finns — MÅSTE ske före "import hub" som läser TUNNELO_HUB_PORT vid import.
+# finns. Före importerna nedan, som läser miljön.
 # Riktiga miljövariabler vinner (setdefault skriver bara om de saknas).
 _envfil = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 if os.path.exists(_envfil):
@@ -64,6 +62,7 @@ from flask import (Flask, Response, g, redirect, render_template, request,
                    send_file, session, url_for)
 from flask_sock import Sock
 
+import nat
 import sprak
 
 app = Flask(__name__)
@@ -546,6 +545,7 @@ def injicera_sprak():
         "lang": lang,
         "sprak_lista": sprak.SPRAK,
         "fjarr_pa": rela_nyckel() is not None,
+        "nat_pa": nat.nyckel() is not None,
     }
 
 
@@ -744,7 +744,8 @@ def svara_inloggad(epost, admin):
     """Logga in, gör enheten betrodd (30-dagars glidande cookie) och gå till startsidan."""
     logga_in(epost, admin)
     token = betro_enhet(epost)
-    resp = redirect(url_for("home"))
+    kod = session.pop("vidare", None)  # var på väg att godkänna en dator
+    resp = redirect(url_for("nat_anslut", kod=kod) if kod else url_for("home"))
     resp.set_cookie("tunnelo_device", token, max_age=BETRODD_GILTIGHET,
                     httponly=True, secure=True, samesite="Lax")
     return resp
@@ -791,7 +792,7 @@ def krav_login():
         return
     # Normalt läge: inloggning/verifiering + magic + curl-installlänk är öppna.
     if request.endpoint in ("login", "verify", "setup", "setup_verify",
-                            "magic", "inbjudan", "vard_sida"):
+                            "magic", "inbjudan", "vard_sida", "nat_installera"):
         return
     if not inloggad():
         # Känd enhet? Logga in direkt utan mail.
@@ -800,6 +801,9 @@ def krav_login():
         if ep and ep in las_anvandare():
             logga_in(ep, las_anvandare()[ep].get("admin", False))
             g.fornya_device = device  # förnya cookiens 30-dagarsfönster
+            return
+        # De här två tar själva hand om den som inte är inloggad.
+        if request.endpoint in ("home", "nat_anslut"):
             return
         return redirect(url_for("login"))
 
@@ -1032,11 +1036,6 @@ def skapa_user():
     return redirect(url_for("users_sida"))
 
 
-# allowed_ips togs bort med WireGuard. Det var ett routningsdirektiv i
-# klientconfigen, inte en kontroll appen upprätthöll — vem som når vad
-# avgörs numera av Tailscales ACL:er.
-
-
 @app.route("/users/bjud-in", methods=["POST"])
 def bjud_in():
     """Lägg till adressen OCH skapa en inbjudan att lämna över för hand.
@@ -1121,10 +1120,18 @@ def ta_bort_user():
     users = las_anvandare()
     # Skydda admins och en själv från borttagning.
     if epost in users and not users[epost].get("admin"):
+        # Datorerna först: går det inte ska kontot stå kvar i listan så att man kan försöka igen.
+        if not nat.bort_konto(epost):
+            app.logger.error("tunnelo: datorerna for %s kunde inte tas bort ur natet", epost)
+            return render_template("users.html", users=list(users.values()), jag=session.get("epost"), ny_inbjudan=None,
+                                   fel="natet"), 503
         users.pop(epost)
         spara_anvandare(users)
         rela_stang(epost)
     return redirect(url_for("users_sida"))
+
+
+nat.koppla(app, inloggad, las_anvandare, strypt)
 
 
 def _tjanstkonto():
@@ -1135,7 +1142,9 @@ def _tjanstkonto():
 
 @app.route("/")
 def home():
-    """Startsida: SSH-sessioner. Nätverkslagret sköts av Tailscale."""
+    """Startsidan: anslutningarna, eller en presentation för den som inte är inloggad."""
+    if not inloggad():
+        return render_template("start.html", filer=nat.filer(), server=request.host_url.rstrip("/"))
     return render_template("home.html", is_admin=ar_admin(), konto=_tjanstkonto())
 
 

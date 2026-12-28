@@ -1,7 +1,78 @@
-> Portal för fjärråtkomst: SSH-terminal, tmux, filer och hela skrivbordet i
-> webbläsaren. Drift på aix-pro: `aiserver-tunnelo` på 127.0.0.1:8090 bakom Caddy.
->
-> VPN- och WireGuard-avsnitten längre ner beskriver en tidigare arkitektur.
+# Tunnelo
+
+Tunnelo sätter dina datorer på samma krypterade nät, var de än står, och låter dig
+nå dem från webbläsaren när du inte kan installera något: terminal, filer och skrivbord.
+
+| Del | Var | Drift på aix-pro |
+|---|---|---|
+| [Nätet mellan datorerna](#nätet-mellan-datorerna) | `nat/` | `tunnelo-nat`, 127.0.0.1:8256 (publik) och 8257 (intern) |
+| Portalen | `server/` | `aiserver-tunnelo`, 127.0.0.1:8090 |
+| [Skrivbordet](#skrivbordet-skarm) | `skarm/` | `tunnelo-skarm` och `tunnelo-skrivbord` |
+| [Fjärrskrivbord bakom NAT](#datorer-bakom-nat-tunnelo-värd) | `skarm/vard`, `skarm/rela` | `tunnelo-rela`, 127.0.0.1:8255 |
+
+Allt ligger bakom Caddy på `tunnelo.nattviken.com`.
+
+## Nätet mellan datorerna
+
+```bash
+curl -fsSL https://tunnelo.nattviken.com/install.sh | sh     # Linux och Mac
+tunnelo status
+ssh anna@server.tunnelo
+```
+
+```
+laptop ◀════════ WireGuard, direkt när det går ════════▶ server
+   │                                                        │
+   ├──WSS──▶ styrserver: vilka hör ihop, var finns de ◀─WSS──┤
+   └──WSS──▶ relä: skickar vidare krypterade paket ◀────WSS──┘
+```
+
+| Katalog | Uppgift |
+|---|---|
+| `nat/vag` | Väljer väg: allt börjar på reläet, båda sidor söker samtidigt en direkt väg, och trafiken flyttas dit när den svarar |
+| `nat/klient` | Tjänsten och kommandot `tunnelo`. Det som skiljer mellan systemen finns i `os_*.go` |
+| `nat/server` | Styrservern (SQLite) och reläet (ingen databas) |
+| `nat/paket` | `bygg.sh` bygger för Linux, Mac och Windows, allt på Linux |
+| `server/nat.py` | Portalens sidor: Mina datorer, godkännande, engångsnycklar |
+
+Adresserna är 10.213.0.0/16. 100.64.0.0/10 går inte, eftersom Tailscale stoppar den. De två går att
+köra samtidigt. Namnen `NAMN.tunnelo` skrivs i hosts-filen mellan två märken.
+
+**Säkerhet.** Privata nycklar skapas på datorn och lämnar den aldrig. En ny dator kommer in när någon som är
+inloggad godkänner koden, eller med en engångsnyckel som gäller en timme. Datorer på olika konton ser inte varandra.
+Styrservern bestämmer vilka datorer som hör ihop, så den som tar över den kan lägga till en egen.
+En borttagen dator är ute direkt hos de andra, och senast efter en timme ur reläet.
+Alla datorer på samma konto når varandras alla portar som inte datorns egen brandvägg stänger.
+
+### Bygga ut
+Trafiken är det som tar slut först, inte styrservern. Reläerna släpper in datorer på en signerad biljett, så ett till är
+bara en process till, på vilken maskin som helst bakom HTTPS:
+
+```bash
+tunnelo-nat --visa-nyckel --db nat.db                        # på styrservern
+tunnelo-nat --bara-rela --nyckel NYCKELN --lyssna 127.0.0.1:8256
+```
+
+Skriv alla reläer i en fil, `[{"id":"hem","url":"https://tunnelo.nattviken.com"}, …]`, och starta styrservern med
+`--relaer FIL`. Datorerna väljer själva det närmaste. Styrservern är en enda process. När den är nere fortsätter
+direkta förbindelser, men nya datorer kommer inte in och reläbiljetterna gäller högst en timme.
+
+Mätt på aix-pro 2026-12-28 med `nat/prov/last`: 5 000 anslutna datorer på 500 konton, 0,7 GB minne, en ändring når de
+andra på 0,1 s och 20 000 små paket i sekunden genom reläet utan förlust.
+
+### Bygga, prova, driftsätta
+```bash
+nat/driftsatt.sh                    # prov, bygge, paket och omstart
+sudo nat/prov/nat.sh KLIENT SERVER  # datorer bakom NAT i egna nätverksnamnrum, 50 s
+```
+
+Höj `nat/VERSION` när klienten ändras. Datorerna uppgraderas genom att installationen körs igen.
+
+### Begränsningar
+- Windows och Mac är byggda men inte provade på riktiga datorer. Programmen är inte signerade.
+- Byter båda sidors routrar port för varje mottagare går trafiken via relä.
+- Ingen app för telefoner, ingen delning mellan konton och inga regler för vem som når vad inom ett konto.
+- Windows räknar nätet som offentligt, så delade mappar kan behöva släppas fram i brandväggen.
 
 ## Anslutningarna (startsidan)
 
@@ -154,8 +225,6 @@ stor pekare mot sin egen pil. Fullt tangentbordslås finns
 bara i Chrome och Edge. Mutters gränssnitt är interna och kan ändras med GNOME;
 allt som rör dem finns i `agent/src/mutter.rs`.
 
----
-
 ### Inställningsraden i helskärm
 Når musen överkanten visas *⚙ Inställningar* bredvid webbläsarens kryss. Den fäller
 ut raden som en meny, som stängs när musen lämnat den eller man klickar på
@@ -196,67 +265,11 @@ Kvarvarande risk: i webbläsaren kommer klienten från servern. Den som tar öve
 
 Provprogrammen får aldrig hitta det riktiga skrivbordet: kör värden med `env -i`, egen `DISPLAY` och egen `HOME`.
 
-# Tunnelo
+## Portalen
 
-Ett privat, krypterat VPN i Tailscale-stil, byggt i Python ovanpå WireGuard.
-Kan köras på två sätt:
-
-- **Webbportal (hub-and-spoke)** ← *det snygga flödet.* Logga in på en websida,
-  skapa en enhet, scanna en QR-kod med officiella WireGuard-appen → uppkopplad.
-- **Mesh (klient-agent)** — noder kopplar direkt till varandra via en CLI.
-  (Se längst ner.)
-
----
-
-## Webbportal (rekommenderat)
-
-### Så funkar det
-```
-   telefon/dator  ──scanna QR──►  WireGuard-app  ──UDP-tunnel──►  Tunnelo-nav (servern)
-        ▲                                                              │
-        └────────── webbsida på port 80/443 (Caddy → Flask) ──────────┘
-                    (här loggar du in & skapar enheten)
-```
-
-- **Webbsidan** (Flask) körs på port 80/443 — där loggar du in och skapar enheter.
-- **Navet** är ett WireGuard-interface (`tunnelo-hub`, 10.44.0.1) som alla enheter
-  kopplar in mot. Servern lägger till din enhet som *peer* live.
-- **Klienten** är den **officiella WireGuard-appen** (iOS/Android/dator, gratis).
-  Du scannar bara QR-koden — ingen egen app behövs.
-
-> **Obs:** WireGuard är UDP och går på port 51820, inte "genom" port 80.
-> Webb*portalen* går på 80/443; VPN-*tunneln* på UDP 51820.
-
-### Kör
-```bash
-cd server
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-
-# Flask kör som root (behövs för wg-kommandon):
-sudo -E env \
-  TUNNELO_ENDPOINT="tunnelo.nattviken.com" \
-  TUNNELO_WEBPORT=8090 \
-  TUNNELO_SMTP_HOST="smtp.din-mailleverantör.se" \
-  TUNNELO_SMTP_USER="..." TUNNELO_SMTP_PASS="..." \
-  ./venv/bin/python webapp.py
-```
-> Utan `TUNNELO_SMTP_HOST` skrivs inloggningskoden i serverloggen istället för
-> att mailas — praktiskt vid test.
-
-**Caddy** står redan framför på `tunnelo.nattviken.com` (i `/etc/caddy/Caddyfile`)
-och proxar till Flask på 8090 med automatisk HTTPS.
-
-### Första start & inloggning (email-tvåstegsverifiering)
-1. **Första gången** portalen startas finns ingen användare → du skickas till en
-   *setup-sida* som frågar efter **admin-mailadressen**. En kod mailas; ange den
-   så skapas admin och du loggas in.
-2. **Admin** kan sedan gå till *Hantera användare* och lägga till fler mailadresser.
-3. **Inloggning** för alla: ange mailadress → en 6-siffrig engångskod mailas (gäller
-   10 min, engångs) → ange koden. Adresser som inte är registrerade får:
-   *"Adressen är inte registrerad i tvåstegsverifieringen"*.
-
-Användarna sparas i `server/users.json` (gitignorad).
+Vid första besöket skapas en administratör. Därefter kommer nya användare in genom en inbjudan från *Användare*.
+Inloggning sker med en länk i mejlet, som bara fungerar i webbläsaren som bad om den. `install.sh` i roten sätter
+upp portalen på en ny server och `konfigurera.py` lägger in nycklar.
 
 ### Som app på telefonen
 Mobiler får en ruta om att installera Tunnelo (`templates/_installera.html`). Android
@@ -269,59 +282,14 @@ Appen på iPhone delar inte kakor med Safari. Mejlets inloggningslänk ska därf
 och klistras in på väntesidan i appen. Det finns ingen service worker: utan servern
 finns inget att visa.
 
-### Miljövariabler (webapp)
-| Variabel | Default | Betydelse |
-|----------|---------|-----------|
-| `TUNNELO_ENDPOINT` | maskinens IP | serverns publika `ip:port` som enheter kopplar mot |
-| `TUNNELO_WEBPORT` | `80` | port Flask lyssnar på (sätt 8090 bakom Caddy) |
-| `TUNNELO_HUB_PORT` | `51820` | WireGuard-navets UDP-port (byt om upptagen) |
-| `TUNNELO_ALLOWED` | `10.44.0.0/24` | vad som routas genom VPN. `0.0.0.0/0` = **full tunnel** |
-| `TUNNELO_SMTP_HOST` | (ingen) | SMTP-server för koder. Utan denna loggas koden istället |
-| `TUNNELO_SMTP_PORT/USER/PASS/FROM` | `587` / — | SMTP-inloggning |
+### Miljövariabler
+| Variabel | Förval | Betydelse |
+|---|---|---|
+| `TUNNELO_WEBPORT` | `8090` | port som portalen lyssnar på |
+| `TUNNELO_KNOWN_HOSTS` | `server/known_hosts` | godkända SSH-servrar |
+| `TUNNELO_RESEND_KEY` | | nyckel för utskick av inloggningslänkar |
+| `TUNNELO_SMTP_HOST/PORT/USER/PASS/FROM` | | SMTP i stället för Resend. Utan båda skrivs länken i loggen |
+| `TUNNELO_NAT_NYCKEL`, `TUNNELO_NAT_URL` | `server/nat.key`, `http://127.0.0.1:8257` | nätet. Utan nyckelfilen är det dolt |
+| `TUNNELO_RELA_NYCKEL`, `TUNNELO_RELA_URL` | `server/rela.key`, `http://127.0.0.1:8255` | Tunnelo Värd, på samma sätt |
 
-### Web-terminal (SSH i webbläsaren)
-Portalen har en inbyggd SSH-terminal (`Öppna SSH-terminal` på startsidan).
-Den kör i webbläsaren (xterm.js) och kopplar via en websocket till en riktig
-SSH-session (paramiko på servern). Praktiskt på **mobilen** där SSH annars är
-krångligt — logga in på portalen, öppna terminalen mot servern eller en maskin
-på VPN-nätet (`10.44.0.x`). Skyddas av samma inloggning som resten av portalen.
-
-Portalen är **mobilanpassad** (responsiv layout, staplas snyggt på små skärmar).
-
----
-
-## Om NAT och brandväggar
-Hub-and-spoke löser det mesta av NAT-problemet automatiskt: klienter bakom
-brandvägg skickar *utgående* UDP till navet, och `PersistentKeepalive = 25`
-(finns i klient-configen) håller hålet öppet så trafik kan gå både in och ut —
-**så länge navet har en publik, nåbar IP**. Då behövs ingen hålslagning.
-
-Det WireGuard *inte* löser själv är **direkt peer-to-peer mellan två NAT:ade
-klienter** (mesh utan att gå via navet). Det kräver STUN (upptäck egen publik
-ip:port), UDP-hålslagning och ett relä (TURN/DERP) som fallback — se *Nästa steg*.
-
----
-
-## Mesh (klient-agent) — alternativ
-
-Noder kopplar direkt till varandra via en CLI istället för mot ett nav.
-
-```bash
-# server
-cd server && source venv/bin/activate
-TUNNELO_TOKEN="min-token" TUNNELO_PORT=8088 python app.py
-
-# klient
-cd client && cp config.example.ini config.ini   # fyll i server_url + token
-sudo python3 tunnelo.py up        # up | down | status | sync
-```
-
----
-
-## Avgränsningar (MVP)
-- **Ingen NAT-traversering** ännu — servern/navet behöver publik, nåbar IP.
-- Servern genererar enhetens privata nyckel (standard för QR-portaler, men mindre
-  "rent" än att klienten gör det själv). Nyckeln finns bara i den nedladdade filen.
-- Enkel inloggning (delat lösen). Riktig per-användare-auth blir senare.
-
-Se `../.claude/plans/soft-scribbling-whale.md` för plan och nästa steg.
+Prova: `python -m unittest test_nat test_anslutningar test_skarm test_central_auth` i `server/`.

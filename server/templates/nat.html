@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block titel %}: {{ 'my computers' if en else 'mina datorer' }}{% endblock %}
+{% block topphoger %}<a class="btn ghost" href="{{ url_for('home') }}">{{ 'Connections' if en else 'Anslutningar' }}</a>{% endblock %}
+{% block innehall %}
+<style>
+  .wrap{max-width:860px}
+  @media (prefers-color-scheme:light){:root{--accent:#0969b8;--pa-accent:#fff;--danger:#c62828} button,.btn{color:#fff}}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .rubrik{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;margin:0 0 .8rem}
+  .rubrik h1{font-size:1.35rem;margin:0}
+  .dator{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:.2rem 1rem;align-items:center;padding:.9rem 0;border-top:1px solid var(--line)}
+  .dator:first-child{border-top:0;padding-top:0}.dator:last-child{padding-bottom:0}
+  .dator .namn{font-weight:650;overflow-wrap:anywhere}
+  .dator .adr{font:.85rem/1.5 ui-monospace,monospace;color:var(--dim)}
+  .dator .lage{color:var(--dim);font-size:.88rem;display:flex;align-items:center;gap:.5rem}
+  .dator .lage::before{content:"";width:9px;height:9px;flex:none;border-radius:50%;border:2px solid var(--dim)}
+  .dator .lage.uppe{color:var(--txt)} .dator .lage.uppe::before{background:#2ea043;border-color:#2ea043}
+  .dator .knappar{display:flex;gap:.4rem}
+  .dator .knappar button,.sek{background:transparent;color:var(--txt);border:1px solid var(--line);padding:.4rem .7rem;font:600 .85rem/1.4 inherit;font-family:inherit}
+  .dator .knappar .bort{color:var(--danger)}
+  @media (max-width:640px){.dator{grid-template-columns:minmax(0,1fr) auto}.dator .lage{grid-row:2;grid-column:1}.dator .knappar{grid-row:1/3;grid-column:2;flex-direction:column}}
+  dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--txt);padding:1.3rem;width:min(440px,calc(100vw - 2rem))}
+  dialog::backdrop{background:#000a}
+  dialog h2{margin-top:0} dialog .rad{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap}
+  dialog button.farlig{background:var(--danger);color:#fff}
+  details{margin-top:1rem} summary{cursor:pointer;font-weight:600}
+  .card .hamta{border:0;padding:0}
+</style>
+<div class="rubrik"><h1>{{ 'My computers' if en else 'Mina datorer' }}</h1><span class="muted" id="antal"></span></div>
+<div class="card" id="lista" aria-live="polite"><p class="muted" style="margin:0">{{ 'Loading…' if en else 'Hämtar…' }}</p></div>
+<div class="card">
+  <h2>{{ 'Add a computer' if en else 'Lägg till en dator' }}</h2>
+  {% if filer %}{% include "_nat_hamta.html" %}
+  <details>
+    <summary>{{ 'Without a browser, for servers' if en else 'Utan webbläsare, för servrar' }}</summary>
+    <p class="muted">{{ 'A key adds one computer to your account and works once, within an hour. Do not share it.' if en else 'En nyckel lägger till en dator på ditt konto och fungerar en gång, inom en timme. Dela den inte.' }}</p>
+    <button type="button" class="sek" id="nynyckel">{{ 'Create key' if en else 'Skapa nyckel' }}</button>
+    <div id="nyckel" hidden style="margin-top:.8rem">
+      <div class="kommando"><code></code><button type="button" data-kopiera>{{ 'Copy' if en else 'Kopiera' }}</button></div>
+      <p class="muted">{{ 'For Linux and Mac. On Windows, install first and then run tunnelo up --key followed by the key.' if en else 'För Linux och Mac. På Windows installerar du först och kör sedan tunnelo up --nyckel följt av nyckeln.' }}</p>
+    </div>
+  </details>
+  {% else %}<p class="muted">{{ 'There is nothing to download right now.' if en else 'Det finns inget att hämta just nu.' }}</p>{% endif %}
+</div>
+<dialog id="ruta"><form method="dialog"><h2></h2><p></p><input type="text" maxlength="40" autocapitalize="none" autocomplete="off" aria-label="{{ 'Name' if en else 'Namn' }}"><div class="fel" role="alert" hidden></div>
+  <div class="rad"><button type="button" class="sek" value="nej">{{ 'Cancel' if en else 'Avbryt' }}</button><button type="submit" id="ja"></button></div></form></dialog>
+<script>
+(() => {
+  const EN = {{ en|tojson }}, T = (sv, e) => EN ? e : sv;
+  const OS = {linux: 'Linux', windows: 'Windows', darwin: 'macOS'};
+  const lista = document.getElementById('lista'), bas = {{ url_for('nat_sida')|tojson }};
+  const el = (t, k, x) => { const e = document.createElement(t); if(k) e.className = k; if(x != null) e.textContent = x; return e; };
+  const nar = (s) => {
+    const d = Date.now() / 1000 - s, r = new Intl.RelativeTimeFormat(EN ? 'en' : 'sv', {numeric: 'auto'});
+    return d < 90 ? T('nyss', 'just now') : d < 5400 ? r.format(-Math.round(d / 60), 'minute') : d < 129600 ? r.format(-Math.round(d / 3600), 'hour') : r.format(-Math.round(d / 86400), 'day');
+  };
+  const posta = async (v, d) => {
+    try {
+      const s = await fetch(bas + '/' + v, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(d || {})});
+      const j = await s.json();
+      return s.ok ? j : {fel: j.fel || T('Det gick inte.', 'It did not work.')};
+    } catch { return {fel: T('Ingen kontakt med Tunnelo.', 'No contact with Tunnelo.')}; }
+  };
+  let fore = '';
+  async function hamta(){
+    let j;
+    try { const s = await fetch(bas + '/enheter'); if(s.status === 403 || s.redirected){ location.reload(); return; } j = await s.json(); } catch { j = {fel: 1}; }
+    if(j.fel){ if(!fore) lista.replaceChildren(el('p', 'muted', T('Listan går inte att hämta just nu. Försöker igen.', 'The list is not available right now. Trying again.'))); return; }
+    const nu = JSON.stringify(j.enheter.map((e) => [e.id, e.namn, e.uppe, e.version, !e.uppe && nar(e.sedd)]));
+    if(nu === fore) return;
+    fore = nu;
+    document.getElementById('antal').textContent = j.enheter.length ? T(`${j.enheter.filter((e) => e.uppe).length} av ${j.enheter.length} anslutna`, `${j.enheter.filter((e) => e.uppe).length} of ${j.enheter.length} connected`) : '';
+    if(!j.enheter.length){
+      lista.replaceChildren(el('strong', '', T('Inga datorer än', 'No computers yet')), el('p', 'muted', T('Installera på den första här nedanför. Den syns här så fort du godkänt den.', 'Install on the first one below. It appears here as soon as you approve it.')));
+      return;
+    }
+    lista.replaceChildren(...j.enheter.map((e) => {
+      const r = el('div', 'dator'), a = el('div'), k = el('div', 'knappar');
+      a.append(el('div', 'namn', e.namn), el('div', 'adr', e.ip));
+      const byt = el('button', '', T('Byt namn', 'Rename')), bort = el('button', 'bort', T('Ta bort', 'Remove'));
+      byt.setAttribute('aria-label', byt.textContent + ' ' + e.namn); bort.setAttribute('aria-label', bort.textContent + ' ' + e.namn);
+      byt.onclick = () => fraga(T('Byt namn', 'Rename'), T(`Datorn nås sedan på det nya namnet följt av .tunnelo.`, `The computer is then reached at the new name followed by .tunnelo.`), T('Spara', 'Save'), 'byt', e, true);
+      bort.onclick = () => fraga(T(`Ta bort ${e.namn}?`, `Remove ${e.namn}?`), T('Den kopplas ner direkt och når inte längre dina andra datorer. Kör tunnelo up på den för att lägga till den igen.', 'It is disconnected at once and no longer reaches your other computers. Run tunnelo up on it to add it again.'), T('Ta bort', 'Remove'), 'bort', e, false);
+      k.append(byt, bort);
+      r.append(a, el('div', 'lage' + (e.uppe ? ' uppe' : ''), (OS[e.os] || e.os) + ', ' + (e.uppe ? T('ansluten', 'connected') : T('sågs ', 'seen ') + nar(e.sedd))), k);
+      return r;
+    }));
+  }
+  const ruta = document.getElementById('ruta'), falt = ruta.querySelector('input'), felrad = ruta.querySelector('.fel'), ja = document.getElementById('ja');
+  let gor;
+  function fraga(rubrik, text, knapp, vad, e, namn){
+    ruta.querySelector('h2').textContent = rubrik; ruta.querySelector('p').textContent = text;
+    ja.textContent = knapp; ja.className = namn ? '' : 'farlig'; felrad.hidden = true;
+    falt.hidden = !namn; falt.value = namn ? e.namn : '';
+    gor = () => posta(vad, {id: e.id, namn: falt.value});
+    ruta.showModal(); if(namn) falt.select();
+  }
+  ruta.querySelector('[value=nej]').onclick = () => ruta.close();
+  ruta.querySelector('form').onsubmit = async (ev) => {
+    ev.preventDefault(); ja.disabled = true;
+    const s = await gor(); ja.disabled = false;
+    if(s.fel){ felrad.textContent = s.fel; felrad.hidden = false; return; }
+    ruta.close(); hamta();
+  };
+  const ny = document.getElementById('nynyckel');
+  if(ny) ny.onclick = async () => {
+    ny.disabled = true; const s = await posta('nyckel'); ny.disabled = false;
+    const n = document.getElementById('nyckel'); n.hidden = false;
+    n.querySelector('code').textContent = s.nyckel ? `curl -fsSL {{ server }}/install.sh | sh -s -- --nyckel ${s.nyckel}` : s.fel;
+  };
+  hamta(); setInterval(() => { if(!document.hidden) hamta(); }, 5000);
+})();
+</script>
+{% endblock %}

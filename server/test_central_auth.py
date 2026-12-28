@@ -27,7 +27,8 @@ class CentralAuthTests(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'webapp.py', 'exec'), namespace)
         self.namespace = namespace
         self.app.before_request(namespace['krav_login'])
-        self.app.add_url_rule('/', 'home', lambda: jsonify(dict(session)))
+        self.app.add_url_rule('/', 'home', lambda: 'start')  # öppen
+        self.app.add_url_rule('/terminal', 'terminal', lambda: jsonify(dict(session)))
         self.app.add_url_rule('/login', 'login', lambda: 'login')
         self.app.add_url_rule('/logout', 'logout', namespace['logout'])
         self.client = self.app.test_client()
@@ -35,12 +36,12 @@ class CentralAuthTests(unittest.TestCase):
 
     def test_exact_mapping_revalidation_and_no_trusted_device(self):
         with patch.object(webbauth, 'user_for', side_effect=[{'username': 'huggo'}, None]):
-            response = self.client.get('/')
+            response = self.client.get('/terminal')
             self.assertEqual(response.json['epost'], 'hugo.wikstrom@gmail.com')
             self.assertTrue(response.json['ais_central'])
             self.assertTrue(response.json['admin'])
             self.assertFalse(any('tunnelo_device' in value for value in response.headers.getlist('Set-Cookie')))
-            self.assertEqual(self.client.get('/').status_code, 302)
+            self.assertEqual(self.client.get('/terminal').status_code, 302)
         with self.client.session_transaction() as state:
             self.assertNotIn('inloggad', state)
             self.assertNotIn('epost', state)
@@ -50,20 +51,20 @@ class CentralAuthTests(unittest.TestCase):
         for central in [{'username': 'intruder'}, {'username': 'huggo'}]:
             self.users = {}
             with patch.object(webbauth, 'user_for', return_value=central):
-                self.assertEqual(self.client.get('/').status_code, 302)
+                self.assertEqual(self.client.get('/terminal').status_code, 302)
 
     def test_native_session_remains_native(self):
         with self.client.session_transaction() as state:
             state.update(inloggad=True, epost='native@example.test', admin=False)
         with patch.object(webbauth, 'user_for', side_effect=AssertionError('must use native session')):
-            response = self.client.get('/')
+            response = self.client.get('/terminal')
             self.assertEqual(response.json['epost'], 'native@example.test')
             self.assertFalse(response.json['admin'])
             self.assertNotIn('ais_central', response.json)
 
     def test_service_failure_fails_closed(self):
         with patch.object(webbauth, 'user_for', side_effect=RuntimeError('unavailable')):
-            self.assertEqual(self.client.get('/').status_code, 503)
+            self.assertEqual(self.client.get('/terminal').status_code, 503)
 
     def test_logout_revokes_central(self):
         with patch.object(webbauth, 'user_for', return_value={'username': 'huggo'}), patch.object(webbauth, 'revoke') as revoke:

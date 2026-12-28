@@ -29,7 +29,7 @@ class SkarmTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         rot = Path(cls.tmp.name)
-        for f in ("webapp.py", "sprak.py"):
+        for f in ("webapp.py", "sprak.py", "nat.py"):
             shutil.copy(HAR / f, rot / f)
         for d in ("templates", "static"):
             shutil.copytree(HAR / d, rot / d)

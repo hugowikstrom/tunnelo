@@ -2,6 +2,7 @@
 {% set en = lang == 'en' %}
 {% block topphoger %}
 <nav class="nav">
+  {% if nat_pa %}<a href="{{ url_for('nat_sida') }}">{{ 'My computers' if en else 'Mina datorer' }}</a>{% endif %}
   {% if is_admin %}<a href="{{ url_for('users_sida') }}">{{ 'Users' if en else 'Användare' }}</a>
   <a href="{{ url_for('config_sida') }}">{{ 'Configuration' if en else 'Konfiguration' }}</a>{% endif %}
   <a href="{{ url_for('hjalp_sida') }}">{{ 'Help' if en else 'Hjälp' }}</a>

@@ -2,6 +2,7 @@
 {% block titel %} — {{ t('anvandare') }}{% endblock %}
 {% block topphoger %}<a class="btn ghost" href="{{ url_for('home') }}">{{ t('tillbaka') }}</a>{% endblock %}
 {% block innehall %}
+{% if fel %}<div class="fel" role="alert">{{ 'The user was not removed, because their computers could not be removed from the network right now. Try again shortly.' if lang=='en' else 'Användaren togs inte bort, eftersom deras datorer inte gick att ta bort ur nätet just nu. Försök igen om en stund.' }}</div>{% endif %}
 <div class="card">
   <h2>{{ t('lagg_till_anvandare') }}</h2>
   <form method="post" action="{{ url_for('skapa_user') }}">

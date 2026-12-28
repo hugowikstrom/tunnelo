@@ -1,22 +1,11 @@
 # Hemligheter — får ALDRIG upp på GitHub
-# navets privata WireGuard-nyckel:
-server/hub_keys/
-# enheters privata nycklar:
-server/devices.json
-# innehåller token:
-client/config.ini
 # användare (mailadresser + roller):
 server/users.json
-state.json
-server/state.json
 
 # Python
 server/venv/
 __pycache__/
 *.pyc
-
-# WireGuard-configar som genereras lokalt
-*.conf
 
 server/.env
 
@@ -42,3 +31,7 @@ server/rela.key
 
 # byggs med skarm/paket/bygg-linux.sh
 server/static/vard/
+
+# nätet: nyckeln som delas med tunnelo-nat, och det nat/paket/bygg.sh bygger
+server/nat.key
+server/static/nat/

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% set os = {'linux': 'Linux', 'windows': 'Windows', 'darwin': 'macOS'} %}
+{% block titel %}: {{ 'approve computer' if en else 'godkänn dator' }}{% endblock %}
+{% block innehall %}
+<div class="card" style="max-width:480px;margin:1.5rem auto 0">
+{% if klar %}
+  <h2>{{ 'The computer is connected' if en else 'Datorn är ansluten' }}</h2>
+  <p>{{ 'Your other computers now reach it as' if en else 'Dina andra datorer når den nu som' }} <strong>{{ klar.namn }}.tunnelo</strong> ({{ klar.ip }}).</p>
+  <p style="margin-bottom:0"><a class="btn" href="{{ url_for('nat_sida') }}">{{ 'Show my computers' if en else 'Visa mina datorer' }}</a></p>
+{% elif dator %}
+  <h2>{{ 'Add this computer?' if en else 'Lägg till den här datorn?' }}</h2>
+  <div class="row"><span class="muted">{{ 'Name' if en else 'Namn' }}</span><strong>{{ dator.namn }}</strong></div>
+  <div class="row"><span class="muted">System</span><span>{{ os.get(dator.os, dator.os) }}</span></div>
+  <div class="row"><span class="muted">{{ 'Internet address' if en else 'Internetadress' }}</span><span>{{ dator.ip }}</span></div>
+  <div class="row"><span class="muted">{{ 'Code' if en else 'Kod' }}</span><span class="ip">{{ dator.kod }}</span></div>
+  <div class="row"><span class="muted">{{ 'Account' if en else 'Konto' }}</span><span style="overflow-wrap:anywhere">{{ konto }}</span></div>
+  <p>{{ 'Only approve if you just installed Tunnelo on it yourself, and the code matches. It will be able to reach all your computers.' if en else 'Godkänn bara om du själv nyss installerat Tunnelo på den och koden stämmer. Den kommer att kunna nå alla dina datorer.' }}</p>
+  <form method="post" style="display:flex;gap:.6rem;flex-wrap:wrap">
+    <button type="submit">{{ 'Add computer' if en else 'Lägg till datorn' }}</button>
+    <a class="btn ghost" href="{{ url_for('home') }}">{{ 'Cancel' if en else 'Avbryt' }}</a>
+  </form>
+{% else %}
+  <h2>{{ 'It did not work' if en else 'Det gick inte' }}</h2>
+  <p>{% if fel == 'kod' %}{{ 'The link has been used or is older than ten minutes. Run tunnelo up on the computer again to get a new one.' if en else 'Länken är använd eller äldre än tio minuter. Kör tunnelo up på datorn igen, så får du en ny.' }}
+  {% elif fel == 'manga' %}{{ 'Too many attempts. Wait ten minutes.' if en else 'För många försök. Vänta tio minuter.' }}
+  {% else %}{{ fel }}{% endif %}</p>
+  <p style="margin-bottom:0"><a class="btn ghost" href="{{ url_for('home') }}">{{ 'To the start page' if en else 'Till startsidan' }}</a></p>
+{% endif %}
+</div>
+{% endblock %}

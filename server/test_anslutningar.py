@@ -48,7 +48,7 @@ class AnslutningsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         rot = Path(self.tmp.name)
-        for f in ("webapp.py", "sprak.py"):
+        for f in ("webapp.py", "sprak.py", "nat.py"):
             shutil.copy(HAR / f, rot / f)
         shutil.copytree(HAR / "templates", rot / "templates")
         os.environ["TUNNELO_KNOWN_HOSTS"] = str(rot / "known_hosts")

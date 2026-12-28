@@ -1,0 +1,181 @@
+<!doctype html>
+{% set en = lang == 'en' %}
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ 'Tunnelo: your computers on the same network, wherever they are' if en else 'Tunnelo: dina datorer på samma nät, var de än står' }}</title>
+<meta name="description" content="{{ 'Install Tunnelo on your Linux, Windows and Mac computers and they reach each other by name, encrypted all the way, without opening ports.' if en else 'Installera Tunnelo på dina datorer med Linux, Windows och Mac, så når de varandra med namn, krypterat hela vägen, utan att öppna portar.' }}">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" content="#f4f7fb" media="(prefers-color-scheme:light)">
+{% include "_app.html" %}
+<script>if(window.somApp) location.replace({{ url_for('login')|tojson }});</script>
+<style>
+  :root{--bg:#0d1117;--card:#161b22;--line:#2b3644;--txt:#e6edf3;--dim:#9aa6b2;--accent:#3fb6ff;--pa-accent:#04121f;--ok:#3fb950;--varn:#e3a53a}
+  @media (prefers-color-scheme:light){:root{--bg:#f4f7fb;--card:#fff;--line:#d5dee8;--txt:#0d1117;--dim:#52606d;--accent:#0969b8;--pa-accent:#fff;--ok:#1a7f37;--varn:#9a6700}}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html{scroll-behavior:smooth}
+  @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+  body{margin:0;background:var(--bg);color:var(--txt);font:1.05rem/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+  .ram{max-width:1120px;margin:0 auto;padding:0 1.25rem}
+  a{color:var(--accent)}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+  header .ram{display:flex;align-items:center;gap:.5rem 1.4rem;padding-block:1rem;flex-wrap:wrap}
+  .marke{display:flex;align-items:center;gap:.6rem;font-size:1.3rem;font-weight:700;margin-right:auto}
+  .marke i{width:1.4rem;height:1.4rem;border-radius:50%;background:radial-gradient(circle at 30% 30%,#3fb6ff,#0a66aa);box-shadow:0 0 0 4px #3fb6ff33}
+  header a{color:var(--dim);text-decoration:none;font-size:.95rem;padding:.4rem 0}
+  header a:hover{color:var(--txt)}
+  header a.in{color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:.4rem .9rem;font-weight:600}
+  @media (max-width:560px){header .ram{gap:.5rem 1rem}header a.sak{display:none}}
+  h1{font-size:clamp(2.1rem,5.2vw,3.6rem);line-height:1.06;letter-spacing:-.03em;margin:0 0 1.1rem;text-wrap:balance;font-weight:750}
+  h2{font-size:clamp(1.45rem,3vw,2rem);line-height:1.2;letter-spacing:-.015em;margin:0 0 .7rem;text-wrap:balance}
+  h3{font-size:1.05rem;margin:0 0 .25rem}
+  p{margin:0 0 1rem;max-width:62ch}
+  .dim{color:var(--dim)}
+  .topp{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:2.5rem 3rem;align-items:center;padding-block:clamp(2rem,6vw,4.5rem) 3.5rem}
+  .topp .ingress{font-size:1.18rem;color:var(--dim)}
+  .topp .hamta{margin-top:1.6rem}
+  section{padding-block:clamp(2.5rem,6vw,4.5rem);border-top:1px solid var(--line)}
+  .tva{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:2rem 3rem;align-items:start}
+  @media (max-width:860px){.topp,.tva{grid-template-columns:minmax(0,1fr)}}
+
+  figure{margin:0;min-width:0}
+  .karta{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1rem 1rem .9rem}
+  .karta svg{display:block;width:100%;height:auto;font-family:inherit}
+  .karta text{fill:var(--txt);font-size:14px}
+  .karta .liten{fill:var(--dim);font-size:12px}
+  .karta .dator{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+  .karta .mur{fill:none;stroke:var(--dim);stroke-width:1.5;stroke-dasharray:3 5}
+  .karta .vag{fill:none;stroke-width:3;stroke-linecap:round;opacity:0;transition:opacity .25s}
+  .karta .vag.d{stroke:var(--ok)} .karta .vag.r{stroke:var(--varn)}
+  .karta[data-vag=direkt] .d,.karta[data-vag=rela] .r{opacity:1}
+  .karta[data-vag=direkt] .rela-ruta{opacity:.45}
+  .rela-ruta{transition:opacity .25s}
+  .valj{display:flex;gap:.5rem;margin:.4rem 0 .7rem;flex-wrap:wrap}
+  .valj button{font:600 .9rem/1.4 inherit;font-family:inherit;background:transparent;color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:.4rem 1rem;cursor:pointer}
+  .valj button[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+  figcaption{font-size:.93rem;color:var(--dim);min-height:4.7em}
+  @media (max-width:520px){figcaption{min-height:7em}}
+
+  ol.steg{list-style:none;padding:0;margin:1.4rem 0 0;counter-reset:s}
+  ol.steg li{counter-increment:s;display:grid;grid-template-columns:2.2rem minmax(0,1fr);gap:.2rem .9rem;padding:1.1rem 0;border-top:1px solid var(--line)}
+  ol.steg li:first-child{border-top:0;padding-top:0}
+  ol.steg li::before{content:counter(s);font-weight:700;color:var(--accent);font-size:1.3rem;line-height:1.25}
+  ol.steg p{margin:0;color:var(--dim)}
+  pre{margin:0;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.1rem 1.2rem;overflow-x:auto;font:.83rem/1.75 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre b{color:var(--accent);font-weight:600}
+  pre .g{color:var(--ok)} pre .v{color:var(--varn)} pre .n{color:var(--dim)}
+
+  .ser{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 2.5rem;margin-top:1.4rem}
+  @media (max-width:640px){.ser{grid-template-columns:minmax(0,1fr);gap:1.5rem}}
+  .ser h3{padding-bottom:.6rem;border-bottom:1px solid var(--line)}
+  .ser ul{list-style:none;margin:0;padding:0}
+  .ser li{padding:.6rem 0;border-bottom:1px solid var(--line)}
+  dl{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:1.6rem 2.5rem}
+  dt{font-weight:650} dd{margin:.2rem 0 0;color:var(--dim)}
+  footer{border-top:1px solid var(--line);color:var(--dim);font-size:.9rem}
+  footer .ram{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;padding-block:1.6rem}
+  footer a{color:inherit}
+</style>
+</head>
+<body>
+<header><div class="ram">
+  <div class="marke"><i></i>Tunnelo</div>
+  {% if filer %}<a class="sak" href="#installera">{{ 'Install' if en else 'Installera' }}</a>{% endif %}
+  <a class="sak" href="#sakerhet">{{ 'Security' if en else 'Säkerhet' }}</a>
+  {% if en %}<a href="{{ url_for('byt_sprak', lang='sv') }}" lang="sv">Svenska</a>{% else %}<a href="{{ url_for('byt_sprak', lang='en') }}" lang="en">English</a>{% endif %}
+  <a class="in" href="{{ url_for('login') }}">{{ 'Log in' if en else 'Logga in' }}</a>
+</div></header>
+
+<main>
+<div class="ram topp">
+  <div>
+    <h1>{{ 'Your computers on the same network, wherever they are' if en else 'Dina datorer på samma nät, var de än står' }}</h1>
+    <p class="ingress">{{ 'Install Tunnelo on each computer and log in. They then reach each other by name, encrypted all the way, and you never open a port in the router.' if en else 'Installera Tunnelo på varje dator och logga in. Sedan når de varandra med namn, krypterat hela vägen, och du öppnar aldrig någon port i routern.' }}</p>
+    {% if filer %}{% include "_nat_hamta.html" %}
+    <p class="dim" style="font-size:.9rem;margin-top:.9rem">{{ 'You need an account. The person who runs this server invites you.' if en else 'Du behöver ett konto. Den som driver servern bjuder in dig.' }}</p>{% endif %}
+  </div>
+  <figure class="karta" data-vag="direkt" id="karta">
+    <svg viewBox="0 0 520 300" role="img" aria-labelledby="kt">
+      <title id="kt">{{ 'A laptop at a café and a server at home, each behind a router, with a relay on the internet between them' if en else 'En laptop på ett kafé och en server hemma, bakom var sin router, med ett relä på internet emellan' }}</title>
+      <path class="mur" d="M176 118V288M344 118V288"/>
+      <g class="rela-ruta"><rect class="dator" x="200" y="18" width="120" height="56" rx="12"/><text x="260" y="43" text-anchor="middle">{{ 'relay' if en else 'relä' }}</text><text class="liten" x="260" y="61" text-anchor="middle">{{ 'sees only noise' if en else 'ser bara brus' }}</text></g>
+      <path class="vag d" d="M152 206H368"/>
+      <path class="vag r" d="M84 162C90 84 130 48 198 46M322 46C390 48 430 84 436 162"/>
+      <rect class="dator" x="16" y="164" width="136" height="84" rx="12"/><text x="84" y="201" text-anchor="middle">laptop</text><text class="liten" x="84" y="221" text-anchor="middle">10.213.8.4</text>
+      <rect class="dator" x="368" y="164" width="136" height="84" rx="12"/><text x="436" y="201" text-anchor="middle">server</text><text class="liten" x="436" y="221" text-anchor="middle">10.213.61.20</text>
+      <text class="liten" x="84" y="276" text-anchor="middle">{{ 'café' if en else 'kafé' }}</text><text class="liten" x="436" y="276" text-anchor="middle">{{ 'at home' if en else 'hemma' }}</text>
+      <text class="liten" x="176" y="108" text-anchor="middle">router</text><text class="liten" x="344" y="108" text-anchor="middle">router</text>
+    </svg>
+    <div class="valj" role="group" aria-label="{{ 'Path' if en else 'Väg' }}">
+      <button type="button" data-v="direkt" aria-pressed="true">{{ 'Direct' if en else 'Direkt' }}</button>
+      <button type="button" data-v="rela" aria-pressed="false">{{ 'Via relay' if en else 'Via relä' }}</button>
+    </div>
+    <figcaption id="kf" aria-live="polite"></figcaption>
+  </figure>
+</div>
+
+<section><div class="ram tva">
+  <div>
+    <h2>{{ 'From install to connected' if en else 'Från installation till ansluten' }}</h2>
+    <ol class="steg">
+      <li><div><h3>{{ 'Install on the first computer' if en else 'Installera på den första datorn' }}</h3><p>{{ 'One command on Linux and Mac, one file on Windows.' if en else 'Ett kommando på Linux och Mac, en fil på Windows.' }}</p></div></li>
+      <li><div><h3>{{ 'Approve it in the browser' if en else 'Godkänn den i webbläsaren' }}</h3><p>{{ 'Log in and check that the name is right. The computer gets its own address and keeps it.' if en else 'Logga in och se att namnet stämmer. Datorn får en egen adress som den behåller.' }}</p></div></li>
+      <li><div><h3>{{ 'Do the same on the next one' if en else 'Gör likadant på nästa' }}</h3><p>{{ 'They find each other by themselves. SSH, remote desktop, file shares and web pages work as if they were in the same room.' if en else 'De hittar varandra själva. SSH, fjärrskrivbord, delade mappar och webbsidor fungerar som om de stod i samma rum.' }}</p></div></li>
+    </ol>
+  </div>
+  <pre tabindex="0" aria-label="{{ 'Example in a terminal' if en else 'Exempel i en terminal' }}"><b>$ tunnelo status</b>
+{% if en %}10.213.8.4    laptop   macOS    this computer
+10.213.61.20  server   Linux    <span class="g">direct 203.0.113.7:41642, 9.4 ms</span>
+10.213.140.9  office   Windows  <span class="v">via relay</span>
+10.213.33.71  cabin    Linux    <span class="n">offline</span>{% else %}10.213.8.4    laptop   macOS    den här datorn
+10.213.61.20  server   Linux    <span class="g">direkt 203.0.113.7:41642, 9.4 ms</span>
+10.213.140.9  kontor   Windows  <span class="v">via relä</span>
+10.213.33.71  stugan   Linux    <span class="n">frånkopplad</span>{% endif %}
+
+<b>$ ssh anna@server.tunnelo</b>
+anna@server:~$</pre>
+</div></section>
+
+<section id="sakerhet"><div class="ram">
+  <h2>{{ 'What we see, and what we cannot see' if en else 'Vad vi ser, och vad vi inte kan se' }}</h2>
+  <p class="dim">{{ 'The computers talk using WireGuard. Each one creates its own key, and the private half never leaves it.' if en else 'Datorerna talar med varandra genom WireGuard. Var och en skapar sin egen nyckel, och den privata halvan lämnar aldrig datorn.' }}</p>
+  <div class="ser">
+    <div><h3>{{ 'The Tunnelo server knows' if en else 'Tunnelos server vet' }}</h3><ul>
+      <li>{{ 'Which computers belong to your account, and their names' if en else 'Vilka datorer som hör till ditt konto och vad de heter' }}</li>
+      <li>{{ 'Their public keys and current internet addresses' if en else 'Deras publika nycklar och nuvarande internetadresser' }}</li>
+      <li>{{ 'How much traffic passes through the relay' if en else 'Hur mycket trafik som går genom reläet' }}</li></ul></div>
+    <div><h3>{{ 'The Tunnelo server cannot see' if en else 'Tunnelos server kan inte se' }}</h3><ul>
+      <li>{{ 'What you send, not even when it goes through the relay' if en else 'Vad du skickar, inte ens när det går via relä' }}</li>
+      <li>{{ 'Your private keys' if en else 'Dina privata nycklar' }}</li>
+      <li>{{ 'Traffic that goes directly between your computers' if en else 'Trafik som går direkt mellan dina datorer' }}</li></ul></div>
+  </div>
+  <p class="dim" style="margin-top:1.6rem">{{ 'You still have to trust the server on one point: it says which computers belong to you. Someone who took it over could add a computer of their own to your network. It would then show in tunnelo status. To learn their own address, the computers also ask public servers at Cloudflare and Google, which see the address but nothing else.' if en else 'På en punkt måste du ändå lita på servern: den säger vilka datorer som är dina. Den som tog över den skulle kunna lägga till en egen dator i ditt nät, och den syns då i tunnelo status. För att få veta sin egen adress frågar datorerna också öppna servrar hos Cloudflare och Google, som ser adressen men inget annat.' }}</p>
+</div></section>
+
+<section><div class="ram">
+  <h2>{{ 'Also in the browser' if en else 'Även i webbläsaren' }}</h2>
+  <p class="dim" style="margin-bottom:1.8rem">{{ 'When you are at a computer where you cannot install anything, log in here instead.' if en else 'Sitter du vid en dator där du inte kan installera något loggar du in här i stället.' }}</p>
+  <dl>
+    <div><dt>Terminal</dt><dd>{{ 'SSH and tmux, also on the phone. The session is still there when you come back.' if en else 'SSH och tmux, även på telefonen. Sessionen finns kvar när du kommer tillbaka.' }}</dd></div>
+    <div><dt>{{ 'Files' if en else 'Filer' }}</dt><dd>{{ 'Browse, download and upload over SFTP.' if en else 'Bläddra, hämta och ladda upp över SFTP.' }}</dd></div>
+    <div><dt>{{ 'Remote desktop' if en else 'Fjärrskrivbord' }}</dt><dd>{{ 'See and control the screen of a Linux computer, with sound.' if en else 'Se och styr skärmen på en dator med Linux, med ljud.' }}{% if fjarr_pa %} <a href="{{ url_for('vard_sida') }}">{{ 'Get Tunnelo Host' if en else 'Hämta Tunnelo Värd' }}</a>{% endif %}</dd></div>
+  </dl>
+</div></section>
+</main>
+<footer><div class="ram"><span>Tunnelo</span>{% if filer %}<span>{{ 'Version' }} {{ filer.version }}</span>{% endif %}<span>{{ 'WireGuard is a registered trademark of Jason A. Donenfeld.' if en else 'WireGuard är ett registrerat varumärke som tillhör Jason A. Donenfeld.' }}</span></div></footer>
+<script>
+(() => {
+  const karta = document.getElementById('karta'), text = document.getElementById('kf');
+  const T = {{ ({'direkt': 'Both computers knock at the same moment, so each router lets the answer in. The traffic then takes the shortest path and never passes us.', 'rela': 'Some networks stop everything except web traffic. The packets then go through a relay. They are already encrypted, so the relay can pass them on but not read them.'} if en else {'direkt': 'Båda datorerna knackar på i samma ögonblick, så var och en av routrarna släpper in svaret. Trafiken tar sedan den kortaste vägen och passerar aldrig oss.', 'rela': 'En del nät stoppar allt utom webbtrafik. Då går paketen via ett relä. De är redan krypterade, så reläet kan skicka dem vidare men inte läsa dem.'})|tojson }};
+  const visa = (v) => {
+    karta.dataset.vag = v; text.textContent = T[v];
+    karta.querySelectorAll('[data-v]').forEach((k) => k.setAttribute('aria-pressed', k.dataset.v === v));
+  };
+  karta.addEventListener('click', (e) => { const k = e.target.closest('[data-v]'); if(k) visa(k.dataset.v); });
+  visa('direkt');
+})();
+</script>
+</body>
+</html>

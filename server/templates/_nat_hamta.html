@@ -1,0 +1,71 @@
+{# Så installeras Tunnelo på en dator. Används på startsidan och på Mina datorer.
+   Rätt system väljs av sig självt men går alltid att byta. #}
+<div class="hamta" id="installera">
+  <div class="flikar" role="tablist" aria-label="{{ 'Operating system' if en else 'Operativsystem' }}">
+    {% for id, namn in (('linux', 'Linux'), ('windows', 'Windows'), ('mac', 'Mac')) %}
+    <button type="button" role="tab" id="flik-{{ id }}" aria-controls="ruta-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}" {{ '' if loop.first else 'tabindex=-1' }}>{{ namn }}</button>
+    {% endfor %}
+  </div>
+  {% macro rad(text) %}<div class="kommando"><code>{{ text }}</code><button type="button" data-kopiera>{{ 'Copy' if en else 'Kopiera' }}</button></div>{% endmacro %}
+  <div role="tabpanel" id="ruta-linux" aria-labelledby="flik-linux">
+    <p>{{ 'Run this in a terminal:' if en else 'Kör det här i en terminal:' }}</p>
+    {{ rad('curl -fsSL ' ~ server ~ '/install.sh | sh') }}
+    <p class="not">{{ 'A link appears. Open it and approve the computer. Requires systemd, Intel/AMD or ARM, 64-bit.' if en else 'En länk visas. Öppna den och godkänn datorn. Kräver systemd och 64 bitar, Intel/AMD eller ARM.' }}</p>
+  </div>
+  <div role="tabpanel" id="ruta-windows" aria-labelledby="flik-windows" hidden>
+    {% if filer.windows %}
+    <p><a class="stor" href="{{ url_for('static', filename='nat/' ~ filer.windows.namn) }}">{{ 'Download for Windows' if en else 'Hämta för Windows' }}</a></p>
+    <p class="not">{{ 'Open the file, and approve the computer in the browser when it asks.' if en else 'Öppna filen och godkänn sedan datorn i webbläsaren.' }}
+      {{ 'The program is not signed yet, so Windows shows a warning. Choose “More info” and then “Run anyway”.' if en else 'Programmet är inte signerat än, så Windows varnar. Välj ”Mer information” och sedan ”Kör ändå”.' }}
+      {{ 'Windows 10 or later. Preview: not yet tested on a real Windows computer.' if en else 'Windows 10 eller senare. Förhandsversion: inte provad på en riktig Windows-dator än.' }}</p>
+    {% endif %}
+  </div>
+  <div role="tabpanel" id="ruta-mac" aria-labelledby="flik-mac" hidden>
+    <p>{{ 'Open Terminal and run:' if en else 'Öppna Terminal och kör:' }}</p>
+    {{ rad('curl -fsSL ' ~ server ~ '/install.sh | sh') }}
+    <p class="not">{{ 'Your browser opens so you can approve the computer. Apple silicon and Intel. Preview: not yet tested on a real Mac.' if en else 'Webbläsaren öppnas så att du kan godkänna datorn. Apple silicon och Intel. Förhandsversion: inte provad på en riktig Mac än.' }}</p>
+  </div>
+</div>
+<style>
+  .hamta{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem 1.1rem;min-width:0}
+  .flikar{display:flex;gap:.3rem;margin:0 0 .9rem;border-bottom:1px solid var(--line)}
+  .flikar button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;margin-bottom:-1px;color:var(--dim);
+    padding:.5rem .8rem;font:600 .95rem/1.4 inherit;font-family:inherit;cursor:pointer}
+  .flikar button[aria-selected=true]{color:var(--txt);border-color:var(--accent)}
+  .hamta p{margin:.5rem 0}
+  .hamta .not{color:var(--dim);font-size:.87rem}
+  .hamta .stor{display:inline-block;background:var(--accent);color:var(--pa-accent,#04121f);font-weight:650;text-decoration:none;border-radius:9px;padding:.75rem 1.2rem}
+  .kommando{display:flex;align-items:center;gap:.6rem;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:.3rem .3rem .3rem .75rem}
+  .kommando code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font:.77rem/2.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .kommando button{flex:none;background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:7px;padding:.45rem .8rem;font:600 .85rem/1.4 inherit;font-family:inherit;cursor:pointer}
+</style>
+<script>
+(() => {
+  const flikar = [...document.querySelectorAll('.flikar [role=tab]')];
+  const valj = (f, fokus) => {
+    for(const x of flikar){
+      const pa = x === f;
+      x.setAttribute('aria-selected', pa); x.tabIndex = pa ? 0 : -1;
+      document.getElementById(x.getAttribute('aria-controls')).hidden = !pa;
+    }
+    if(fokus) f.focus();
+  };
+  flikar.forEach((f, i) => {
+    f.onclick = () => valj(f);
+    f.onkeydown = (e) => {
+      const d = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+      if(d) valj(flikar[(i + d + flikar.length) % flikar.length], true);
+    };
+  });
+  const p = navigator.userAgentData?.platform || navigator.platform || '';
+  valj(document.getElementById(/win/i.test(p) ? 'flik-windows' : /mac/i.test(p) ? 'flik-mac' : 'flik-linux'));
+  document.addEventListener('click', async (e) => {
+    const k = e.target.closest('[data-kopiera]');
+    if(!k) return;
+    const c = k.parentElement.querySelector('code'), fore = k.dataset.fore ||= k.textContent;
+    try { await navigator.clipboard.writeText(c.textContent); k.textContent = {{ ('Copied' if en else 'Kopierat')|tojson }}; }
+    catch { getSelection().selectAllChildren(c); k.textContent = {{ ('Selected' if en else 'Markerat')|tojson }}; }
+    setTimeout(() => { k.textContent = fore; }, 1800);
+  });
+})();
+</script>
