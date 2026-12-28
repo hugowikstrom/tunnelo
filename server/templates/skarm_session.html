@@ -20,7 +20,7 @@
     left:var(--rutx);width:var(--ruta);height:auto;max-height:calc(100% - 94px);overflow:hidden auto;padding:6px;
     border:1px solid #475264;border-radius:10px;box-shadow:0 8px 30px #000a}
   :fullscreen #botten.framme :is(button,select){width:100%;min-width:0;height:28px;padding:0 .5rem;font-size:.8rem;text-align:left;border-radius:6px}
-  :fullscreen #botten.framme :is(select,#helskarm,#matare,[data-hem]){grid-column:1/-1}
+  :fullscreen #botten.framme :is(select,#matare,[data-hem]){grid-column:1/-1}
   :fullscreen #botten.framme #matare{margin:0 .2rem;white-space:normal}
   :fullscreen #matta,:fullscreen #matare:not(:has(#extra:not(:empty))){display:none}
   #installningar{position:fixed;top:52px;left:var(--rutx);width:var(--ruta);height:32px;border-radius:10px;padding:0 .6rem;
@@ -30,6 +30,17 @@
   #installningar[data-niva="1"] rect:nth-child(-n+1){fill:#f85149}
   #installningar[data-niva="2"] rect:nth-child(-n+2){fill:#d29922}
   #installningar[data-niva="3"] rect:nth-child(-n+3),#installningar[data-niva="4"] rect{fill:#3fb950}
+  /* Graferna ligger i skrivbordets överlist, till vänster om systemikonerna.
+     Klick går igenom, och under pekaren bleknar de så att listen syns. */
+  #grafer{position:absolute;top:0;right:8px;display:flex;align-items:center;gap:.45rem;padding:0 .6rem;pointer-events:none;
+    background:#0d1117e6;border-radius:0 0 8px 8px;font-size:.75rem;color:#e6edf3;white-space:nowrap;font-variant-numeric:tabular-nums;transition:opacity .15s}
+  #grafer[hidden]{display:none}
+  #grafer.blek{opacity:.08}
+  #grafer svg{width:72px;height:calc(100% - 8px);flex:none;overflow:visible}
+  #grafer path{vector-effect:non-scaling-stroke;stroke-width:1.5;stroke-linejoin:round;fill:none}
+  #gsvar{stroke:#338ced} #grafer #gtrafik{stroke:#00a888;fill:#00a88840}
+  #grafer span{min-width:3.2em} #grafer #ttrafik{min-width:5.6em} #grafer .dim{color:#9aa4af;min-width:0}
+  @media(max-width:700px){ #grafer .dim{display:none} #grafer svg{width:48px}}
   #lage{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
   @media(pointer:coarse){
     #installningar{height:40px}
@@ -109,6 +120,11 @@
   <button type="submit">{{ 'Connect' if en else 'Anslut' }}</button>
 </form>{% endif %}
 <textarea id="skrivfalt" data-egen autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" aria-label="{{ 'Type on the desktop' if en else 'Skriv på skrivbordet' }}" tabindex="-1"></textarea>
+<div id="grafer" aria-hidden="true" hidden>
+  <svg viewBox="0 0 59 20" preserveAspectRatio="none"><path id="gsvar"/></svg><span id="tsvar"></span>
+  <svg viewBox="0 0 59 20" preserveAspectRatio="none"><path id="gtrafik"/></svg><span id="ttrafik"></span>
+  <span class="dim" id="tovrigt"></span>
+</div>
 <iframe id="statistikram" title="{{ 'Statistics' if en else 'Statistik' }}" hidden></iframe>
 <div id="tips" hidden></div>
 <div id="tangenter" data-egen role="toolbar" aria-label="{{ 'Special keys' if en else 'Specialtangenter' }}" hidden></div>
@@ -146,6 +162,7 @@
   <button id="ljud" aria-pressed="false">{{ 'Sound' if en else 'Ljud' }}</button>
   <button id="mikrofon" aria-pressed="false" title="{{ "Use this device's microphone in programs on the desktop" if en else 'Använd den här enhetens mikrofon i program på skrivbordet' }}">{{ 'Microphone' if en else 'Mikrofon' }}</button>
   <button id="statistik" aria-pressed="false" title="{{ 'Latency and compression' if en else 'Fördröjning och komprimering' }}">{{ 'Statistics' if en else 'Statistik' }}</button>
+  <button id="graf" aria-pressed="false" title="{{ 'Response time and traffic in the top right corner, the last minute' if en else 'Svarstid och trafik i övre högra hörnet, senaste minuten' }}">{{ 'Graphs' if en else 'Grafer' }}</button>
   {% if fjarr %}<button id="urklipp" aria-pressed="false" title="{{ 'Share the clipboard with this computer. Only turn it on for computers you trust.' if en else 'Dela urklippet med den här datorn. Slå bara på det för datorer du litar på.' }}">{{ 'Clipboard' if en else 'Urklipp' }}</button>{% endif %}
   <button id="helskarm">{{ 'Full screen' if en else 'Helskärm' }}</button>
 </div>
@@ -794,16 +811,47 @@ window.visualViewport?.addEventListener('scroll', placera);
 // En flik i bakgrunden ska inte dra bandbredd.
 document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(document.hidden); });
 
+// Graferna i hörnet: senaste minuten, en punkt i sekunden. Null är ett avbrott.
+const svarstider = Array(60).fill(null), trafik = Array(60).fill(0);
+let hamtat = 0; // kB sedan sidan öppnades
+function matpunkt(svar, kb, bilder){
+  svarstider.push(svar); svarstider.shift(); trafik.push(kb * 8 / 1000); trafik.shift(); hamtat += kb;
+  if($('grafer').hidden) return;
+  const linje = (v, minst) => { const tak = Math.max(minst, ...v);
+    return v.map((x, i) => x === null ? '' : `${i && v[i - 1] !== null ? 'L' : 'M'}${i} ${(20 - x / tak * 20).toFixed(1)}`).join(''); };
+  $('gsvar').setAttribute('d', linje(svarstider, 50));
+  $('gtrafik').setAttribute('d', linje(trafik, 1) + 'L59 20L0 20Z');
+  $('tsvar').textContent = svar === null ? '– ms' : `${svar} ms`;
+  $('ttrafik').textContent = `↓ ${trafik[59].toFixed(1)} Mbit/s`;
+  $('tovrigt').textContent = `${bilder} ${T('b/s', 'fps')} · ${hamtat < 1e6 ? (hamtat / 1000).toFixed(1) + ' MB' : (hamtat / 1e6).toFixed(2) + ' GB'}`;
+  // Lika hög som GNOME:s överlist, som är 32 punkter gånger skalan.
+  const list = Math.max(24, Math.min(44, FJARR ? 28 : 32 * matt().skala / 100 * punkt()));
+  $('grafer').style.height = list + 'px';
+  $('grafer').style.right = FJARR || innerWidth < 900 ? '8px' : list * 4.5 + 'px';
+}
+function grafer(pa){
+  $('grafer').hidden = !pa; $('graf').ariaPressed = String(pa); localStorage.setItem('skarm-grafer', pa ? 1 : 0);
+}
+grafer(localStorage.getItem('skarm-grafer') === '1');
+$('graf').onclick = () => { grafer($('grafer').hidden); duk.focus(); };
+for(const h of ['pointermove', 'pointerdown']) window.addEventListener(h, (e) => {
+  if($('grafer').hidden) return;
+  const r = $('grafer').getBoundingClientRect();
+  $('grafer').classList.toggle('blek', e.clientX > r.left - 8 && e.clientX < r.right + 8 && e.clientY < r.bottom + 8);
+}, true);
+
 // Staplarna i helskärm: fyra är snabbt svar, noll är ingen kontakt.
 function laget(niva, text){ $('installningar').dataset.niva = niva; $('lage').textContent = text; }
 laget(0, T('Ansluter…', 'Connecting…'));
 setInterval(() => {
+  if(!ansluten) matpunkt(null, 0, 0);
   if(!ansluten) return laget(0, stoppad ? T('Frånkopplad', 'Disconnected') : T('Ansluter…', 'Connecting…'));
   const [bilder, kb, ms, tyst] = skarm.puls();
   const svar = Math.max(0, Math.round(ms)), mbit = (kb * 8 / 1000).toFixed(1);
   const extra = [punkt() * dpr() < .99 && `${T('förminskat till', 'scaled to')} ${Math.round(punkt() * dpr() * 100)} %`, FARGER[farger]].filter(Boolean).join(' · ');
   $('matta').textContent = `${bilder} ${T('bilder/s', 'fps')} · ${mbit} Mbit/s · ${svar} ms${extra && ' · '}`;
   $('extra').textContent = extra;
+  matpunkt(tyst > 3000 ? null : svar, kb, bilder);
   // Ett uteblivet svar syns inte i den senast mätta tiden.
   if(tyst > 3000) laget(0, T('Inget svar', 'No response'));
   else laget(svar < 50 ? 4 : svar < 100 ? 3 : svar < 200 ? 2 : 1, `${svar} ms · ${bilder} ${T('b/s', 'fps')} · ${mbit} Mbit/s`);
