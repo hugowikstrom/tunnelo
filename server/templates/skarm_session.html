@@ -13,15 +13,29 @@
   #yta{position:absolute;inset:0 0 44px 0;background:#000;overflow:hidden;touch-action:none}
   :fullscreen #yta{bottom:0}
   :fullscreen #botten{display:none}
-  /* I helskärm är raden en meny under knappen bredvid webbläsarens eget kryss,
-     som Chrome ritar mitt i överkanten, 45–93 punkter ner. */
-  :fullscreen #botten.framme{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;top:93px;bottom:auto;right:auto;
-    left:max(8px,min(50% + 34px,100% - 268px));width:260px;height:auto;max-height:calc(100% - 101px);overflow:hidden auto;padding:.6rem;
-    border:1px solid #475264;border-radius:12px;box-shadow:0 8px 30px #000a}
-  :fullscreen #botten.framme :is(button,select){width:100%;min-height:36px;text-align:left}
-  :fullscreen #botten.framme #matare{margin:0 0 .2rem;white-space:normal}
-  #installningar{position:fixed;top:49px;left:calc(50% + 34px);height:40px;border-radius:20px;padding:0 1rem;
+  /* I helskärm finns en liten statusruta bredvid webbläsarens eget kryss, som
+     Chrome ritar mitt i överkanten, 45–93 punkter ner. Raden är dess meny. */
+  :root{--ruta:248px;--rutx:max(8px,min(50% + 30px,100% - var(--ruta) - 8px))}
+  :fullscreen #botten.framme{display:grid;grid-template-columns:1fr 1fr;gap:4px;top:86px;bottom:auto;right:auto;
+    left:var(--rutx);width:var(--ruta);height:auto;max-height:calc(100% - 94px);overflow:hidden auto;padding:6px;
+    border:1px solid #475264;border-radius:10px;box-shadow:0 8px 30px #000a}
+  :fullscreen #botten.framme :is(button,select){width:100%;min-width:0;height:28px;padding:0 .5rem;font-size:.8rem;text-align:left;border-radius:6px}
+  :fullscreen #botten.framme :is(select,#helskarm,#matare,[data-hem]){grid-column:1/-1}
+  :fullscreen #botten.framme #matare{margin:0 .2rem;white-space:normal}
+  :fullscreen #matta,:fullscreen #matare:not(:has(#extra:not(:empty))){display:none}
+  #installningar{position:fixed;top:52px;left:var(--rutx);width:var(--ruta);height:32px;border-radius:10px;padding:0 .6rem;
+    display:flex;align-items:center;gap:.5rem;font-size:.78rem;font-variant-numeric:tabular-nums;
     background:#161b22;border-color:#475264;box-shadow:0 4px 16px #0008;white-space:nowrap}
+  #installningar svg{flex:none;fill:#475264}
+  #installningar[data-niva="1"] rect:nth-child(-n+1){fill:#f85149}
+  #installningar[data-niva="2"] rect:nth-child(-n+2){fill:#d29922}
+  #installningar[data-niva="3"] rect:nth-child(-n+3),#installningar[data-niva="4"] rect{fill:#3fb950}
+  #lage{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
+  @media(pointer:coarse){
+    #installningar{height:40px}
+    :fullscreen #botten.framme{top:94px;max-height:calc(100% - 102px)}
+    :fullscreen #botten.framme :is(button,select){height:38px}
+  }
   #installningar[aria-expanded=true]{border-color:#3fb6ff;color:#3fb6ff}
   #installningar[hidden]{display:none}
   /* Pekaren ritas av skrivbordet, i bilden. */
@@ -99,10 +113,12 @@
 <div id="tips" hidden></div>
 <div id="tangenter" data-egen role="toolbar" aria-label="{{ 'Special keys' if en else 'Specialtangenter' }}" hidden></div>
 <button id="fram" data-egen aria-label="{{ 'Keyboard' if en else 'Tangentbord' }}" aria-pressed="false" title="{{ 'Show or hide the keyboard' if en else 'Visa eller dölj tangentbordet' }}" hidden>⌨</button>
-<button id="installningar" data-egen aria-expanded="false" aria-controls="botten" hidden>⚙ {{ 'Settings' if en else 'Inställningar' }}</button>
+<button id="installningar" data-egen aria-expanded="false" aria-controls="botten" data-niva="0" aria-label="{{ 'Status and settings' if en else 'Status och inställningar' }}" title="{{ 'Response time, pictures per second and data. Click for settings.' if en else 'Svarstid, bilder per sekund och datamängd. Klicka för inställningar.' }}" hidden>
+  <svg width="16" height="14" aria-hidden="true"><rect x="0" y="10" width="3" height="4" rx="1"/><rect x="4" y="7" width="3" height="7" rx="1"/><rect x="8" y="4" width="3" height="10" rx="1"/><rect x="12" y="0" width="3" height="14" rx="1"/></svg>
+  <span id="lage"></span><span aria-hidden="true">⚙</span></button>
 <div id="botten" data-egen>
   <button data-hem hidden aria-label="{{ 'Home page' if en else 'Till startsidan' }}" title="{{ 'Home page' if en else 'Till startsidan' }}">⌂</button>
-  <span id="matare"></span>
+  <span id="matare"><span id="matta"></span><span id="extra"></span></span>
   <select id="kombo" aria-label="{{ 'Send keys' if en else 'Skicka tangenter' }}">
     <option value="">{{ 'Send keys…' if en else 'Skicka tangenter…' }}</option>
     <option value="MetaLeft">{{ 'Super (overview)' if en else 'Super (översikt)' }}</option>
@@ -778,10 +794,19 @@ window.visualViewport?.addEventListener('scroll', placera);
 // En flik i bakgrunden ska inte dra bandbredd.
 document.addEventListener('visibilitychange', () => { if(ansluten) skarm.paus(document.hidden); });
 
+// Staplarna i helskärm: fyra är snabbt svar, noll är ingen kontakt.
+function laget(niva, text){ $('installningar').dataset.niva = niva; $('lage').textContent = text; }
+laget(0, T('Ansluter…', 'Connecting…'));
 setInterval(() => {
-  if(!ansluten) return;
+  if(!ansluten) return laget(0, stoppad ? T('Frånkopplad', 'Disconnected') : T('Ansluter…', 'Connecting…'));
   const [bilder, kb, ms, tyst] = skarm.puls();
-  $('matare').textContent = `${bilder} ${T('bilder/s', 'fps')} · ${(kb * 8 / 1000).toFixed(1)} Mbit/s · ${Math.max(0, Math.round(ms))} ms${punkt() * dpr() < .99 ? ` · ${T('förminskat till', 'scaled to')} ${Math.round(punkt() * dpr() * 100)} %` : ''}${farger ? ' · ' + FARGER[farger] : ''}`;
+  const svar = Math.max(0, Math.round(ms)), mbit = (kb * 8 / 1000).toFixed(1);
+  const extra = [punkt() * dpr() < .99 && `${T('förminskat till', 'scaled to')} ${Math.round(punkt() * dpr() * 100)} %`, FARGER[farger]].filter(Boolean).join(' · ');
+  $('matta').textContent = `${bilder} ${T('bilder/s', 'fps')} · ${mbit} Mbit/s · ${svar} ms${extra && ' · '}`;
+  $('extra').textContent = extra;
+  // Ett uteblivet svar syns inte i den senast mätta tiden.
+  if(tyst > 3000) laget(0, T('Inget svar', 'No response'));
+  else laget(svar < 50 ? 4 : svar < 100 ? 3 : svar < 200 ? 2 : 1, `${svar} ms · ${bilder} ${T('b/s', 'fps')} · ${mbit} Mbit/s`);
   if(tyst > 8000 && !document.hidden){ skarm.koppla_ner(); igen(); }
 }, 1000);
 
