@@ -1,0 +1,55 @@
+# Provar nätets klient med den riktiga installationen på varje system.
+name: nätet
+on:
+  push:
+    paths: ["nat/**", ".github/workflows/nat.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nat-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bygg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: nat/go.mod, cache-dependency-path: nat/go.sum }
+      - run: sudo apt-get update -q && sudo apt-get install -yq nsis
+      - run: go vet ./... && go test ./...
+        working-directory: nat
+      - name: Klienten, som i drift men mot provets egen server
+        run: nat/paket/bygg.sh http://127.0.0.1:18080
+      - name: Servern och provet
+        working-directory: nat
+        env: { CGO_ENABLED: 0 }
+        run: |
+          for m in linux/amd64 darwin/arm64 windows/amd64; do
+            for p in cmd/tunnelo-nat prov/dator; do
+              GOOS=${m%/*} GOARCH=${m#*/} go build -trimpath -o "../prov/${m%/*}/" ./$p
+            done
+          done
+          cp -r ../server/static/nat ../prov/filer
+      - uses: actions/upload-artifact@v4
+        with: { name: prov, path: prov, retention-days: 3 }
+  prova:
+    needs: bygg
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, kat: windows }
+          - { os: macos-latest, kat: darwin }
+          - { os: ubuntu-latest, kat: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: prov, path: prov }
+      - name: Prova
+        shell: bash
+        run: |
+          chmod +x prov/${{ matrix.kat }}/* || true
+          prov/${{ matrix.kat }}/dator -server prov/${{ matrix.kat }}/tunnelo-nat -filer prov/filer
