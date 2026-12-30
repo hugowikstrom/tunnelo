@@ -126,7 +126,8 @@ impl Dator for Skrivbord {
     }
 }
 
-fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> Result<(), Fel> {
+/// Returnerar om klienten kom så långt som till att se skrivbordet.
+fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> Result<bool, Fel> {
     let mut skriv = las.try_clone()?;
     let (ut, ko) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -138,7 +139,8 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> 
         let _ = skriv.shutdown(std::net::Shutdown::Both);
     });
     let mut d = Skrivbord { s: s.clone(), m, nod, skala: 1.0, ansluten: false, pek: None, ljud: None, mikrofon: None };
-    Ok(session::betjana(id, &s, &mut d, ut, || las_ram(&mut las))?)
+    session::betjana(id, &s, &mut d, ut, || las_ram(&mut las))?;
+    Ok(d.ansluten)
 }
 
 fn main() -> Result<(), Fel> {
@@ -170,8 +172,10 @@ fn main() -> Result<(), Fel> {
                     let id = id as u64;
                     let fore = s.lage().0;
                     let start = std::time::Instant::now();
-                    if let Err(e) = betjana(c, id, s.clone(), m, nod) {
-                        eprintln!("klient {id}: {e}");
+                    match betjana(c, id, s.clone(), m, nod) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(e) => eprintln!("klient {id}: {e}"),
                     }
                     let (r, kbit, rtt) = s.lage();
                     eprintln!(

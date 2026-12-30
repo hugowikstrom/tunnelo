@@ -28,8 +28,11 @@ pub trait Dator {
 /// Kör tills klienten försvinner, någon annan tar över eller något är fel.
 /// `las` ger nästa meddelande, `ut` skickar till klienten.
 pub fn betjana(id: u64, s: &Strom, d: &mut dyn Dator, ut: Sender<Vec<u8>>, mut las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
-    let forsta = las().and_then(|b| FranKlient::avkoda(&b));
-    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) = forsta else {
+    // Tunnelos lägeskontroll kopplar bara upp och ner igen. Det är inget fel.
+    let Some(forsta) = las() else {
+        return Ok(());
+    };
+    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) = FranKlient::avkoda(&forsta) else {
         return Err("första meddelandet var inte Start".into());
     };
     if version != VERSION {
@@ -90,4 +93,35 @@ fn utfor(id: u64, s: &Strom, d: &mut dyn Dator, las: &mut impl FnMut() -> Option
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod prov {
+    use super::*;
+
+    struct Ingen;
+    impl Dator for Ingen {
+        fn tangent(&mut self, _: u16, _: bool) {}
+        fn text(&mut self, _: &str) {}
+        fn mus(&mut self, _: u16, _: u16) {}
+        fn knapp(&mut self, _: u8, _: bool) {}
+        fn rulla(&mut self, _: f32, _: f32) {}
+        fn slapp_allt(&mut self) {}
+        fn urklipp(&mut self, _: String) {}
+    }
+
+    fn kor(mut forsta: Option<Vec<u8>>) -> Result<(), Fel> {
+        betjana(0, &Strom::ny(), &mut Ingen, std::sync::mpsc::channel().0, || forsta.take())
+    }
+
+    #[test]
+    fn lageskontroll_ar_inget_fel() {
+        assert!(kor(None).is_ok());
+    }
+
+    #[test]
+    fn annat_an_start_avvisas() {
+        assert!(kor(Some(FranKlient::SlappAllt.koda())).is_err());
+        assert!(kor(Some(vec![255])).is_err());
+    }
 }
