@@ -17,48 +17,17 @@
   <p class="muted" style="margin-top:0">{{ t('setup_hjalp') }}</p>
   {% if fel %}<div class="fel">{{ fel }}</div>{% endif %}
   <form method="post">
-    {% if startkod_kravs %}
-    <label for="startkod">{{ 'Setup code' if lang=='en' else 'Startkod' }}</label>
-    <input type="text" id="startkod" name="startkod" autocomplete="off" autocapitalize="none" required>
-    <p class="muted" style="font-size:.78rem;margin:.3rem 0 .7rem">
-      {{ 'Printed during installation. Show it again on the server with:' if lang=='en' else 'Skrevs ut vid installationen. Visa den igen på servern med:' }} <code>sudo tunnelo-server kod</code></p>
-    {% endif %}
     <label for="epost">{{ t('admin_mail') }}</label>
     <input type="text" id="epost" name="epost" autofocus
-           autocapitalize="none" autocomplete="email" inputmode="email"
-           placeholder="du@exempel.se">
-    {% if not epost_klar %}
-    <label for="resend_key" style="margin-top:.9rem">
-      {{ 'Resend API key — needed to email the login link' if lang=='en'
-         else 'Resend API-nyckel — krävs för att kunna maila inloggningslänken' }}</label>
-    <input type="password" id="resend_key" name="resend_key" autocomplete="off"
-           placeholder="re_...">
+           autocapitalize="none" autocomplete="username" inputmode="email"
+           placeholder="{{ 'you@example.com' if lang=='en' else 'du@exempel.se' }}">
+    <label for="install_losen" style="margin-top:.7rem">{{ 'Admin password' if lang=='en' else 'Adminlösenord' }}</label>
+    <input type="password" id="install_losen" name="install_losen" required
+           autocomplete="{{ 'current-password' if losen_satt else 'new-password' }}">
     <p class="muted" style="font-size:.78rem;margin:.3rem 0 .7rem">
-      {% if lang=='en' %}
-        Create a free key at
-        <a href="https://resend.com/api-keys" target="_blank" rel="noopener">resend.com/api-keys</a>
-        (sign up first at <a href="https://resend.com/signup" target="_blank" rel="noopener">resend.com/signup</a>).
-        Choose <em>Sending access</em> — nothing more is needed.
-        Without a verified domain, Resend only delivers to the address you signed
-        up with, which is enough to get started.
-      {% else %}
-        Skapa en gratisnyckel på
-        <a href="https://resend.com/api-keys" target="_blank" rel="noopener">resend.com/api-keys</a>
-        (registrera dig först på <a href="https://resend.com/signup" target="_blank" rel="noopener">resend.com/signup</a>).
-        Välj <em>Sending access</em> — mer behövs inte.
-        Utan verifierad domän levererar Resend bara till adressen du registrerade
-        kontot med, vilket räcker för att komma igång.
-      {% endif %}
-    </p>
-    {% endif %}
-
-    <label for="install_losen" style="margin-top:.7rem">
-      {{ 'Install password (optional)' if lang=='en' else 'Installationslösenord (valfritt)' }}</label>
-    <input type="password" id="install_losen" name="install_losen" autocomplete="off"
-           placeholder="{{ 'Skip email — log in directly' if lang=='en' else 'Hoppa över mejl – logga in direkt' }}">
-    <p class="muted" style="font-size:.78rem;margin:.3rem 0 .7rem">
-      {{ 'No key at hand? Set a password here and get in without email. Add the key later under Configuration.' if lang=='en' else 'Ingen nyckel till hands? Sätt ett lösenord här och kom in utan mejl. Lägg in nyckeln senare under Konfiguration.' }}</p>
-    <button type="submit">{{ t('skicka_kod') }}</button>
+      {% if losen_satt %}{{ 'Chosen during installation. Forgotten? Set a new one on the server with:' if lang=='en' else 'Valdes vid installationen. Har du glömt det? Sätt ett nytt på servern med:' }} <code>sudo tunnelo-server {{ 'password' if lang=='en' else 'losenord' }}</code>
+      {% else %}{{ 'Choose at least 10 characters. You will need it again when you log in from a new browser.' if lang=='en' else 'Välj minst 10 tecken. Du behöver det igen när du loggar in från en ny webbläsare.' }}{% endif %}</p>
+    <button type="submit">{{ 'Create administrator' if lang=='en' else 'Skapa administratör' }}</button>
   </form>
 </div>
 {% endblock %}

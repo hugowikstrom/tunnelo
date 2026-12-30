@@ -1,6 +1,7 @@
 [package]
 name = "tunnelo-vard"
-version = "0.2.0"
+version = "0.2.1"
+license = "MIT"
 edition = "2021"
 
 [dependencies]

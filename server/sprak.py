@@ -27,7 +27,7 @@ TEXTER = {
         # setup
         "setup_undertitel": "första start — skapa administratör",
         "setup_titel": "Välkommen! Skapa administratör",
-        "setup_hjalp": "Ange mailadressen som ska vara admin. Vi mailar en kod för att verifiera den. Admin kan sedan lägga till användare.",
+        "setup_hjalp": "Ange mejladressen som ska vara admin och lösenordet från installationen. Den här webbläsaren blir känd och behöver inte logga in igen. Mejl för andra användare ställs in efteråt, under Konfiguration.",
         "admin_mail": "Admin-mailadress",
         "valj_sprak": "Välj språk",
         # home
@@ -64,7 +64,7 @@ TEXTER = {
         "annan_adress": "Different address",
         "setup_undertitel": "first run — create administrator",
         "setup_titel": "Welcome! Create administrator",
-        "setup_hjalp": "Enter the email address that will be admin. We'll email a code to verify it. The admin can then add users.",
+        "setup_hjalp": "Enter the email address that will be admin and the password from the installation. This browser is then remembered. Email for other users is set up afterwards, under Configuration.",
         "admin_mail": "Admin email address",
         "valj_sprak": "Choose language",
         "verktyg": "Tools",

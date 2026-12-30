@@ -10,18 +10,18 @@
 {% if install_satt and epost_ok %}
 <div class="card" style="background:#2a2413;border-color:#5a4d1f">
   <strong>{{ 'Recommendation' if lang=='en' else 'Rekommendation' }}:</strong>
-  {{ 'Email works now — remove the install password so login only goes through email.'
+  {{ 'Email works now — you can remove the admin password so login only goes through email.'
      if lang=='en' else
-     'E-posten fungerar nu — ta bort installationslösenordet så inloggning bara sker via e-post.' }}
+     'E-posten fungerar nu — du kan ta bort adminlösenordet så att inloggning bara sker via mejl.' }}
 </div>
 {% endif %}
 
 <div class="card">
-  <h2>{{ 'Install password' if lang=='en' else 'Installationslösenord' }}</h2>
+  <h2>{{ 'Admin password' if lang=='en' else 'Adminlösenord' }}</h2>
   <p class="muted" style="margin-top:0">
-    {{ 'A bootstrap password to log in before email is configured. Recommended to remove once email verification works.'
+    {{ 'Used at the first login and whenever the administrator logs in from a new browser, without email. Anyone who knows it becomes administrator.'
        if lang=='en' else
-       'Ett bootstrap-lösenord för att logga in innan e-post är konfigurerad. Rekommenderas att tas bort när e-postverifieringen fungerar.' }}</p>
+       'Används vid första inloggningen och när administratören loggar in från en ny webbläsare, utan mejl. Den som kan det blir administratör.' }}</p>
   <p class="muted" style="font-size:.85rem">
     {{ 'Status' if lang=='en' else 'Status' }}:
     <strong>{{ ('set' if lang=='en' else 'satt') if install_satt else ('not set' if lang=='en' else 'ej satt') }}</strong>
@@ -29,14 +29,14 @@
     <strong>{{ ('yes' if lang=='en' else 'ja') if epost_ok else ('no' if lang=='en' else 'nej') }}</strong></p>
   <form method="post" style="margin-bottom:.5rem">
     <input type="hidden" name="handling" value="install_satt">
-    <input type="password" name="install_losen" autocomplete="off"
-           placeholder="{{ 'New install password' if lang=='en' else 'Nytt installationslösenord' }}" style="margin-bottom:.6rem">
+    <input type="password" name="install_losen" autocomplete="new-password" minlength="10"
+           placeholder="{{ 'New admin password' if lang=='en' else 'Nytt adminlösenord' }}" style="margin-bottom:.6rem">
     <button type="submit">{{ 'Save' if lang=='en' else 'Spara' }}</button>
   </form>
   {% if install_satt %}
-  <form method="post" onsubmit="return confirm('{{ 'Remove install password?' if lang=='en' else 'Ta bort installationslösenordet?' }}')">
+  <form method="post" onsubmit="return confirm('{{ 'Remove admin password?' if lang=='en' else 'Ta bort adminlösenordet?' }}')">
     <input type="hidden" name="handling" value="install_ta_bort">
-    <button type="submit" class="ghost">{{ 'Remove install password' if lang=='en' else 'Ta bort installationslösenordet' }}</button>
+    <button type="submit" class="ghost">{{ 'Remove admin password' if lang=='en' else 'Ta bort adminlösenordet' }}</button>
   </form>
   {% endif %}
 </div>

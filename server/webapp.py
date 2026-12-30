@@ -41,6 +41,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import smtplib
 import socket
 import threading
@@ -194,7 +195,7 @@ INBJUDAN_FIL = os.path.join(DATA, "inbjudningar.json")
 # Sparade anslutningar per e-post → delas mellan alla som loggar in med
 # samma adress. Innehåller ev. sparade lösenord/nycklar → gitignoreras.
 ANSLUTNINGAR_FIL = os.path.join(DATA, "anslutningar.json")
-# Host-konfiguration: API-nycklar + installationslösenord. Känsligt → gitignoreras.
+# Host-konfiguration: API-nycklar + adminlösenord. Känsligt → gitignoreras.
 KONFIG_FIL = os.path.join(DATA, "konfig.json")
 # Kända SSH-värdnycklar. Lägg till en ny värd med:
 #   ssh-keyscan -H <värd> >> server/known_hosts
@@ -275,7 +276,7 @@ def spara_anslutningar_alla(d):
 _ANSL_LAS = threading.Lock()
 
 
-# --- Host-konfiguration (nycklar + installationslösenord) --------------------
+# --- Host-konfiguration (nycklar + adminlösenord) --------------------
 def las_konfig():
     if not os.path.exists(KONFIG_FIL):
         return {}
@@ -315,6 +316,14 @@ def epost_konfigurerad():
 
 def _scrypt(losen, salt):
     return hashlib.scrypt(losen.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+
+
+MINSTA_LOSEN = 10
+
+
+def losen_for_kort():
+    return (f"Adminlösenordet måste ha minst {MINSTA_LOSEN} tecken." if lang_sv()
+            else f"The admin password needs at least {MINSTA_LOSEN} characters.")
 
 
 def satt_install_losen(losen):
@@ -603,7 +612,7 @@ def byt_sprak(lang):
 # ligger ett skal. Utan tak här står två dörrar öppna för vem som helst som
 # hittar adressen:
 #
-#   1. Installationslösenordet på /login är en osaltad SHA-256 utan fördröjning.
+#   1. Adminlösenordet på /login går att gissa.
 #      Obegränsat antal gissningar per sekund gör det till en fråga om tid.
 #   2. Varje POST till /login med en registrerad adress skickar ett mejl. Ett
 #      script kan därmed både fylla inkorgen och bränna Resend-kvoten, varefter
@@ -866,65 +875,37 @@ def fornya_device_cookie(resp):
 
 
 # --- Setup (första gången: skapa admin) --------------------------------------
-def startkod():
-    """Koden som installationen skrev ut, eller None.
-
-    Den som blir admin får köra kommandon på servern. Utan kod räcker det att
-    hinna först till en nyinstallerad portal.
-    """
-    try:
-        with open(os.path.join(DATA, "startkod"), encoding="ascii") as f:
-            return f.read().strip() or None
-    except FileNotFoundError:
-        return None
-
-
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
-    """Första start: ange admin-mailadress → kod mailas."""
+    """Första start: skapa administratören.
+
+    Den som blir admin får köra kommandon på servern. Installationen har därför
+    redan satt adminlösenordet, och det måste anges här. Utan det räcker det att
+    hinna först till en nyinstallerad portal.
+    """
     if finns_admin():
         return redirect(url_for("login"))
     fel = None
-    kod = startkod()
-    if request.method == "POST" and kod and not hmac.compare_digest(
-            request.form.get("startkod", "").strip().encode(), kod.encode()):
-        app.logger.warning("tunnelo: fel startkod ip=%s", klient_ip())
-        fel = ("Fel startkod. Den skrevs ut vid installationen." if lang_sv()
-               else "Wrong setup code. It was printed during installation.")
-    elif request.method == "POST":
+    satt = install_losen_satt()
+    if request.method == "POST":
         epost = request.form.get("epost", "").strip().lower()
-        install_losen = request.form.get("install_losen", "")
-
-        # Nyckeln sparas INNAN länken mailas. Utan den ordningen uppstår ett
-        # moment 22: setup vill maila inloggningslänken, men nyckeln som krävs
-        # för att maila kunde bara anges efter inloggning.
-        resend_key = request.form.get("resend_key", "").strip()
-        if resend_key:
-            if not resend_key.startswith("re_"):
-                fel = "Resend-nycklar börjar med 're_'. Kontrollera att du kopierade hela nyckeln."
-            else:
-                k = las_konfig()
-                k["resend_key"] = resend_key
-                spara_konfig(k)
-
-        if fel:
-            pass
+        losen = request.form.get("install_losen", "")
+        if satt and not kolla_install_losen(losen):
+            app.logger.warning("tunnelo: fel installationslosen ip=%s", klient_ip())
+            fel = ("Fel adminlösenord. Det valdes vid installationen." if lang_sv()
+                   else "Wrong admin password. It was chosen during installation.")
         elif "@" not in epost:
             fel = "Ange en giltig mejladress." if lang_sv() else "Enter a valid email address."
-        elif install_losen:
-            # Bootstrap: skapa admin direkt med installationslösenord (ingen mejl behövs)
+        elif not satt and len(losen) < MINSTA_LOSEN:
+            fel = losen_for_kort()
+        else:
             users = las_anvandare()
             users[epost] = {"epost": epost, "admin": True}
             spara_anvandare(users)
-            satt_install_losen(install_losen)
+            if not satt:
+                satt_install_losen(losen)
             return svara_inloggad(epost, True)
-        else:
-            ok, lank_fel = skicka_ny_lank(epost)
-            if ok:
-                return redirect(url_for("setup_verify"))
-            fel = _lank_fel(lank_fel)
-    return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad(),
-                           startkod_kravs=bool(kod))
+    return render_template("setup.html", fel=fel, losen_satt=satt)
 
 
 @app.route("/setup/verify")
@@ -946,19 +927,16 @@ def login():
     if request.method == "POST":
         install_losen = request.form.get("install_losen", "")
         if install_losen:
-            # Installationslösenord = första verifiering i stället för e-post
+            # Adminlösenordet gör en ny webbläsare känd utan mejl.
             if kolla_install_losen(install_losen):
                 admins = [u for u in las_anvandare().values() if u.get("admin")]
                 if admins:
                     app.logger.info("tunnelo: inloggning med installationslosen ip=%s",
                                     klient_ip())
                     return svara_inloggad(admins[0]["epost"], True)
-            # Loggas så fail2ban kan stänga ute den som gissar. Hashen är en
-            # osaltad SHA-256 utan avsiktlig fördröjning, alltså snabb att
-            # pröva sig fram i — strypningen ovan och bannlysningen här är
-            # det som faktiskt bär skyddet.
+            # Loggas så att fail2ban kan stänga ute den som gissar.
             app.logger.warning("tunnelo: fel installationslosen ip=%s", klient_ip())
-            fel = "Fel installationslösenord." if lang_sv() else "Wrong install password."
+            fel = "Fel adminlösenord." if lang_sv() else "Wrong admin password."
         else:
             epost = request.form.get("epost", "").strip().lower()
             if epost in las_anvandare():
@@ -1031,7 +1009,7 @@ def logout():
 # --- Host-konfiguration (endast admin) ---------------------------------------
 @app.route("/config", methods=["GET", "POST"])
 def config_sida():
-    """Ange/visa nycklar (delvis maskade) + installationslösenord."""
+    """Ange/visa nycklar (delvis maskade) + adminlösenord."""
     if not ar_admin():
         return redirect(url_for("home"))
     k = las_konfig()
@@ -1045,11 +1023,15 @@ def config_sida():
                 spara_konfig(k)
                 meddelande = "Resend-nyckel sparad."
         elif handling == "install_satt":
-            satt_install_losen(request.form.get("install_losen", ""))
-            meddelande = "Installationslösenord uppdaterat."
+            ny = request.form.get("install_losen", "")
+            if len(ny) < MINSTA_LOSEN:
+                meddelande = losen_for_kort()
+            else:
+                satt_install_losen(ny)
+                meddelande = "Adminlösenordet är bytt." if lang_sv() else "The admin password is changed."
         elif handling == "install_ta_bort":
             satt_install_losen(None)
-            meddelande = "Installationslösenord borttaget."
+            meddelande = "Adminlösenordet är borttaget." if lang_sv() else "The admin password is removed."
         elif handling == "smtp":
             for falt in ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "mail_from"):
                 v = request.form.get(falt, "").strip()
@@ -2377,6 +2359,13 @@ def sftp_upload():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--losenord"]:
+        # Från standard in, så att lösenordet inte syns i processlistan.
+        _nytt = sys.stdin.readline().rstrip("\n")
+        if len(_nytt) < MINSTA_LOSEN:
+            sys.exit(f"minst {MINSTA_LOSEN} tecken / at least {MINSTA_LOSEN} characters")
+        satt_install_losen(_nytt)
+        sys.exit()
     print(f"Tunnelo-portal på http://127.0.0.1:{WEBPORT}")
     # Bara loopback: utifrån går allt genom proxyn, som har HTTPS.
     app.run(host=os.environ.get("TUNNELO_BIND", "127.0.0.1"),

@@ -21,7 +21,9 @@ och programmen för datorerna. `SNABBT=1` hoppar över dem om de redan är byggd
 vara densamma i `skarm/vard/Cargo.toml`.
 
 Tjänsterna kör som kontot `tunnelo`, utan skal och rättigheter. Koden är skrivskyddad och allt som sparas ligger i
-`/var/lib/tunnelo-server`. Den första administratören måste ange startkoden, annars räcker det att hinna först.
+`/var/lib/tunnelo-server`. Installationen frågar efter adminlösenordet innan
+portalen startar. Den första administratören måste ange det, annars räcker det att hinna först. Samma lösenord gör en ny
+webbläsare känd. Startas portalen direkt ur repot: `python3 webapp.py --losenord` läser det från standard in.
 
 Klienterna är byggda för en viss adress, men en annan server kan dela ut samma filer: portalen skriver sin egen adress i
 `install.sh`, och den går vidare till `tunnelo installera --server` (`tunnelo-vard --server` för fjärrskrivbord).
