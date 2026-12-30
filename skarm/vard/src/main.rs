@@ -23,6 +23,7 @@ fn hjalp() {
         "tunnelo-vard                    fönster med id och engångskod
 tunnelo-vard --minimerad        samma fönster, minimerat från början
 tunnelo-vard --bakgrund         utan fönster, för servrar
+tunnelo-vard --server ADRESS    byt till en annan Tunnelo-server
 tunnelo-vard --losen            skapa ett starkt lösenord och slå på obevakad åtkomst
 tunnelo-vard --losen-av         slå av obevakad åtkomst
 tunnelo-vard --enheter          visa godkända och väntande enheter
@@ -35,6 +36,7 @@ tunnelo-vard --fortsatt         låt lösenordet gälla igen
         "tunnelo-vard                    window with ID and one-time code
 tunnelo-vard --minimerad        the same window, minimized at start
 tunnelo-vard --bakgrund         no window, for servers
+tunnelo-vard --server ADDRESS   switch to another Tunnelo server
 tunnelo-vard --losen            create a strong password and turn on unattended access
 tunnelo-vard --losen-av         turn off unattended access
 tunnelo-vard --enheter          list approved and waiting devices
@@ -61,6 +63,7 @@ fn main() -> Result<(), Fel> {
             println!("{l}");
             Ok(())
         }
+        ["--server", a] => k.satt_server(a),
         ["--losen-av"] => k.satt_losen(None),
         ["--pausa"] => k.pausa(true),
         ["--fortsatt"] => k.pausa(false),

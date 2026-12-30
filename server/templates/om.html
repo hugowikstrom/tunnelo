@@ -14,25 +14,25 @@
   <ul>
     <li><strong>Link, not a code.</strong> Only registered email addresses can log in. A one-time login link is emailed — valid 10 minutes, usable once.</li>
     <li><strong>Same-browser binding.</strong> The link only logs in the browser that requested it (bound to the session). If someone else receives or clicks the link on another device, it is refused.</li>
-    <li><strong>Trusted device.</strong> After login a signed cookie is set (HttpOnly, Secure, SameSite=Lax, 1 year) so you don't log in every time. Revoke it with “Log out”.</li>
+    <li><strong>Trusted device.</strong> After login a signed cookie is set (HttpOnly, Secure, SameSite=Lax, 30 days) so you don't log in every time. Revoke it with “Log out”.</li>
   </ul>
 
   <h3 style="font-size:.95rem">Transport</h3>
   <ul>
-    <li><strong>HTTPS everywhere.</strong> The portal runs behind Caddy with automatic TLS.</li>
+    <li><strong>HTTPS everywhere.</strong> The portal is meant to run behind a proxy with TLS, such as Caddy.</li>
   </ul>
 
   <h3 style="font-size:.95rem">SSH terminal</h3>
   <ul>
-    <li>Passwords/keys are sent straight to the target server and are <strong>not stored on the portal server</strong>.</li>
-    <li>If you choose to <strong>save</strong> a connection's password, it is stored in your browser's localStorage in clear text — convenience vs. security, your choice. Prefer installing an SSH key (passwordless).</li>
+    <li><strong>Server keys are checked.</strong> An unknown server is refused until an administrator has compared its fingerprint and approved it. A changed key is always refused.</li>
+    <li>The portal opens the SSH connection for you, so passwords and everything in the terminal pass through the portal server. Whoever controls it can read them.</li>
+    <li>If you choose to <strong>save</strong> a password or key, it is stored unencrypted on the portal server, readable only by the service and by root. An SSH key is better than a password.</li>
   </ul>
 
   <h3 style="font-size:.95rem">Known limitations</h3>
   <ul>
-    <li>No SSH host-key verification yet (small MITM risk on first connect on an untrusted network).</li>
-    <li>Saved SSH passwords in localStorage are clear text.</li>
-    <li>Without a verified email domain, mail is limited to the verified address.</li>
+    <li>Saved passwords and keys are not encrypted on the server's disk.</li>
+    <li>There is no second factor besides the email link.</li>
   </ul>
 </div>
 {% else %}
@@ -44,25 +44,25 @@
   <ul>
     <li><strong>Länk, inte kod.</strong> Bara registrerade mailadresser kan logga in. En engångslänk mailas — giltig 10 minuter, kan bara användas en gång.</li>
     <li><strong>Bunden till samma webbläsare.</strong> Länken loggar bara in den webbläsare som begärde den (bunden till sessionen). Får eller klickar någon annan länken på en annan dator nekas den.</li>
-    <li><strong>Betrodd enhet.</strong> Efter inloggning sätts en signerad cookie (HttpOnly, Secure, SameSite=Lax, 1 år) så du slipper logga in varje gång. Återkalla den med ”Logga ut”.</li>
+    <li><strong>Betrodd enhet.</strong> Efter inloggning sätts en signerad cookie (HttpOnly, Secure, SameSite=Lax, 30 dagar) så du slipper logga in varje gång. Återkalla den med ”Logga ut”.</li>
   </ul>
 
   <h3 style="font-size:.95rem">Transport</h3>
   <ul>
-    <li><strong>HTTPS överallt.</strong> Portalen körs bakom Caddy med automatisk TLS.</li>
+    <li><strong>HTTPS överallt.</strong> Portalen ska köras bakom en proxy med TLS, till exempel Caddy.</li>
   </ul>
 
   <h3 style="font-size:.95rem">SSH-terminalen</h3>
   <ul>
-    <li>Lösenord/nycklar skickas direkt till målservern och <strong>sparas inte på portalservern</strong>.</li>
-    <li>Väljer du att <strong>spara</strong> en anslutnings lösenord lagras det i webbläsarens localStorage i klartext — bekvämlighet vs. säkerhet, ditt val. Installera hellre en SSH-nyckel (lösenordsfritt).</li>
+    <li><strong>Serverns nyckel kontrolleras.</strong> En okänd server avvisas tills en administratör har jämfört fingeravtrycket och godkänt den. En nyckel som ändrats avvisas alltid.</li>
+    <li>Portalen öppnar SSH-anslutningen åt dig, så lösenord och allt i terminalen passerar portalservern. Den som styr den kan läsa dem.</li>
+    <li>Väljer du att <strong>spara</strong> ett lösenord eller en nyckel lagras det okrypterat på portalservern, läsbart bara för tjänsten och root. En SSH-nyckel är bättre än ett lösenord.</li>
   </ul>
 
   <h3 style="font-size:.95rem">Kända begränsningar</h3>
   <ul>
-    <li>Ingen verifiering av SSH-värdnyckel ännu (liten MITM-risk vid första anslutning på osäkert nät).</li>
-    <li>Sparade SSH-lösenord i localStorage är klartext.</li>
-    <li>Utan verifierad maildomän går mail bara till den verifierade adressen.</li>
+    <li>Sparade lösenord och nycklar är inte krypterade på serverns disk.</li>
+    <li>Det finns ingen andra faktor utöver länken i mejlet.</li>
   </ul>
 </div>
 {% endif %}

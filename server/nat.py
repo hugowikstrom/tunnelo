@@ -11,11 +11,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from flask import redirect, render_template, request, send_from_directory, session, url_for
+from flask import Response, redirect, render_template, request, send_from_directory, session, url_for
 
 HAR = os.path.dirname(os.path.abspath(__file__))
 FILER = os.path.join(HAR, "static", "nat")
-NYCKEL_FIL = os.environ.get("TUNNELO_NAT_NYCKEL", os.path.join(HAR, "nat.key"))
+NYCKEL_FIL = os.environ.get("TUNNELO_NAT_NYCKEL", os.path.join(os.environ.get("TUNNELO_DATA", HAR), "nat.key"))
 URL = os.environ.get("TUNNELO_NAT_URL", "http://127.0.0.1:8257")
 KOD = re.compile(r"[B-DF-HJ-NP-TV-XZ2-9]{4}-[B-DF-HJ-NP-TV-XZ2-9]{4}")
 SVARAR_INTE = "Nätet svarar inte just nu."
@@ -62,7 +62,7 @@ def bort_konto(epost):
     return not nyckel() or fraga("bort-konto", epost, "POST")[0] == 200
 
 
-def koppla(app, inloggad, las_anvandare, strypt):
+def koppla(app, inloggad, las_anvandare, strypt, bas_url, url):
     def konto():
         """Kontot som är inloggat, eller None om det tagits bort."""
         epost = session.get("epost", "")
@@ -72,7 +72,7 @@ def koppla(app, inloggad, las_anvandare, strypt):
     def nat_sida():
         if not konto():
             return redirect(url_for("home"))
-        return render_template("nat.html", filer=filer(), server=request.host_url.rstrip("/"))
+        return render_template("nat.html", filer=filer(), server=bas_url())
 
     @app.route("/nat/enheter")
     def nat_enheter():
@@ -132,4 +132,10 @@ def koppla(app, inloggad, las_anvandare, strypt):
         """curl -fsSL https://…/install.sh | sh"""
         if not filer():
             return "Finns inte att hämta just nu.\n", 404
-        return send_from_directory(FILER, "install.sh", mimetype="text/plain", max_age=0)
+        if not url:
+            return send_from_directory(FILER, "install.sh", mimetype="text/plain", max_age=0)
+        # Programmen är byggda för en annan adress. Skriptet talar om för dem var de hör hemma.
+        with open(os.path.join(FILER, "install.sh"), encoding="utf-8") as f:
+            text = f.read()
+        text = re.sub(r'^SERVER=".*"$', lambda _: f'SERVER="{url}"', text, count=1, flags=re.M)
+        return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-cache"})

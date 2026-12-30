@@ -9,6 +9,9 @@
   <p style="display:flex;flex-wrap:wrap;gap:8px"><a class="btn" href="{{ url_for('static', filename='vard/' ~ filer.deb.namn) }}">{{ 'Download for Ubuntu and Debian' if en else 'Hämta för Ubuntu och Debian' }}</a>
      <a class="btn ghost" href="{{ url_for('static', filename='vard/' ~ filer.fil.namn) }}">{{ 'Other Linux' if en else 'Annan Linux' }}</a></p>
   <p class="muted">{{ 'Version' if en else 'Version' }} {{ filer.version }}, {{ 'for 64-bit Intel and AMD, Ubuntu 22.04 or later. Not available for Windows, Mac and Android yet.' if en else 'för 64-bitars Intel och AMD, Ubuntu 22.04 eller senare. Finns inte för Windows, Mac och Android än.' }}</p>
+  {% if filer.server and filer.server != server %}
+  <p>{{ 'Point it to this server, in a terminal, before you open it:' if en else 'Peka det mot den här servern, i en terminal, innan du öppnar det:' }}<br><code>tunnelo-vard --server {{ server }}</code></p>
+  {% endif %}
   {% else %}
   <p class="muted">{{ 'No version is available right now.' if en else 'Ingen version finns att hämta just nu.' }}</p>
   {% endif %}

@@ -144,6 +144,14 @@ impl Konfig {
         let b: [u8; 32] = B64.decode(&self.nyckel)?.try_into().map_err(|_| "trasig nyckel")?;
         Ok(SigningKey::from_bytes(&b))
     }
+    /// `https://tunnelo.exempel.se`, som i webbläsaren.
+    pub fn satt_server(&mut self, adress: &str) -> Result<(), Fel> {
+        let a = adress.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
+        if !a.starts_with("wss://") && !a.starts_with("ws://") {
+            return Err("adressen ska börja med https://".into());
+        }
+        self.andra(|k| k.server = Some(a))
+    }
     pub fn server(&self) -> String {
         std::env::var("TUNNELO_SERVER").ok().or_else(|| self.server.clone()).unwrap_or(SERVER.into())
     }

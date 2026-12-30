@@ -43,7 +43,7 @@ class NatTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         rot = Path(cls.tmp.name)
-        for f in ("webapp.py", "sprak.py", "nat.py"):
+        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
             shutil.copy(HAR / f, rot / f)
         shutil.copytree(HAR / "templates", rot / "templates")
         (rot / "static/nat").mkdir(parents=True)
@@ -75,6 +75,7 @@ class NatTests(unittest.TestCase):
 
     def klient(self, epost=None):
         k = self.w.app.test_client()
+        k.environ_base["HTTP_ACCEPT_LANGUAGE"] = "sv"
         if epost:
             with k.session_transaction() as s:
                 s.update(inloggad=True, epost=epost, admin=epost == "a@x.se")
@@ -107,7 +108,7 @@ class NatTests(unittest.TestCase):
         self.assertEqual(k.post("/nat/bort", json={"id": 99}).status_code, 404)
 
     def test_borttaget_konto(self):
-        self.assertEqual(self.klient("borta@x.se").get("/nat/enheter").status_code, 403)
+        self.assertEqual(self.klient("borta@x.se").get("/nat/enheter").status_code, 302)
         self.klient("a@x.se").post("/users/delete", data={"epost": "c@x.se"})
         self.assertIn(("POST", "/bort-konto", {"konto": "c@x.se"}), Attrapp.anrop)
 

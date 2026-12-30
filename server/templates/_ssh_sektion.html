@@ -134,7 +134,7 @@
             <small>{{ 'Over SSH, by address' if en else 'Via SSH, med adress' }}</small></span></label>
           <label><input type="radio" name="var" value="har"><span>{{ 'This server' if en else 'Den här servern' }}
             <small>{{ 'Terminal on the machine running Tunnelo' if en else 'Terminal på maskinen som kör Tunnelo' }}</small></span></label>
-          {% if is_admin %}<label class="bred"><input type="radio" name="var" value="skarm"><span>{{ 'Remote desktop' if en else 'Fjärrskrivbord' }}
+          {% if is_admin and skarm_pa %}<label class="bred"><input type="radio" name="var" value="skarm"><span>{{ 'Remote desktop' if en else 'Fjärrskrivbord' }}
             <small>{{ 'The whole screen of this server, with mouse, keyboard and sound' if en else 'Hela skärmen på den här servern, med mus, tangentbord och ljud' }}</small></span></label>{% endif %}
           {% if fjarr_pa|default(false) %}<label class="bred"><input type="radio" name="var" value="fjarr"><span>{{ 'Another computer, with ID' if en else 'En annan dator, med id' }}
             <small>{{ 'The screen of a computer running Tunnelo Host. Works behind routers and firewalls.' if en else 'Skärmen på en dator som kör Tunnelo Värd. Fungerar bakom routrar och brandväggar.' }}</small></span></label>{% endif %}
@@ -312,7 +312,7 @@
   }
   function rita(){
     const alla = ANSL.slice();
-    if(ADMIN && !alla.some(arSkarm))
+    if(ADMIN && {{ skarm_pa|tojson }} && !alla.some(arSkarm))
       alla.push({klient:'skarm', host:'localhost', user:'skrivbord', port:'22', virtuell:true, namn:''});
     $('sok').hidden = alla.length < 7;
     const q = $('sok').hidden ? '' : $('sok').value.trim().toLowerCase();

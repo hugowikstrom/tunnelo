@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0d1117">
 {% include "_app.html" %}
 <title>SSH {{ user }}@{{ host }}</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
+<link rel="stylesheet" href="{{ url_for('static', filename='xterm/xterm.css') }}">
 <style>
   html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;
     font-family:system-ui,-apple-system,sans-serif}
@@ -108,7 +108,7 @@
   /* Kopiepanelen: terminalens text som vanlig, markerbar text.
      Två skäl. tmux kör med mouse-mode på, så en dragning i terminalen går
      till tmux och xterm ser aldrig någon markering att kopiera. Och över
-     tailnet-vägen (http://aix-pro/tunnelo/) saknas navigator.clipboard helt —
+     vanlig http saknas navigator.clipboard helt —
      API:t finns bara i secure context. Här gäller varken det ena eller det
      andra: det är en textarea, och webbläsarens egen markering och Ctrl+C
      fungerar som överallt annars. */
@@ -237,8 +237,8 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+<script src="{{ url_for('static', filename='xterm/xterm.js') }}"></script>
+<script src="{{ url_for('static', filename='xterm/xterm-addon-fit.js') }}"></script>
 <script>
 const HOST = {{ host|tojson }}, USER = {{ user|tojson }}, PORT = {{ port|tojson }};
 const LANG = {{ lang|tojson }};
@@ -301,7 +301,7 @@ function skicka(d){
 }
 // ---- Urklipp ------------------------------------------------------------
 // Kopiering får inte hänga på navigator.clipboard. API:t finns bara i secure
-// context, och tailnet-vägen (http://aix-pro/tunnelo/) är vanlig HTTP — där är
+// context, och portalen kan nås över vanlig HTTP på ett eget nät — där är
 // navigator.clipboard undefined. Den gamla koden anropade writeText rakt av, så
 // det blev ett TypeError innan .catch() ens hann kopplas in: kopieraknappen
 // gjorde ingenting alls, och undantaget slog dessutom ut tangentbordshanteraren
@@ -718,6 +718,7 @@ const STT_REGION = {sv:'sv-SE', en:'en-US', no:'nb-NO', nn:'nn-NO', da:'da-DK',
   pt:'pt-PT', pl:'pl-PL', ru:'ru-RU', uk:'uk-UA', tr:'tr-TR', ar:'ar-SA',
   zh:'zh-CN', ja:'ja-JP', ko:'ko-KR', hi:'hi-IN'};
 
+let serverSaknas = false; // servern har ingen talmodell
 let STT_VAL = null;   // {modeller, sprak, standard} — hämtas från servern
 
 // Firefox har inget Web Speech API, och i Chrome/Safari är det prefixat.
@@ -725,6 +726,7 @@ let STT_VAL = null;   // {modeller, sprak, standard} — hämtas från servern
 // ska sluta göra något utan förklaring.
 function sttKalla(){
   if(inst.sttKalla === 'webblasare' && !TALIGENKANNING) return 'server';
+  if(serverSaknas && TALIGENKANNING) return 'webblasare';
   return inst.sttKalla === 'webblasare' ? 'webblasare' : 'server';
 }
 function sttSprak(){
@@ -750,8 +752,9 @@ function sttNot(){
 
 async function laddaSttVal(){
   if(STT_VAL) return;
-  try { STT_VAL = await (await fetch('/stt/val')).json(); } catch(e){ return; }
+  try { STT_VAL = await (await fetch({{ url_for('stt_val')|tojson }})).json(); } catch(e){ return; }
   if(!STT_VAL || !STT_VAL.modeller) { STT_VAL = null; return; }
+  if(!STT_VAL.modeller.length){ serverSaknas = true; STT_VAL = null; tillampaInst(); return; }
   const ms = document.getElementById('sttModell');
   ms.innerHTML = '';
   STT_VAL.modeller.forEach(m => {
@@ -906,7 +909,7 @@ document.querySelectorAll('#pilar .k').forEach(b => {
     fd.append('sprak', sttSprak());
     if(inst.sttModell) fd.append('modell', inst.sttModell);
     try {
-      const r = await fetch('/stt', {method:'POST', body:fd});
+      const r = await fetch({{ url_for('stt')|tojson }}, {method:'POST', body:fd});
       const d = await r.json();
       if(d.fel) fel(d.fel);
       else if(d.text) skicka(d.text);  // skriv texten (utan Enter — granska själv)

@@ -18,6 +18,10 @@
     <p class="not">{{ 'Open the file, and approve the computer in the browser when it asks.' if en else 'Öppna filen och godkänn sedan datorn i webbläsaren.' }}
       {{ 'The program is not signed yet, so Windows shows a warning. Choose “More info” and then “Run anyway”.' if en else 'Programmet är inte signerat än, så Windows varnar. Välj ”Mer information” och sedan ”Kör ändå”.' }}
       {{ 'Windows 10 or later. Preview: not yet tested on a real Windows computer.' if en else 'Windows 10 eller senare. Förhandsversion: inte provad på en riktig Windows-dator än.' }}</p>
+    {% if filer.server and filer.server != server %}
+    <p>{{ 'Then point the computer to this server. Run in PowerShell as administrator:' if en else 'Peka sedan datorn mot den här servern. Kör i PowerShell som administratör:' }}</p>
+    {{ rad('& "$env:ProgramFiles\\Tunnelo\\tunnelo.exe" installera --server ' ~ server) }}
+    {% endif %}
     {% endif %}
   </div>
   <div role="tabpanel" id="ruta-mac" aria-labelledby="flik-mac" hidden>

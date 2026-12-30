@@ -36,6 +36,6 @@ deb=tunnelo-vard_${V}_amd64.deb fil=tunnelo-vard-$V-linux-x86_64
 dpkg-deb --root-owner-group -b "$D" "$S/$deb" >/dev/null
 install -m755 "$D/usr/bin/tunnelo-vard" "$S/$fil"
 sum() { sha256sum "$S/$1" | cut -d' ' -f1; }
-printf '{"version":"%s","deb":{"namn":"%s","sha256":"%s"},"fil":{"namn":"%s","sha256":"%s"}}\n' "$V" "$deb" "$(sum "$deb")" "$fil" "$(sum "$fil")" > "$S/filer.ny"
+printf '{"version":"%s","server":"https://tunnelo.nattviken.com","deb":{"namn":"%s","sha256":"%s"},"fil":{"namn":"%s","sha256":"%s"}}\n' "$V" "$deb" "$(sum "$deb")" "$fil" "$(sum "$fil")" > "$S/filer.ny"
 mv "$S/filer.ny" "$S/filer.json"
 echo "kräver $(objdump -T "$S/$fil" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"; ls -lh "$S"

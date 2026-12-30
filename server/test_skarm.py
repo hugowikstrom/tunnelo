@@ -29,7 +29,7 @@ class SkarmTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         rot = Path(cls.tmp.name)
-        for f in ("webapp.py", "sprak.py", "nat.py"):
+        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
             shutil.copy(HAR / f, rot / f)
         for d in ("templates", "static"):
             shutil.copytree(HAR / d, rot / d)
@@ -99,6 +99,7 @@ class SkarmTests(unittest.TestCase):
 
     def klient(self, epost=None, admin=False):
         c = self.w.app.test_client()
+        c.environ_base["HTTP_ACCEPT_LANGUAGE"] = "sv"
         if epost:
             with c.session_transaction() as s:
                 s.update(inloggad=True, epost=epost, admin=admin)
@@ -198,7 +199,7 @@ class SkarmTests(unittest.TestCase):
             self.assertLessEqual(b["ut"], time.time() + 60)
             svar = [a.post("/fjarr/biljett", json=v).status_code for _ in range(35)]
             self.assertEqual((svar.count(200), svar.count(429)), (29, 6))
-            self.assertEqual(self.klient("borttagen@x.se").post("/fjarr/biljett", json=v).status_code, 403)
+            self.assertEqual(self.klient("borttagen@x.se").post("/fjarr/biljett", json=v).status_code, 302)
             self.w.VARD_KATALOG = self.tmp.name
             self.assertIn("Ingen version", self.klient().get("/vard").text)   # öppen, men inget byggt
             f = {"namn": "x.deb", "sha256": "ab12"}

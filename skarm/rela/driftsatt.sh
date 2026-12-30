@@ -9,7 +9,8 @@ nyckel=../server/rela.key
 install -d -m700 ~/.local/share/tunnelo-rela ~/.local/lib/tunnelo
 install -m755 "${CARGO_TARGET_DIR:-target}/release/tunnelo-rela" ~/.local/lib/tunnelo/tunnelo-rela.ny
 mv ~/.local/lib/tunnelo/tunnelo-rela.ny ~/.local/lib/tunnelo/tunnelo-rela
-install -Dm644 rela/tunnelo-rela.service ~/.config/systemd/user/tunnelo-rela.service
+mkdir -p ~/.config/systemd/user
+sed -e "s|@ROT@|$(realpath ..)|" -e "s|@ADRESS@|${TUNNELO_URL:-https://tunnelo.nattviken.com}|" rela/tunnelo-rela.service > ~/.config/systemd/user/tunnelo-rela.service
 systemctl --user daemon-reload
 systemctl --user enable -q tunnelo-rela
 systemctl --user restart tunnelo-rela

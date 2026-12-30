@@ -50,7 +50,7 @@ main() {
   $rot install -m 755 "$kat/t" "$mal/tunnelo.ny"
   $rot mv -f "$mal/tunnelo.ny" "$mal/tunnelo"
   if [ $os = darwin ]; then $rot ln -sf "$mal/tunnelo" /usr/local/bin/tunnelo; fi
-  $rot /usr/local/bin/tunnelo installera
+  $rot /usr/local/bin/tunnelo installera --server "$SERVER"
   rm -rf "$kat"
   $rot env LANG="${LC_ALL:-${LANG:-}}" /usr/local/bin/tunnelo up "$@"
   sag "Se dina datorer med: tunnelo status" "See your computers with: tunnelo status"

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  getent passwd tunnelo >/dev/null || adduser --system --group --quiet --home /var/lib/tunnelo-server --no-create-home --shell /usr/sbin/nologin tunnelo
+  install -d -m 700 -o tunnelo -g tunnelo /var/lib/tunnelo-server
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    # Vid en uppgradering är servern redan inställd.
+    if [ -f /etc/tunnelo-server/tunnelo.env ]; then
+      systemctl restart tunnelo-portal tunnelo-nat tunnelo-rela || true
+    fi
+  fi
+  [ -f /etc/tunnelo-server/tunnelo.env ] || echo "Tunnelo: sudo tunnelo-server setup --url https://tunnelo.example.com"
+fi

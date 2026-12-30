@@ -76,7 +76,7 @@ fn nod(ko: Arc<Mutex<Ko>>) -> Result<(), Fel> {
         *pw::keys::NODE_NAME => "tunnelo_mikrofon",
         *pw::keys::NODE_DESCRIPTION => "Mikrofonen i Tunnelo",
         *pw::keys::NODE_LATENCY => "480/48000",
-        // Förval när datorn saknar egen mikrofon. Hugos eget val går alltid före.
+        // Förval när datorn saknar egen mikrofon. Användarens eget val går alltid före.
         "priority.session" => "1500",
     })?;
     let s = slinga.clone();

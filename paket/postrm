@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+# Användare, nycklar och datorer tas bara bort med "apt purge".
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/tunnelo-server /etc/tunnelo-server
+  ! getent passwd tunnelo >/dev/null || deluser --quiet --system tunnelo || true
+fi

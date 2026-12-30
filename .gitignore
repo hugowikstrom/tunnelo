@@ -35,3 +35,9 @@ server/static/vard/
 # nätet: nyckeln som delas med tunnelo-nat, och det nat/paket/bygg.sh bygger
 server/nat.key
 server/static/nat/
+
+# det paket/bygg.sh bygger
+/ut/
+
+# halvskrivna filer med hemligheter
+server/*.tmp

@@ -50,6 +50,7 @@ var hjalp = T(`Tunnelo sätter dina datorer på samma nät, var de än står.
 
   tunnelo up --nyckel tn-…   anslut utan webbläsare
   tunnelo up --namn NAMN     välj namn på datorn
+  tunnelo installera --server https://…   byt till en annan server
 
 En dator nås på NAMN.tunnelo, till exempel: ssh anna@server.tunnelo
 `, `Tunnelo puts your computers on the same network, wherever they are.
@@ -64,6 +65,7 @@ En dator nås på NAMN.tunnelo, till exempel: ssh anna@server.tunnelo
 
   tunnelo up --key tn-…    connect without a browser
   tunnelo up --name NAME   choose a name for the computer
+  tunnelo installera --server https://…   switch to another server
 
 Reach a computer at NAME.tunnelo, for example: ssh anna@server.tunnelo
 `)
@@ -121,6 +123,18 @@ func Kommando(arg []string) int {
 			return t.Kor(ctx)
 		})
 	case "installera":
+		// En annan server än den programmet byggdes för. Datorn får då en ny identitet.
+		if s := strings.TrimRight(flagga("server"), "/"); s != "" {
+			if u, fel := url.Parse(s); fel != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+				err = errors.New(T("--server ska vara en webbadress", "--server must be a web address"))
+				break
+			}
+			Stoppa()
+			os.Setenv("TUNNELO_SERVER", s)
+			if _, err = NyTjanst(); err != nil {
+				break
+			}
+		}
 		err = Installera()
 	case "stoppa":
 		err = Stoppa()

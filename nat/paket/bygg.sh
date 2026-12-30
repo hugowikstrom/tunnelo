@@ -30,11 +30,11 @@ makensis -V2 -DVERSION="$V" -DKALLA="$T" -DUT="$T/ut/tunnelo-$V-setup.exe" paket
 SUMMOR=$(cd "$T/ut" && sha256sum *.bin | awk '{printf "%s%s=%s", (NR>1?" ":""), $2, $1}')
 sed -e "s|@SERVER@|$SERVER|g" -e "s|@VERSION@|$V|g" -e "s|@SUMMOR@|$SUMMOR|" paket/install.sh > "$T/ut/install.sh"
 sh -n "$T/ut/install.sh"
-python3 - "$T/ut" "$V" <<'P'
+python3 - "$T/ut" "$V" "$SERVER" <<'P'
 import hashlib, json, os, sys
-kat, v = sys.argv[1:]
+kat, v, server = sys.argv[1:]
 rad = lambda n: {"namn": n, "sha256": hashlib.sha256(open(os.path.join(kat, n), "rb").read()).hexdigest()}
-json.dump({"version": v, "windows": rad(f"tunnelo-{v}-setup.exe")}, open(os.path.join(kat, "filer.json"), "w"))
+json.dump({"version": v, "server": server, "windows": rad(f"tunnelo-{v}-setup.exe")}, open(os.path.join(kat, "filer.json"), "w"))
 P
 # Listan byts sist, så att sidan aldrig pekar på en fil som inte finns.
 mkdir -p "$UT"; chmod 644 "$T"/ut/*

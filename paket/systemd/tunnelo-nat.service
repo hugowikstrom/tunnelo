@@ -1,0 +1,31 @@
+[Unit]
+Description=Tunnelo: nätets styrserver och relä
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/tunnelo-server/tunnelo.env
+
+[Service]
+User=tunnelo
+Group=tunnelo
+EnvironmentFile=/etc/tunnelo-server/tunnelo.env
+Environment=GOMEMLIMIT=800MiB
+ExecStart=/usr/lib/tunnelo-server/tunnelo-nat --adress ${TUNNELO_URL} --db /var/lib/tunnelo-server/nat.db --internnyckel /var/lib/tunnelo-server/nat.key --takt 30
+Restart=always
+RestartSec=2
+StateDirectory=tunnelo-server
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=1G
+LimitNOFILE=65536
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

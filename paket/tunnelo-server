@@ -1,0 +1,113 @@
+#!/bin/sh
+# Sköter en egen Tunnelo-server. Programmet på varje dator heter bara "tunnelo".
+set -eu
+KONFIG=/etc/tunnelo-server/tunnelo.env
+DATA=/var/lib/tunnelo-server
+TJANSTER="tunnelo-portal tunnelo-nat tunnelo-rela"
+
+case "${LC_ALL:-${LANG:-}}" in sv*) sv=1 ;; *) sv= ;; esac
+sag() { if [ "$sv" ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
+fel() { sag "$1" "$2" >&2; exit 1; }
+rot() { [ "$(id -u)" = 0 ] || fel "Kör med sudo." "Run with sudo."; }
+adress() { sed -n 's/^TUNNELO_URL=//p' "$KONFIG" 2>/dev/null | tail -1; }
+slump() { head -c "$1" /dev/urandom | base64 | tr -d '\n'; }
+
+caddy() {
+  u=$(adress); [ "$u" ] || fel "Kör först: sudo tunnelo-server installera --url https://…" "Run first: sudo tunnelo-server setup --url https://…"
+  cat <<C
+${u#https://} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	encode zstd gzip
+	@rela path /rela/vard /rela/klient /rela/data/*
+	reverse_proxy @rela 127.0.0.1:8255
+	@nat path /api/nat/*
+	reverse_proxy @nat 127.0.0.1:8256
+	reverse_proxy 127.0.0.1:8090
+}
+C
+}
+
+kod() {
+  rot
+  if grep -q '"admin": true' "$DATA/users.json" 2>/dev/null; then
+    sag "Administratören är redan skapad. Koden behövs inte längre." "The administrator already exists. The code is no longer needed."
+  else
+    sag "Öppna $(adress) och skapa administratören." "Open $(adress) and create the administrator."
+    sag "Startkod: $(cat "$DATA/startkod")" "Setup code: $(cat "$DATA/startkod")"
+  fi
+}
+
+installera() {
+  rot
+  url=$(adress)
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --url) [ $# -gt 1 ] || fel "--url behöver en adress." "--url needs an address."; url=$2; shift 2 ;;
+      *) fel "Okänt val: $1" "Unknown option: $1" ;;
+    esac
+  done
+  [ "$url" ] || fel "Ange adressen: --url https://tunnelo.exempel.se" "Give the address: --url https://tunnelo.example.com"
+  url=${url%/}
+  printf '%s' "$url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' ||
+    fel "Adressen ska se ut så här: https://tunnelo.exempel.se" "The address should look like https://tunnelo.example.com"
+
+  if [ -f "$KONFIG" ]; then
+    # Bara adressen byts. Resten i filen är användarens.
+    { grep -v '^TUNNELO_URL=' "$KONFIG" || true; echo "TUNNELO_URL=$url"; } > "$KONFIG.ny"
+  else
+    cat > "$KONFIG.ny" <<K
+# Inställningar för Tunnelo. Kör "sudo systemctl restart tunnelo-portal" efter en ändring.
+# Mejl ställs enklast in i webbläsaren, under Konfiguration.
+#TUNNELO_STT_URL=http://127.0.0.1:8080
+TUNNELO_SKARM=nej
+TUNNELO_URL=$url
+K
+  fi
+  chmod 600 "$KONFIG.ny"; mv "$KONFIG.ny" "$KONFIG"
+  install -d -m 700 -o tunnelo -g tunnelo "$DATA"
+  ny() { # fil innehåll: skapas en gång, läsbar bara för tjänsten
+    [ -s "$DATA/$1" ] || (umask 077; printf '%s\n' "$2" > "$DATA/$1"; chown tunnelo:tunnelo "$DATA/$1")
+  }
+  ny nat.key "$(slump 32)"
+  ny rela.key "$(slump 32)"
+  ny startkod "$(slump 9 | tr '+/' 'xy')"
+
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    for t in $TJANSTER; do systemctl enable -q "$t"; systemctl restart "$t"; done
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      curl -s -o /dev/null --max-time 2 http://127.0.0.1:8090/ && break
+      [ "$i" = 10 ] && fel "Portalen svarar inte. Se: journalctl -u tunnelo-portal" "The portal does not respond. See: journalctl -u tunnelo-portal"
+      sleep 1
+    done
+  fi
+  echo
+  kod
+  echo
+  sag "Proxyn med HTTPS: \"tunnelo-server caddy\" skriver det Caddy behöver." "HTTPS proxy: \"tunnelo-server caddy\" prints what Caddy needs."
+}
+
+status() {
+  sag "Adress: $(adress)" "Address: $(adress)"
+  for t in $TJANSTER; do printf '%-16s %s\n' "$t" "$(systemctl is-active "$t" || true)"; done
+}
+
+case "${1:-}" in
+  installera|setup) shift; installera "$@" ;;
+  kod|code) kod ;;
+  caddy) caddy ;;
+  status) status ;;
+  *) sag "tunnelo-server installera --url https://…   ställ in och starta
+tunnelo-server kod                          visa startkoden för administratören
+tunnelo-server caddy                        visa inställningen för Caddy
+tunnelo-server status                       visa tjänsterna" "tunnelo-server setup --url https://…   configure and start
+tunnelo-server code                    show the setup code for the administrator
+tunnelo-server caddy                   print the Caddy configuration
+tunnelo-server status                  show the services"
+     [ -z "${1:-}" ] || [ "${1#-}" != "$1" ] || exit 2 ;;
+esac

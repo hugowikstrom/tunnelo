@@ -4,9 +4,9 @@ Description=Tunnelo relä: datorer bakom NAT
 
 [Service]
 Environment=PORT=8255
-Environment=TUNNELO_RELA_NYCKEL=%h/git/hugowikstrom/tunnelo/server/rela.key
+Environment=TUNNELO_RELA_NYCKEL=@ROT@/server/rela.key
 Environment=TUNNELO_RELA_REGISTER=%h/.local/share/tunnelo-rela/register.json
-Environment=TUNNELO_RELA_URSPRUNG=https://tunnelo.nattviken.com
+Environment=TUNNELO_RELA_URSPRUNG=@ADRESS@
 ExecStart=%h/.local/lib/tunnelo/tunnelo-rela
 Restart=always
 RestartSec=2

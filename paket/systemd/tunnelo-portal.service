@@ -1,0 +1,33 @@
+[Unit]
+Description=Tunnelo: portal
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/tunnelo-server/tunnelo.env
+
+[Service]
+User=tunnelo
+Group=tunnelo
+EnvironmentFile=/etc/tunnelo-server/tunnelo.env
+Environment=TUNNELO_DATA=/var/lib/tunnelo-server HOME=/var/lib/tunnelo-server
+Environment=PYTHONPATH=/usr/lib/tunnelo-server/python PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/lib/tunnelo-server/portal/webapp.py
+Restart=on-failure
+RestartSec=3
+StateDirectory=tunnelo-server
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

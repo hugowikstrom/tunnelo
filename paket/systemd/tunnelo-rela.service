@@ -1,0 +1,34 @@
+[Unit]
+Description=Tunnelo: relä för fjärrskrivbord bakom NAT
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/tunnelo-server/tunnelo.env
+
+[Service]
+User=tunnelo
+Group=tunnelo
+EnvironmentFile=/etc/tunnelo-server/tunnelo.env
+Environment=PORT=8255
+Environment=TUNNELO_RELA_NYCKEL=/var/lib/tunnelo-server/rela.key
+Environment=TUNNELO_RELA_REGISTER=/var/lib/tunnelo-server/register.json
+ExecStart=/usr/bin/env TUNNELO_RELA_URSPRUNG=${TUNNELO_URL} /usr/lib/tunnelo-server/tunnelo-rela
+Restart=always
+RestartSec=2
+StateDirectory=tunnelo-server
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=8192
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

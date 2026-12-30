@@ -17,6 +17,12 @@
   <p class="muted" style="margin-top:0">{{ t('setup_hjalp') }}</p>
   {% if fel %}<div class="fel">{{ fel }}</div>{% endif %}
   <form method="post">
+    {% if startkod_kravs %}
+    <label for="startkod">{{ 'Setup code' if lang=='en' else 'Startkod' }}</label>
+    <input type="text" id="startkod" name="startkod" autocomplete="off" autocapitalize="none" required>
+    <p class="muted" style="font-size:.78rem;margin:.3rem 0 .7rem">
+      {{ 'Printed during installation. Show it again on the server with:' if lang=='en' else 'Skrevs ut vid installationen. Visa den igen på servern med:' }} <code>sudo tunnelo-server kod</code></p>
+    {% endif %}
     <label for="epost">{{ t('admin_mail') }}</label>
     <input type="text" id="epost" name="epost" autofocus
            autocapitalize="none" autocomplete="email" inputmode="email"

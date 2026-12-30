@@ -11,14 +11,22 @@ krypterade nät, direkt mellan varandra när det går och annars via relä.
 Kör:
     ./venv/bin/python webapp.py
 
-Exponera på tailnetet med:
-    tailscale serve --bg --http 80 http://127.0.0.1:8090
+Den ska stå bakom en proxy med HTTPS. Se README.md.
 
 Inloggning: e-postbaserad magisk länk, bunden till webbläsaren som begärde
 den. Första användaren skapas via setup-flödet och blir admin.
 
 Miljövariabler:
     TUNNELO_WEBPORT        port för webbsidan (default 8090)
+    TUNNELO_URL            adressen utåt, https://tunnelo.exempel.se. Används i
+                           mejl och inbjudningar i stället för det webbläsaren uppger
+    TUNNELO_DATA           katalogen för användare, nycklar och inställningar
+                           (default samma katalog som koden)
+    TUNNELO_LOKALT_SKAL    vem som får ett skal på den här servern utan lösenord,
+                           som tjänstens konto: admin (default), alla eller nej
+    TUNNELO_CENTRAL        gemensam inloggning: namn=mejladress, se central.py
+    TUNNELO_STT_URL        whisper-server för tal till text. Utan den tar
+                           webbläsaren hand om talet
     TUNNELO_KNOWN_HOSTS    kända SSH-värdnycklar (default server/known_hosts)
     TUNNELO_RESEND_KEY     Resend-nyckel för utskick av inloggningslänkar
     TUNNELO_SMTP_HOST      SMTP-server som alternativ till Resend. Utan någon
@@ -31,9 +39,6 @@ import hmac
 import io
 import json
 import os
-import sys
-sys.path.insert(0, "/home/hugo/aiserver/lib")
-import webbauth
 import re
 import secrets
 import smtplib
@@ -62,6 +67,11 @@ from flask import (Flask, Response, g, redirect, render_template, request,
                    send_file, session, url_for)
 from flask_sock import Sock
 
+# Det som sparas ligger för sig, så att koden kan bytas ut och vara skrivskyddad.
+_HAR = os.path.dirname(os.path.abspath(__file__))
+DATA = os.environ.get("TUNNELO_DATA") or _HAR
+
+import central
 import nat
 import sprak
 
@@ -69,16 +79,14 @@ app = Flask(__name__)
 
 # Stabil hemlig nyckel (sparas till fil) så inloggningar överlever omstart —
 # annars loggas alla ut varje gång servern startar om.
-_HAR = os.path.dirname(os.path.abspath(__file__))
-_nyckelfil = os.path.join(_HAR, "secret.key")
+_nyckelfil = os.path.join(DATA, "secret.key")
 if os.path.exists(_nyckelfil):
     with open(_nyckelfil) as _f:
         app.secret_key = _f.read().strip()
 else:
     app.secret_key = secrets.token_hex(32)
-    with open(_nyckelfil, "w") as _f:
+    with os.fdopen(os.open(_nyckelfil, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as _f:
         _f.write(app.secret_key)
-    os.chmod(_nyckelfil, 0o600)
 
 # "Betrodd enhet": sessionen (cookien) gäller i 30 dagar, så en igenkänd
 # webbläsare loggas in direkt utan ny kod.
@@ -113,15 +121,31 @@ import logging as _logging
 
 app.logger.setLevel(_logging.INFO)
 
-# Appen kan ligga bakom Caddy på en underväg (/tunnelo). Middlewaren läser
-# X-Forwarded-Prefix och sätter SCRIPT_NAME, så url_for() och redirects får
-# rätt prefix. Utan den pekar Location: /setup på proxyns rot.
-try:
-    from aiserver.wsgi import Prefixmiddleware
-    app.wsgi_app = Prefixmiddleware(app.wsgi_app)
-except ImportError:
-    pass  # körs fristående utan aiserver-paketet
 
+class Underlag:
+    """Rättar adressen när appen står bakom en proxy.
+
+    X-Forwarded-Prefix låter den ligga på en underväg (/tunnelo), och
+    X-Forwarded-Proto gör att egna adresser börjar med https.
+    """
+
+    def __init__(self, inre):
+        self.inre = inre
+
+    def __call__(self, environ, start_response):
+        prefix = environ.get("HTTP_X_FORWARDED_PREFIX", "").rstrip("/")
+        if re.fullmatch(r"(/[A-Za-z0-9._~-]+)+", prefix):
+            environ["SCRIPT_NAME"] = prefix
+            vag = environ.get("PATH_INFO", "")
+            if vag == prefix or vag.startswith(prefix + "/"):
+                environ["PATH_INFO"] = vag[len(prefix):] or "/"
+        schema = environ.get("HTTP_X_FORWARDED_PROTO", "").split(",")[0].strip()
+        if schema in ("http", "https"):
+            environ["wsgi.url_scheme"] = schema
+        return self.inre(environ, start_response)
+
+
+app.wsgi_app = Underlag(app.wsgi_app)
 
 
 class SkarmOkomprimerad:
@@ -144,29 +168,37 @@ app.wsgi_app = SkarmOkomprimerad(app.wsgi_app)
 sock = Sock(app)  # websockets för web-terminalen
 
 # --- Inställningar ------------------------------------------------------------
-# 8090 istället för 80: appen behöver inte längre root (wg-kommandona är borta),
-# och port 80 ägs av tailscaled. Caddy vidarebefordrar hit från /tunnelo.
 WEBPORT = int(os.environ.get("TUNNELO_WEBPORT", "8090"))
 
-HAR = os.path.dirname(os.path.abspath(__file__))
+# Adressen utåt. Är den satt går det inte att få ett mejl med länk till en annan
+# webbplats genom att skicka en egen Host-rubrik.
+URL = os.environ.get("TUNNELO_URL", "").strip().rstrip("/")
+if URL and not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]+)?", URL):
+    raise SystemExit(f"TUNNELO_URL är ingen webbadress: {URL}")
+
+
+def bas_url():
+    return URL or request.host_url.rstrip("/")
+
+
 # Användare (mailadress + roll). Bara dessa får logga in. Första användaren
 # skapas via setup-flödet och blir admin.
-USERS_FIL = os.path.join(HAR, "users.json")
+USERS_FIL = os.path.join(DATA, "users.json")
 # Betrodda enheter: en långlivad enhetsnyckel (cookie) → adress. Känd enhet
 # loggas in direkt utan mail. Vi lagrar bara hashen av nyckeln.
-TRUSTED_FIL = os.path.join(HAR, "trusted.json")
+TRUSTED_FIL = os.path.join(DATA, "trusted.json")
 # Inbjudningar: länk + kod som admin lämnar över för hand. Ligger på disk och
 # inte i minnet — den som får en inbjudan löser oftast in den en annan dag,
 # och en omstart får inte ogiltigförklara det som redan skickats ut.
-INBJUDAN_FIL = os.path.join(HAR, "inbjudningar.json")
+INBJUDAN_FIL = os.path.join(DATA, "inbjudningar.json")
 # Sparade anslutningar per e-post → delas mellan alla som loggar in med
 # samma adress. Innehåller ev. sparade lösenord/nycklar → gitignoreras.
-ANSLUTNINGAR_FIL = os.path.join(HAR, "anslutningar.json")
+ANSLUTNINGAR_FIL = os.path.join(DATA, "anslutningar.json")
 # Host-konfiguration: API-nycklar + installationslösenord. Känsligt → gitignoreras.
-KONFIG_FIL = os.path.join(HAR, "konfig.json")
+KONFIG_FIL = os.path.join(DATA, "konfig.json")
 # Kända SSH-värdnycklar. Lägg till en ny värd med:
 #   ssh-keyscan -H <värd> >> server/known_hosts
-KNOWN_HOSTS = os.environ.get("TUNNELO_KNOWN_HOSTS", os.path.join(HAR, "known_hosts"))
+KNOWN_HOSTS = os.environ.get("TUNNELO_KNOWN_HOSTS", os.path.join(DATA, "known_hosts"))
 
 # Utskick av inloggningskoder. Prioritet: Resend (enklast) → SMTP → serverlogg.
 # Resend: skaffa en API-nyckel på resend.com, sätt TUNNELO_RESEND_KEY.
@@ -187,6 +219,20 @@ BETRODD_GILTIGHET = 30 * 24 * 3600  # betrodd enhet: 30 dagars inaktivitet → n
 PENDING = {}
 
 
+def skriv_json(fil, data):
+    """Skriv atomärt, och läsbart bara för tjänsten.
+
+    Ett direkt open(..., "w") tömmer filen först: kraschar processen, eller tar
+    disken slut, mitt i skrivningen står den kvar tom.
+    """
+    tmp = fil + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, fil)
+
+
 def las_anvandare():
     """Läs användarna som en dict: epost -> {"epost", "admin"}.
 
@@ -203,19 +249,8 @@ def las_anvandare():
 
 
 def spara_anvandare(users):
-    """Spara användar-dicten till disk.
-
-    Skrivs till en temporärfil och byts in med rename, som är atomärt inom
-    samma filsystem. Ett direkt open(..., "w") tömmer filen först: kraschar
-    processen, eller tar disken slut, mitt i skrivningen står användarlistan
-    kvar tom — och en tom lista betyder "ingen admin", se las_anvandare().
-    """
-    tmp = USERS_FIL + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(list(users.values()), f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, USERS_FIL)
+    """En tom lista betyder "ingen admin", se las_anvandare()."""
+    skriv_json(USERS_FIL, list(users.values()))
 
 
 def finns_admin():
@@ -232,14 +267,7 @@ def las_anslutningar_alla():
 
 
 def spara_anslutningar_alla(d):
-    """Atomärt, som spara_anvandare(). Filen innehåller lösenord och nycklar, så
-    temporärfilen skapas läsbar bara för tjänsten."""
-    tmp = ANSLUTNINGAR_FIL + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump(d, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, ANSLUTNINGAR_FIL)
+    skriv_json(ANSLUTNINGAR_FIL, d)
 
 
 # Läs → ändra → skriv måste ske i ett svep, annars tappar två flikar som sparar
@@ -256,8 +284,7 @@ def las_konfig():
 
 
 def spara_konfig(d):
-    with open(KONFIG_FIL, "w") as f:
-        json.dump(d, f, indent=2)
+    skriv_json(KONFIG_FIL, d)
 
 
 def aktiv_resend_key():
@@ -286,10 +313,15 @@ def epost_konfigurerad():
     return bool(aktiv_resend_key() or aktiv_smtp()["host"])
 
 
+def _scrypt(losen, salt):
+    return hashlib.scrypt(losen.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+
+
 def satt_install_losen(losen):
     k = las_konfig()
     if losen:
-        k["install_losen_hash"] = hashlib.sha256(losen.encode()).hexdigest()
+        salt = secrets.token_bytes(16)
+        k["install_losen_hash"] = f"scrypt:{salt.hex()}:{_scrypt(losen, salt).hex()}"
     else:
         k.pop("install_losen_hash", None)
     spara_konfig(k)
@@ -301,7 +333,13 @@ def install_losen_satt():
 
 def kolla_install_losen(losen):
     h = las_konfig().get("install_losen_hash")
-    return bool(h) and bool(losen) and hashlib.sha256(losen.encode()).hexdigest() == h
+    if not h or not losen:
+        return False
+    if h.startswith("scrypt:"):
+        _, salt, facit = h.split(":")
+        return hmac.compare_digest(_scrypt(losen, bytes.fromhex(salt)).hex(), facit)
+    # Sparat före scrypt. Byts när lösenordet sätts nästa gång.
+    return hmac.compare_digest(hashlib.sha256(losen.encode()).hexdigest(), h)
 
 
 def maska(v):
@@ -324,8 +362,7 @@ def las_trusted():
 
 
 def spara_trusted(d):
-    with open(TRUSTED_FIL, "w") as f:
-        json.dump(d, f, indent=2)
+    skriv_json(TRUSTED_FIL, d)
 
 
 def betro_enhet(epost):
@@ -367,8 +404,13 @@ def glom_enhet(token):
         spara_trusted(d)
 
 
+def sprak_nu():
+    """Det valda språket, annars det webbläsaren föredrar."""
+    return session.get("lang") or request.accept_languages.best_match(list(sprak.SPRAK)) or "en"
+
+
 def lang_sv():
-    return session.get("lang", "sv") != "en"
+    return sprak_nu() != "en"
 
 
 def generera_kod():
@@ -385,15 +427,7 @@ def las_inbjudningar():
 
 
 def spara_inbjudningar(d):
-    """Skriv atomärt, som användarlistan: en halvskriven fil här låser ute
-    folk som fått en giltig inbjudan."""
-    tmp = INBJUDAN_FIL + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(d, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, INBJUDAN_FIL)
+    skriv_json(INBJUDAN_FIL, d)
 
 
 def skapa_inbjudan(epost, av):
@@ -438,14 +472,7 @@ def bransk_inbjudan(nyckel):
 
 
 def maila(till, amne, text):
-    """Skicka mejl. Prioritet: SMTP → Resend → serverlogg (utvecklingsläge).
-
-    SMTP går FÖRE Resend när en host är ifylld. Resend-nyckeln i konfig.json
-    delas med bakkerweb, som läser den vid varje utskick — den kan alltså
-    inte plockas bort för att tvinga Tunnelo till SMTP. Med omvänd ordning
-    blev SMTP-fälten i /config omöjliga att få någon effekt av: de sparades,
-    men varje utskick gick ändå till Resend.
-    """
+    """Skicka mejl: SMTP om en server är ifylld, annars Resend, annars serverloggen."""
     if aktiv_smtp()["host"]:
         skicka_smtp(till, amne, text)
     elif aktiv_resend_key():
@@ -461,10 +488,16 @@ def maila(till, amne, text):
 def skicka_lank_mail(epost, lank):
     """Maila enbart en inloggningslänk (ingen kod). Ett klick loggar in."""
     try:
-        maila(epost, "Din Tunnelo-inloggning",
-              f"Klicka för att logga in:\n{lank}\n\n"
-              f"Öppna länken i samma webbläsare där du angav din mejladress.\n"
-              f"Gäller i 10 minuter och kan bara användas en gång.")
+        if lang_sv():
+            maila(epost, "Din Tunnelo-inloggning",
+                  f"Klicka för att logga in:\n{lank}\n\n"
+                  f"Öppna länken i samma webbläsare där du angav din mejladress.\n"
+                  f"Gäller i 10 minuter och kan bara användas en gång.")
+        else:
+            maila(epost, "Your Tunnelo login",
+                  f"Click to log in:\n{lank}\n\n"
+                  f"Open the link in the browser where you entered your email address.\n"
+                  f"Valid for 10 minutes, and only once.")
     except MailFel as e:
         # Länken loggas med flit INTE. Går mejlet inte fram är vägen in en
         # inbjudan (/users → "Lägg till + skapa inbjudan"), där koden är ett
@@ -520,7 +553,8 @@ def skicka_smtp(till, amne, text):
     msg["To"] = till
     msg.set_content(text)
     try:
-        with smtplib.SMTP(smtp["host"], smtp["port"]) as s:
+        klass = smtplib.SMTP_SSL if smtp["port"] == 465 else smtplib.SMTP
+        with klass(smtp["host"], smtp["port"], timeout=15) as s:
             if smtp["port"] in (587, 25):
                 s.starttls()
             if smtp["user"]:
@@ -533,19 +567,22 @@ def skicka_smtp(till, amne, text):
 # --- Språk (i18n) ------------------------------------------------------------
 def tr(nyckel):
     """Översätt en nyckel i backend-kod (mallar använder t())."""
-    return sprak.t(nyckel, session.get("lang", "sv"))
+    return sprak.t(nyckel, sprak_nu())
 
 
 @app.context_processor
 def injicera_sprak():
     """Gör t('nyckel'), lang och språklistan tillgängliga i alla mallar."""
-    lang = session.get("lang", "sv")
+    lang = sprak_nu()
     return {
         "t": lambda nyckel: sprak.t(nyckel, lang),
         "lang": lang,
         "sprak_lista": sprak.SPRAK,
         "fjarr_pa": rela_nyckel() is not None,
         "nat_pa": nat.nyckel() is not None,
+        "central_pa": bool(central.KONTON),
+        # Skrivbordet kräver GNOME på servern och installeras för sig.
+        "skarm_pa": os.environ.get("TUNNELO_SKARM") != "nej",
     }
 
 
@@ -667,8 +704,7 @@ def bevaka_central_socket(ws):
     """
     if not session.get("ais_central"):
         return
-    import threading
-    token = request.cookies.get(webbauth.COOKIE, "")
+    kaka = central.kaka(request)
 
     def check():
         while getattr(ws, "connected", False):
@@ -676,9 +712,7 @@ def bevaka_central_socket(ws):
             if not getattr(ws, "connected", False):
                 return
             try:
-                user = webbauth.user_for(token)
-                valid = (user and user.get("username") == "huggo"
-                         and "hugo.wikstrom@gmail.com" in las_anvandare())
+                valid = central.epost_for(kaka) in las_anvandare()
             except Exception:
                 valid = False
             if not valid:
@@ -707,7 +741,7 @@ def skicka_ny_lank(epost):
         return False, "kvot"
     token = secrets.token_urlsafe(32)
     PENDING[epost] = {"token": token, "utgang": time.time() + KOD_GILTIGHET}
-    lank = f"{request.host_url.rstrip('/')}/magic/{token}"
+    lank = f"{bas_url()}/magic/{token}"
     # pending_epost sätts FÖRE utskicket. Magic-länken kräver att sessionen
     # som klickar är den som begärde inloggningen, och vid ett misslyckat
     # utskick är journalländen enda vägen in — den vore stängd om bindningen
@@ -718,6 +752,13 @@ def skicka_ny_lank(epost):
     except MailFel as e:
         return False, str(e)
     return True, None
+
+
+def _lank_fel(fel):
+    if fel == "kvot":
+        return ("För många utskick till den adressen. Vänta en stund." if lang_sv()
+                else "Too many emails to that address. Wait a while.")
+    return ("Mejlet kunde inte skickas. " if lang_sv() else "The email could not be sent. ") + fel
 
 
 def hitta_magic(token):
@@ -762,14 +803,20 @@ def krav_login():
         for key in ("inloggad", "epost", "admin"):
             session.pop(key, None)
     if not inloggad():
-        central = webbauth.flask_user()
-        if central and central.get("username") == "huggo":
-            mapped = las_anvandare().get("hugo.wikstrom@gmail.com")
-            if mapped:
-                session["ais_central"] = True
-                session["inloggad"] = True
-                session["epost"] = mapped["epost"]
-                session["admin"] = bool(mapped.get("admin"))
+        mapped = las_anvandare().get(central.epost(request))
+        if mapped:
+            session["ais_central"] = True
+            session["inloggad"] = True
+            session["epost"] = mapped["epost"]
+            session["admin"] = bool(mapped.get("admin"))
+    else:
+        # Kakan gäller i 30 dagar, men kontot kan ha tagits bort eller bytt roll.
+        konto = las_anvandare().get(session.get("epost"))
+        if konto:
+            session["admin"] = bool(konto.get("admin"))
+        else:
+            for key in ("inloggad", "epost", "admin"):
+                session.pop(key, None)
     # A central login must not mint or renew a native trusted-device session.
     g.ais_central_rejected = bool(was_central and not inloggad())
     if request.endpoint in ("static", "byt_sprak", "login_status"):
@@ -819,13 +866,32 @@ def fornya_device_cookie(resp):
 
 
 # --- Setup (första gången: skapa admin) --------------------------------------
+def startkod():
+    """Koden som installationen skrev ut, eller None.
+
+    Den som blir admin får köra kommandon på servern. Utan kod räcker det att
+    hinna först till en nyinstallerad portal.
+    """
+    try:
+        with open(os.path.join(DATA, "startkod"), encoding="ascii") as f:
+            return f.read().strip() or None
+    except FileNotFoundError:
+        return None
+
+
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
     """Första start: ange admin-mailadress → kod mailas."""
     if finns_admin():
         return redirect(url_for("login"))
     fel = None
-    if request.method == "POST":
+    kod = startkod()
+    if request.method == "POST" and kod and not hmac.compare_digest(
+            request.form.get("startkod", "").strip().encode(), kod.encode()):
+        app.logger.warning("tunnelo: fel startkod ip=%s", klient_ip())
+        fel = ("Fel startkod. Den skrevs ut vid installationen." if lang_sv()
+               else "Wrong setup code. It was printed during installation.")
+    elif request.method == "POST":
         epost = request.form.get("epost", "").strip().lower()
         install_losen = request.form.get("install_losen", "")
 
@@ -840,15 +906,11 @@ def setup():
                 k = las_konfig()
                 k["resend_key"] = resend_key
                 spara_konfig(k)
-                try:
-                    os.chmod(KONFIG_FIL, 0o600)
-                except OSError:
-                    pass
 
         if fel:
             pass
         elif "@" not in epost:
-            fel = "Ange en giltig mailadress."
+            fel = "Ange en giltig mejladress." if lang_sv() else "Enter a valid email address."
         elif install_losen:
             # Bootstrap: skapa admin direkt med installationslösenord (ingen mejl behövs)
             users = las_anvandare()
@@ -860,10 +922,9 @@ def setup():
             ok, lank_fel = skicka_ny_lank(epost)
             if ok:
                 return redirect(url_for("setup_verify"))
-            fel = ("För många utskick till den adressen. Vänta en stund."
-                   if lank_fel == "kvot"
-                   else f"Mejlet kunde inte skickas. {lank_fel}")
-    return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad())
+            fel = _lank_fel(lank_fel)
+    return render_template("setup.html", fel=fel, epost_klar=epost_konfigurerad(),
+                           startkod_kravs=bool(kod))
 
 
 @app.route("/setup/verify")
@@ -897,19 +958,17 @@ def login():
             # pröva sig fram i — strypningen ovan och bannlysningen här är
             # det som faktiskt bär skyddet.
             app.logger.warning("tunnelo: fel installationslosen ip=%s", klient_ip())
-            fel = "Fel installationslösenord."
+            fel = "Fel installationslösenord." if lang_sv() else "Wrong install password."
         else:
             epost = request.form.get("epost", "").strip().lower()
             if epost in las_anvandare():
                 ok, lank_fel = skicka_ny_lank(epost)
                 if ok:
                     return redirect(url_for("verify"))
-                fel = ("För många utskick till den adressen. Vänta en stund."
-                       if lank_fel == "kvot"
-                       else f"Mejlet kunde inte skickas. {lank_fel}")
+                fel = _lank_fel(lank_fel)
             else:
                 app.logger.warning("tunnelo: okand adress ip=%s", klient_ip())
-                fel = "Adressen är inte registrerad i tvåstegsverifieringen."
+                fel = "Adressen har inget konto här." if lang_sv() else "There is no account for that address here."
     return render_template("login.html", fel=fel,
                            install_losen_finns=install_losen_satt())
 
@@ -960,7 +1019,7 @@ def magic(token):
 
 @app.route("/logout")
 def logout():
-    webbauth.flask_logout()
+    central.logga_ut(request)
     # Glöm den här enheten (så den inte loggas in automatiskt igen) + rensa allt.
     glom_enhet(request.cookies.get("tunnelo_device"))
     session.clear()
@@ -1064,7 +1123,7 @@ def bjud_in():
         jag=session.get("epost"),
         ny_inbjudan={
             "epost": epost,
-            "lank": f"{request.host_url.rstrip('/')}/inbjudan/{token}",
+            "lank": f"{bas_url()}/inbjudan/{token}",
             "kod": kod,
             "dygn": INBJUDAN_GILTIGHET // 86400,
         })
@@ -1131,20 +1190,22 @@ def ta_bort_user():
     return redirect(url_for("users_sida"))
 
 
-nat.koppla(app, inloggad, las_anvandare, strypt)
+nat.koppla(app, inloggad, las_anvandare, strypt, bas_url, URL)
 
 
 def _tjanstkonto():
     """Kontot tjänsten kör som, förifyllt för admin vid "den här servern"."""
     import pwd
-    return pwd.getpwuid(os.getuid()).pw_name if ar_admin() else ""
+    konto = pwd.getpwuid(os.getuid())
+    skal = not konto.pw_shell.endswith(("nologin", "false"))
+    return konto.pw_name if ar_admin() and skal else ""
 
 
 @app.route("/")
 def home():
     """Startsidan: anslutningarna, eller en presentation för den som inte är inloggad."""
     if not inloggad():
-        return render_template("start.html", filer=nat.filer(), server=request.host_url.rstrip("/"))
+        return render_template("start.html", filer=nat.filer(), server=bas_url())
     return render_template("home.html", is_admin=ar_admin(), konto=_tjanstkonto())
 
 
@@ -1167,7 +1228,7 @@ def vard_sida():
             filer = json.load(f)
     except (OSError, ValueError):
         filer = {}
-    return render_template("vard.html", filer=filer)
+    return render_template("vard.html", filer=filer, server=bas_url())
 
 
 @app.route("/hjalp")
@@ -1290,7 +1351,14 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
 
     pkey = None
     if private_key:
-        pkey = paramiko.RSAKey.from_private_key(_io.StringIO(private_key))
+        for typ in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+            try:
+                pkey = typ.from_private_key(_io.StringIO(private_key))
+                break
+            except (paramiko.SSHException, ValueError):
+                continue
+        else:
+            raise ValueError("Nyckeln går inte att läsa.")
     c.connect(host, port=int(port), username=user,
               password=None if (pkey or lokal_nyckel) else password, pkey=pkey,
               timeout=timeout,
@@ -1300,6 +1368,16 @@ def oppna_ssh(host, user, port=22, password=None, private_key=None, timeout=10,
     if tr:
         tr.set_keepalive(30)
     return c
+
+
+def far_lokalt_skal():
+    """Får den inloggade ett skal här utan lösenord, som tjänstens eget konto?
+
+    Det kontot läser allas sparade anslutningar och lösenord. Därför bara admin,
+    om inte servern är inställd på något annat.
+    """
+    lage = os.environ.get("TUNNELO_LOKALT_SKAL", "admin")
+    return lage == "alla" or lage == "admin" and ar_admin()
 
 
 def anslut_ssh(d):
@@ -1323,70 +1401,43 @@ def anslut_ssh(d):
                          lokal_nyckel=lokal_nyckel)
 
     if str(d.get("host") or "").strip().lower() in LOOPBACK \
-            and not d.get("private_key"):
+            and not d.get("private_key") and far_lokalt_skal():
         try:
             return anslut(lokal_nyckel=True)
         except Exception:
             if not d.get("password"):
                 raise
             return anslut(lokal_nyckel=False)
-    return anslut(lokal_nyckel=bool(d.get("lokal_nyckel")))
+    return anslut(lokal_nyckel=bool(d.get("lokal_nyckel")) and far_lokalt_skal())
 
 
 # --- Tal-till-text (push-to-talk i terminalen) ---------------------------
 #
-# Transkriberingen sker i den delade whisper.cpp-tjänsten, inte i den här
-# processen. Tidigare laddade Tunnelo en egen faster-whisper-modell på CPU;
-# det innebar en andra kopia av modellen i minnet på en maskin som redan kör
-# whisper.cpp med Vulkan mot iGPU:n — långsammare och dyrare i RAM, till
-# ingen nytta.
-#
-# Anropet går till aiserverns STT-router, inte till en whisper.cpp-instans.
-#
-# Instanserna finns kvar på 8081 och 8083 och svarar precis som förut, men att
-# tala med dem direkt betyder att Tunnelo konkurrerar om deras platser utan
-# att routern vet om det — och routern, som fördelar platserna mellan alla
-# appar på maskinen, överbokar i samma stund. Genom routern får Tunnelo
-# dessutom sin kvot, och korta klipp går före långa inspelningar i kön.
-#
-# Routern talar både OpenAI-protokollet och whisper.cpp:s egen /inference.
-# Här används /inference, eftersom svaret redan har rätt form.
-STT_URL = os.environ.get("TUNNELO_STT_URL", "http://127.0.0.1:8084")
-STT_SPRAK = os.environ.get("TUNNELO_STT_SPRAK", "sv")
+# Transkriberingen sker i en whisper-server för sig (whisper.cpp, eller något annat
+# som svarar på /inference), aldrig i den här processen. Utan TUNNELO_STT_URL
+# används webbläsarens egen taligenkänning.
+STT_URL = os.environ.get("TUNNELO_STT_URL", "").strip().rstrip("/")
+STT_SPRAK = os.environ.get("TUNNELO_STT_SPRAK", "auto")
 
-# Namnet Tunnelo uppger för routern. Kvoten (samtidiga jobb) räknas per app,
-# så namnet är det som skiljer Tunnelos jobb från de andra apparnas.
+# Namnet Tunnelo uppger, för en server som delas av flera program.
 STT_APP = os.environ.get("TUNNELO_STT_APP", "tunnelo")
 
-# En whisper.cpp-server håller exakt en modell i minnet, och stacken kör
-# därför en instans per modell. Mot routern är modellvalet däremot ett fält
-# och inte en adress: fältet "model" tas emot, valideras och styr vilken
-# instans jobbet hamnar på. (Mot whisper.cpp direkt är samma fält
-# verkningslöst — det tas emot och ignoreras, vilket tyst ger fel modell.)
-#
-# TUNNELO_STT_MODELLER: "namn=url,namn=url" pekar förbi routern, t.ex. rakt
-# på en instans vid felsökning. Utan den används stackens två genom routern.
-STT_STANDARDMODELLER = (
-    ("kb-sv", None, "KB-Whisper large — svenska"),
-    ("turbo", None, "large-v3-turbo — flerspråkig"),
-)
+# TUNNELO_STT_MODELLER ger ett val i terminalen: "namn=url|etikett,…". Namnet
+# skickas med som fältet "model". whisper.cpp har bara en modell och ignorerar
+# det, så där behövs en adress per modell. Adressen får utelämnas ("namn=|etikett").
 
 
 def _las_stt_modeller():
-    rad = os.environ.get("TUNNELO_STT_MODELLER", "").strip()
-    if rad:
-        modeller = []
-        for bit in rad.split(","):
-            if "=" not in bit:
-                continue
-            namn, url = bit.split("=", 1)
-            namn, url = namn.strip(), url.strip().rstrip("/")
-            if namn and url:
-                modeller.append({"namn": namn, "url": url, "etikett": namn})
-        if modeller:
-            return modeller
-    # url=None betyder routern, som väljer instans efter modellnamnet.
-    return [{"namn": n, "url": u, "etikett": e} for n, u, e in STT_STANDARDMODELLER]
+    modeller = []
+    for bit in os.environ.get("TUNNELO_STT_MODELLER", "").split(","):
+        namn, _, resten = bit.partition("=")
+        url, _, etikett = resten.partition("|")
+        namn, url = namn.strip(), url.strip().rstrip("/") or STT_URL
+        if namn and url:
+            modeller.append({"namn": namn, "url": url, "etikett": etikett.strip() or namn})
+    if not modeller and STT_URL:
+        modeller = [{"namn": "whisper", "url": STT_URL, "etikett": "Whisper"}]
+    return modeller
 
 
 STT_MODELLER = _las_stt_modeller()
@@ -1434,8 +1485,8 @@ def _stt_modell(modellnamn):
     return None
 
 
-def _transkribera(sokvag, url=None, sprak=None, modell=None):
-    """Skicka ljudfilen till STT-routern och returnera texten."""
+def _transkribera(sokvag, url, sprak=None, modell=None):
+    """Skicka ljudfilen till whisper-servern och returnera texten."""
     import mimetypes
     import uuid as _uuid
 
@@ -1463,7 +1514,7 @@ def _transkribera(sokvag, url=None, sprak=None, modell=None):
     )
     kropp = b"".join(delar) + ljud + f"\r\n--{grans}--\r\n".encode()
 
-    req = urllib.request.Request(f"{url or STT_URL}/inference", data=kropp, method="POST")
+    req = urllib.request.Request(f"{url}/inference", data=kropp, method="POST")
     req.add_header("Content-Type", f"multipart/form-data; boundary={grans}")
     # Routern kan ha kö. Push-to-talk-klipp går före långa inspelningar och
     # har en reserverad plats, men en upptagen maskin är fortfarande en
@@ -1478,6 +1529,8 @@ def stt_val():
     egen kopia — då kan en modell läggas till i stacken utan att mallen rörs."""
     if not inloggad():
         return {"fel": "ej inloggad"}, 403
+    if not STT_MODELLER:
+        return {"modeller": []}
     return {
         "modeller": [{"namn": m["namn"], "etikett": m["etikett"]} for m in STT_MODELLER],
         "sprak": [{"kod": k, "namn": n} for k, n in sorted(
@@ -1492,6 +1545,8 @@ def stt():
     import tempfile
     if not inloggad():
         return {"fel": "ej inloggad"}, 403
+    if not STT_MODELLER:
+        return {"fel": "ingen talmodell är inställd på servern"}, 404
     fil = request.files.get("ljud")
     if not fil:
         return {"fel": "ingen ljudfil"}, 400
@@ -1896,7 +1951,7 @@ def skarm_ws(ws):
 # De ringer själva ut till relät, så de går att nå bakom NAT. Tunnelo släpper
 # fram inloggade användare med en biljett. Lösenordet till datorn, och allt som
 # visas, är krypterat mellan webbläsaren och datorn och passerar aldrig här.
-RELA_NYCKEL_FIL = os.environ.get("TUNNELO_RELA_NYCKEL", os.path.join(HAR, "rela.key"))
+RELA_NYCKEL_FIL = os.environ.get("TUNNELO_RELA_NYCKEL", os.path.join(DATA, "rela.key"))
 RELA_URL = os.environ.get("TUNNELO_RELA_URL", "http://127.0.0.1:8255")
 RELA_BILJETT_GILTIG = 60
 
@@ -2322,11 +2377,7 @@ def sftp_upload():
 
 
 if __name__ == "__main__":
-    # Ingen förladdning längre: modellen bor i whisper.cpp-tjänsten och är
-    # redan varm där. Tidigare startades en bakgrundstråd som laddade en egen
-    # kopia, vilket både tog minne och kraschade när paketet saknades.
     print(f"Tunnelo-portal på http://127.0.0.1:{WEBPORT}")
-    # Bind till loopback. Åtkomst utifrån går via Caddy och Tailscale, så
-    # porten behöver aldrig vara öppen mot LAN:et.
+    # Bara loopback: utifrån går allt genom proxyn, som har HTTPS.
     app.run(host=os.environ.get("TUNNELO_BIND", "127.0.0.1"),
             port=WEBPORT, threaded=True)
