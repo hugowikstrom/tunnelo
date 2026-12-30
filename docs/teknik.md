@@ -1,21 +1,39 @@
-# Tunnelo
+# Tunnelo: så fungerar det
+
+Installation för användare står i [README](../README.md).
 
 Tunnelo sätter dina datorer på samma krypterade nät, var de än står, och låter dig
 nå dem från webbläsaren när du inte kan installera något: terminal, filer och skrivbord.
 
-| Del | Var | Drift på aix-pro |
+| Del | Var | Tjänst och port |
 |---|---|---|
 | [Nätet mellan datorerna](#nätet-mellan-datorerna) | `nat/` | `tunnelo-nat`, 127.0.0.1:8256 (publik) och 8257 (intern) |
-| Portalen | `server/` | `aiserver-tunnelo`, 127.0.0.1:8090 |
+| Portalen | `server/` | `tunnelo-portal`, 127.0.0.1:8090 |
 | [Skrivbordet](#skrivbordet-skarm) | `skarm/` | `tunnelo-skarm` och `tunnelo-skrivbord` |
 | [Fjärrskrivbord bakom NAT](#datorer-bakom-nat-tunnelo-värd) | `skarm/vard`, `skarm/rela` | `tunnelo-rela`, 127.0.0.1:8255 |
 
-Allt ligger bakom Caddy på `tunnelo.nattviken.com`.
+Allt ligger bakom en proxy med HTTPS. `tunnelo-server caddy` visar vad den ska skicka vart.
+
+## Serverpaketet (`paket/`)
+
+`paket/bygg.sh` bygger `ut/tunnelo-server_amd64.deb`, `install.sh` och `SHA256SUMS`. Bara det som finns i Git följer med,
+och programmen för datorerna. `SNABBT=1` hoppar över dem om de redan är byggda. Versionen står i `nat/VERSION` och ska
+vara densamma i `skarm/vard/Cargo.toml`.
+
+Tjänsterna kör som kontot `tunnelo`, utan skal och rättigheter. Koden är skrivskyddad och allt som sparas ligger i
+`/var/lib/tunnelo-server`. Den första administratören måste ange startkoden, annars räcker det att hinna först.
+
+Klienterna är byggda för en viss adress, men en annan server kan dela ut samma filer: portalen skriver sin egen adress i
+`install.sh`, och den går vidare till `tunnelo installera --server` (`tunnelo-vard --server` för fjärrskrivbord).
+En dator som byter server får en ny identitet.
+
+Provat 2026-12-30 i rena behållare med systemd: Debian 12 och 13, Ubuntu 24.04 och 26.04. På Debian 12 även med Caddy,
+och två datorer som anslöt och nådde varandra.
 
 ## Nätet mellan datorerna
 
 ```bash
-curl -fsSL https://tunnelo.nattviken.com/install.sh | sh     # Linux och Mac
+curl -fsSL https://tunnelo.exempel.se/install.sh | sh     # Linux och Mac
 tunnelo status
 ssh anna@server.tunnelo
 ```
@@ -53,11 +71,11 @@ tunnelo-nat --visa-nyckel --db nat.db                        # på styrservern
 tunnelo-nat --bara-rela --nyckel NYCKELN --lyssna 127.0.0.1:8256
 ```
 
-Skriv alla reläer i en fil, `[{"id":"hem","url":"https://tunnelo.nattviken.com"}, …]`, och starta styrservern med
+Skriv alla reläer i en fil, `[{"id":"hem","url":"https://tunnelo.exempel.se"}, …]`, och starta styrservern med
 `--relaer FIL`. Datorerna väljer själva det närmaste. Styrservern är en enda process. När den är nere fortsätter
 direkta förbindelser, men nya datorer kommer inte in och reläbiljetterna gäller högst en timme.
 
-Mätt på aix-pro 2026-12-28 med `nat/prov/last`: 5 000 anslutna datorer på 500 konton, 0,7 GB minne, en ändring når de
+Mätt 2026-12-28 på en dator med 24 trådar med `nat/prov/last`: 5 000 anslutna datorer på 500 konton, 0,7 GB minne, en ändring når de
 andra på 0,1 s och 20 000 små paket i sekunden genom reläet utan förlust.
 
 ### Bygga, prova, driftsätta
@@ -88,6 +106,9 @@ ominstallerad tas den gamla raden bort med `ssh-keygen -R värd -f server/known_
 
 ## Skrivbordet (`skarm/`)
 
+Ingår inte i paketet. I filerna i `skarm/systemd` byts `@ROT@` mot repots katalog och `@KONTO@` mot den som ska äga skrivbordet.
+Utan skrivbord sätts `TUNNELO_SKARM=nej`, som paketet gör.
+
 ```
 GNOME utan skärm → Mutter ScreenCast → H.264 i GPU:n → tunnelo-skarm
   → unix-socket → webapp.py (/skarm/ws, bara admin) → Caddy (HTTPS)
@@ -106,7 +127,7 @@ Bygg och starta om efter en ändring:
 
 ```bash
 skarm/bygg.sh && systemctl --user restart tunnelo-skarm
-sudo systemctl restart aiserver-tunnelo      # bara om servern eller mallarna ändrats
+sudo systemctl restart tunnelo-portal      # bara om servern eller mallarna ändrats
 ```
 
 Ändras protokollet ska `VERSION` i `skarm/protokoll` höjas. Öppna flikar ber då
@@ -268,8 +289,7 @@ Provprogrammen får aldrig hitta det riktiga skrivbordet: kör värden med `env 
 ## Portalen
 
 Vid första besöket skapas en administratör. Därefter kommer nya användare in genom en inbjudan från *Användare*.
-Inloggning sker med en länk i mejlet, som bara fungerar i webbläsaren som bad om den. `install.sh` i roten sätter
-upp portalen på en ny server och `konfigurera.py` lägger in nycklar.
+Inloggning sker med en länk i mejlet, som bara fungerar i webbläsaren som bad om den.
 
 ### Som app på telefonen
 Mobiler får en ruta om att installera Tunnelo (`templates/_installera.html`). Android
@@ -286,10 +306,17 @@ finns inget att visa.
 | Variabel | Förval | Betydelse |
 |---|---|---|
 | `TUNNELO_WEBPORT` | `8090` | port som portalen lyssnar på |
-| `TUNNELO_KNOWN_HOSTS` | `server/known_hosts` | godkända SSH-servrar |
+| `TUNNELO_URL` | | adressen utåt. Sätts den följer länkar i mejl inte det webbläsaren uppger |
+| `TUNNELO_DATA` | `server/` | användare, nycklar och inställningar |
+| `TUNNELO_LOKALT_SKAL` | `admin` | vem som får ett skal på servern utan lösenord, som tjänstens konto: `admin`, `alla` eller `nej` |
+| `TUNNELO_CENTRAL` | | gemensam inloggning med andra program, se `server/central.py` |
+| `TUNNELO_SKARM` | | `nej` döljer serverns eget skrivbord |
+| `TUNNELO_STT_URL` | | whisper-server för tal till text. Utan den används webbläsarens egen |
+| `TUNNELO_STT_MODELLER`, `TUNNELO_STT_SPRAK` | , `auto` | val av modell, `namn=url\|etikett,…` där adressen får utelämnas, och språk |
+| `TUNNELO_KNOWN_HOSTS` | `known_hosts` i datakatalogen | godkända SSH-servrar |
 | `TUNNELO_RESEND_KEY` | | nyckel för utskick av inloggningslänkar |
 | `TUNNELO_SMTP_HOST/PORT/USER/PASS/FROM` | | SMTP i stället för Resend. Utan båda skrivs länken i loggen |
 | `TUNNELO_NAT_NYCKEL`, `TUNNELO_NAT_URL` | `server/nat.key`, `http://127.0.0.1:8257` | nätet. Utan nyckelfilen är det dolt |
 | `TUNNELO_RELA_NYCKEL`, `TUNNELO_RELA_URL` | `server/rela.key`, `http://127.0.0.1:8255` | Tunnelo Värd, på samma sätt |
 
-Prova: `python -m unittest test_nat test_anslutningar test_skarm test_central_auth` i `server/`.
+Prova: `python -m unittest test_start test_nat test_anslutningar test_skarm test_central_auth` i `server/`.
