@@ -35,7 +35,13 @@ fn farger(bit: &Bitar) -> [Plan; 3] {
 fn gissa(f: &[Plan; 3], n: usize, i: usize) -> (u8, usize) {
     let v = |j: usize| f[n][j] as i32;
     let (x, y) = (i % RUTA, i / RUTA);
-    let a = if x > 0 { v(i - 1) } else if y > 0 { v(i - RUTA) } else { 128 };
+    let a = if x > 0 {
+        v(i - 1)
+    } else if y > 0 {
+        v(i - RUTA)
+    } else {
+        128
+    };
     let b = if y > 0 { v(i - RUTA) } else { a };
     let c = if x > 0 && y > 0 { v(i - RUTA - 1) } else { b };
     let d = if y > 0 && x < RUTA - 1 { v(i - RUTA + 1) } else { b };
@@ -83,7 +89,12 @@ pub fn packa_upp(data: &[u8], antal: usize) -> Option<Vec<Box<Bitar>>> {
         let mut bit = Box::new([0; N]);
         for (i, p) in bit.iter_mut().enumerate() {
             let g = f[0][i];
-            *p = u32::from_le_bytes([(f[1][i] ^ 0x80).wrapping_add(g), g, (f[2][i] ^ 0x80).wrapping_add(g), 255]);
+            *p = u32::from_le_bytes([
+                (f[1][i] ^ 0x80).wrapping_add(g),
+                g,
+                (f[2][i] ^ 0x80).wrapping_add(g),
+                255,
+            ]);
         }
         ut.push(bit);
     }
@@ -197,7 +208,9 @@ mod prov {
         let mut s = fro | 1;
         std::array::from_fn(|i| {
             (s ^= s << 13, s ^= s >> 17, s ^= s << 5);
-            let v = |k: u32| ((i as u32 % 64 * 2 + i as u32 / 64 + k * 20) + (s >> (k * 8) & 0xff) * oro / 256) & 0xff;
+            let v = |k: u32| {
+                ((i as u32 % 64 * 2 + i as u32 / 64 + k * 20) + (s >> (k * 8) & 0xff) * oro / 256) & 0xff
+            };
             v(0) | v(1) << 8 | v(2) << 16 | 0xff00_0000
         })
     }

@@ -1,4 +1,4 @@
-module tunnelo.nattviken.com/nat
+module github.com/hugowikstrom/tunnelo/nat
 
 go 1.27.5
 

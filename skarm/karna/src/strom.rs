@@ -13,9 +13,9 @@
 use crate::bildlage::Bildlage;
 use crate::farg;
 use crate::flode::Flode;
-use crate::Fel;
 use crate::rutor::{foton_i_band, Rutminne, Svar, FILM_SLUT};
 use crate::statistik::{self, Lage, Logg, Sekund, Tid};
+use crate::Fel;
 use protokoll::rutor::{Ram, LITET, RUTA, STORT};
 use protokoll::{TillKlient, Val};
 use std::collections::VecDeque;
@@ -228,10 +228,42 @@ impl Strom {
         let nu = Instant::now();
         let s = Strom(Arc::new((
             Mutex::new(Inre {
-                kalla: None, slakt: 0, klient: None, flode: Flode::ny(nu), har_bild: false, ny: false, andrad: nu, ny_sedan: nu,
-                bild: Bildlage::default(), last: nu, kodad: nu, ram: None, rut_ute: VecDeque::new(), klar: false, film: 0, ny_film: false, slut_vid: None, laser: None, missade: 0, tryckt: None, ledig: Vec::new(), glom: true, minne: (0, 0), nr: 0, i_kodaren: VecDeque::new(), vill_nyckel: true,
-                omrita: None, ogranskad: true, granskad: nu, ostadad: false, stadad: nu, facit_vid: None, vill_facit: false, rakna: Rakna::default(),
-                sek: Sekund::default(), lage: Lage::default(),
+                kalla: None,
+                slakt: 0,
+                klient: None,
+                flode: Flode::ny(nu),
+                har_bild: false,
+                ny: false,
+                andrad: nu,
+                ny_sedan: nu,
+                bild: Bildlage::default(),
+                last: nu,
+                kodad: nu,
+                ram: None,
+                rut_ute: VecDeque::new(),
+                klar: false,
+                film: 0,
+                ny_film: false,
+                slut_vid: None,
+                laser: None,
+                missade: 0,
+                tryckt: None,
+                ledig: Vec::new(),
+                glom: true,
+                minne: (0, 0),
+                nr: 0,
+                i_kodaren: VecDeque::new(),
+                vill_nyckel: true,
+                omrita: None,
+                ogranskad: true,
+                granskad: nu,
+                ostadad: false,
+                stadad: nu,
+                facit_vid: None,
+                vill_facit: false,
+                rakna: Rakna::default(),
+                sek: Sekund::default(),
+                lage: Lage::default(),
             }),
             Condvar::new(),
         )));
@@ -262,7 +294,16 @@ impl Strom {
                     continue;
                 }
                 let matt = i.kalla.as_ref().map_or((0, 0), |k| k.matt());
-                (std::mem::take(&mut i.sek), Lage { matt, kbit: i.flode.kbit, lina: i.flode.lina(), bild: [i.bild.val() as u8, i.bild.farger() as u8], ..i.lage })
+                (
+                    std::mem::take(&mut i.sek),
+                    Lage {
+                        matt,
+                        kbit: i.flode.kbit,
+                        lina: i.flode.lina(),
+                        bild: [i.bild.val() as u8, i.bild.farger() as u8],
+                        ..i.lage
+                    },
+                )
             };
             if let Err(e) = logg.skriv(&s, &l) {
                 eprintln!("statistik: {e}");
@@ -359,7 +400,9 @@ impl Strom {
             for (ut, in_) in px.chunks_mut(del * br).zip(data.chunks(del * steg)) {
                 tradar.push(t.spawn(move || {
                     for (ut, rad) in ut.chunks_mut(br).zip(in_.chunks(steg)) {
-                        let rad = rad[..br * 4].chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255]));
+                        let rad = rad[..br * 4]
+                            .chunks_exact(4)
+                            .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255]));
                         ut.iter_mut().zip(rad).for_each(|(u, p)| *u = p);
                     }
                     let Some(t) = farger else { return Vec::new() };
@@ -474,7 +517,11 @@ impl Strom {
             if i.klar {
                 return Ok(());
             }
-            let (mut i, tid) = cv.wait_timeout_while(i, Duration::from_secs(10), |i| !i.plats() && !i.glom && i.klient.is_some()).unwrap();
+            let (mut i, tid) = cv
+                .wait_timeout_while(i, Duration::from_secs(10), |i| {
+                    !i.plats() && !i.glom && i.klient.is_some()
+                })
+                .unwrap();
             if tid.timed_out() {
                 i.rut_ute.clear();
             }
@@ -511,8 +558,14 @@ impl Strom {
                     vanta = vanta.min(kod_kvar);
                 }
                 // Rutorna och filmen turas om. Annars står allt utanför filmen still.
-                let rutornas = i.ny && las_kvar.is_zero() && i.last <= i.kodad && i.ram.is_none() && i.plats();
-                if i.film > 0 && !rutornas && (i.ny_film && kod_kvar.is_zero() || i.vill_nyckel) && i.laser.is_none() && i.flode.plats() {
+                let rutornas =
+                    i.ny && las_kvar.is_zero() && i.last <= i.kodad && i.ram.is_none() && i.plats();
+                if i.film > 0
+                    && !rutornas
+                    && (i.ny_film && kod_kvar.is_zero() || i.vill_nyckel)
+                    && i.laser.is_none()
+                    && i.flode.plats()
+                {
                     self.koda(&mut i, nu);
                     continue;
                 }
@@ -535,7 +588,13 @@ impl Strom {
                         vanta = vanta.min(LASTID - (nu - t));
                     }
                 }
-                if i.ny && las_kvar.is_zero() && i.laser.is_none() && kodar.is_none() && i.ram.is_none() && i.plats() {
+                if i.ny
+                    && las_kvar.is_zero()
+                    && i.laser.is_none()
+                    && kodar.is_none()
+                    && i.ram.is_none()
+                    && i.plats()
+                {
                     i.ny = false;
                     let t = i.ny_sedan.elapsed();
                     i.sek.tid(Tid::Vanta, t);
@@ -550,7 +609,8 @@ impl Strom {
     /// Ser till att det klienten visar är hela sanningen. Returnerar hur länge
     /// det dröjer till nästa steg.
     fn granska(&self, i: &mut Inre, nu: Instant) -> Duration {
-        let vila = i.klar && i.film == 0 && !i.ny && i.laser.is_none() && i.ram.is_none() && i.rut_ute.is_empty();
+        let vila =
+            i.klar && i.film == 0 && !i.ny && i.laser.is_none() && i.ram.is_none() && i.rut_ute.is_empty();
         if let Some(t) = i.facit_vid {
             if nu < t {
                 return t - nu;
@@ -622,7 +682,8 @@ impl Strom {
     pub fn anslut(&self, k: Klient, minne: (u32, u32)) {
         self.med(|i| {
             if let Some(g) = i.klient.take() {
-                let _ = g.ut.send(TillKlient::Hejda("Skrivbordet öppnades i ett annat fönster.".into()).koda());
+                let _ =
+                    g.ut.send(TillKlient::Hejda("Skrivbordet öppnades i ett annat fönster.".into()).koda());
             }
             if let Some((bredd, hojd)) = i.kalla.as_ref().map(|k| k.matt()) {
                 let _ = k.ut.send(TillKlient::Strom { bredd, hojd }.koda());
@@ -686,7 +747,11 @@ impl Strom {
     pub fn rut_kvitto(&self, eget: u16) {
         self.med(|i| {
             if let Some((_, nar, ute)) = i.rut_ute.pop_front() {
-                i.flode.rutor_framme(ute, nar.elapsed().saturating_sub(Duration::from_millis(eget.into())), Instant::now());
+                i.flode.rutor_framme(
+                    ute,
+                    nar.elapsed().saturating_sub(Duration::from_millis(eget.into())),
+                    Instant::now(),
+                );
                 i.sek.tid(Tid::Rutor, nar.elapsed());
                 i.linan_mattes();
             }
@@ -770,7 +835,10 @@ mod prov {
     #[test]
     fn ett_grafikkort_som_hanger_sig_upptacks() {
         // Statistiken får inte hamna bland de riktiga.
-        std::env::set_var("XDG_STATE_HOME", std::env::temp_dir().join(format!("tunnelo-prov-{}", std::process::id())));
+        std::env::set_var(
+            "XDG_STATE_HOME",
+            std::env::temp_dir().join(format!("tunnelo-prov-{}", std::process::id())),
+        );
         let s = Strom::ny();
         let (hangt, svar) = std::sync::mpsc::channel();
         s.satt_kalla(Arc::new(Tyst { strom: s.clone(), svarar: Mutex::new(1), hangt }));

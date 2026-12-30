@@ -7,9 +7,9 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/tun"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 // startTips säger hur tjänsten startas.

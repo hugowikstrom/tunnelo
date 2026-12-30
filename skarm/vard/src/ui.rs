@@ -1,9 +1,9 @@
 //! Fönstret: datorns id och kod, frågor om att släppa in någon, och vem som är
 //! ansluten just nu.
 
+use crate::autostart;
 use crate::konfig::Konfig;
 use crate::natet::sattets_namn;
-use crate::autostart;
 use crate::skarm::Skarm;
 use crate::sparr::{Kod, KOD_GALLER};
 use crate::sprak::t;
@@ -19,22 +19,39 @@ const GRON: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
 
 pub fn kor(ti: Tillstand, skarm: Skarm, minimerat: bool) -> Result<(), crate::Fel> {
     let val = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Tunnelo").with_app_id("tunnelo-vard").with_inner_size([420.0, 620.0]).with_min_inner_size([360.0, 420.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Tunnelo")
+            .with_app_id("tunnelo-vard")
+            .with_inner_size([420.0, 620.0])
+            .with_min_inner_size([360.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native("tunnelo-vard", val, Box::new(move |c| {
-        let e = c.egui_ctx.clone();
-        ti.satt_vackare(move || e.request_repaint());
-        c.egui_ctx.set_visuals(egui::Visuals::dark());
-        c.egui_ctx.style_mut(|s| {
-            s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            s.spacing.button_padding = egui::vec2(12.0, 7.0);
-        });
-        if minimerat {
-            c.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        Ok(Box::new(Fonster { ti, skarm, eget: String::new(), nytt: None, fel: None, synliga: 0, autostart: autostart::pa() }))
-    })).map_err(|e| e.to_string().into())
+    eframe::run_native(
+        "tunnelo-vard",
+        val,
+        Box::new(move |c| {
+            let e = c.egui_ctx.clone();
+            ti.satt_vackare(move || e.request_repaint());
+            c.egui_ctx.set_visuals(egui::Visuals::dark());
+            c.egui_ctx.style_mut(|s| {
+                s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+                s.spacing.button_padding = egui::vec2(12.0, 7.0);
+            });
+            if minimerat {
+                c.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            Ok(Box::new(Fonster {
+                ti,
+                skarm,
+                eget: String::new(),
+                nytt: None,
+                fel: None,
+                synliga: 0,
+                autostart: autostart::pa(),
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string().into())
 }
 
 struct Fonster {
@@ -64,7 +81,9 @@ impl eframe::App for Fonster {
         if antal > self.synliga {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
         }
         self.synliga = antal;
         self.aktiva(ctx);
@@ -80,7 +99,13 @@ impl eframe::App for Fonster {
                     self.enheter(ui);
                 } else {
                     self.nytt = None;
-                    ui.label(RichText::new(t("Inställningarna är låsta medan någon är ansluten.", "Settings are locked while someone is connected.")).weak());
+                    ui.label(
+                        RichText::new(t(
+                            "Inställningarna är låsta medan någon är ansluten.",
+                            "Settings are locked while someone is connected.",
+                        ))
+                        .weak(),
+                    );
                 }
                 self.logg(ui);
             });
@@ -93,25 +118,42 @@ impl eframe::App for Fonster {
 impl Fonster {
     /// Alltid synligt medan någon ser skärmen.
     fn aktiva(&self, ctx: &egui::Context) {
-        let a = self.ti.titta(|i| i.aktiva.iter().map(|a| (a.namn.clone(), a.epost.clone(), a.sedan.elapsed().as_secs() / 60)).collect::<Vec<_>>());
+        let a = self.ti.titta(|i| {
+            i.aktiva
+                .iter()
+                .map(|a| (a.namn.clone(), a.epost.clone(), a.sedan.elapsed().as_secs() / 60))
+                .collect::<Vec<_>>()
+        });
         if a.is_empty() {
             return;
         }
-        egui::TopBottomPanel::top("aktiva").frame(egui::Frame::new().fill(ROD).inner_margin(10.0)).show(ctx, |ui| {
-            for (namn, epost, min) in a {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(t("Din skärm visas och kan styras", "Your screen is shared and can be controlled")).strong().color(Color32::WHITE));
-                        ui.label(RichText::new(format!("{namn} · {epost} · {min} min")).color(Color32::WHITE));
+        egui::TopBottomPanel::top("aktiva").frame(egui::Frame::new().fill(ROD).inner_margin(10.0)).show(
+            ctx,
+            |ui| {
+                for (namn, epost, min) in a {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(t(
+                                    "Din skärm visas och kan styras",
+                                    "Your screen is shared and can be controlled",
+                                ))
+                                .strong()
+                                .color(Color32::WHITE),
+                            );
+                            ui.label(
+                                RichText::new(format!("{namn} · {epost} · {min} min")).color(Color32::WHITE),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(RichText::new(t("Avbryt", "Stop")).strong()).clicked() {
+                                self.ti.avbryt();
+                            }
+                        });
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(RichText::new(t("Avbryt", "Stop")).strong()).clicked() {
-                            self.ti.avbryt();
-                        }
-                    });
-                });
-            }
-        });
+                }
+            },
+        );
     }
 
     fn adress(&mut self, ui: &mut egui::Ui, nu: Instant) {
@@ -123,18 +165,35 @@ impl Fonster {
             ui.separator();
         }
         if self.ti.titta(|i| i.pausad() && i.konfig.har_losen() && i.aktiva.is_empty()) {
-            ui.label(RichText::new(t("Pausad. Ingen kommer in med lösenordet förrän du släpper på igen.", "Paused. Nobody gets in with the password until you allow it again.")).strong().color(ROD));
+            ui.label(
+                RichText::new(t(
+                    "Pausad. Ingen kommer in med lösenordet förrän du släpper på igen.",
+                    "Paused. Nobody gets in with the password until you allow it again.",
+                ))
+                .strong()
+                .color(ROD),
+            );
             if ui.button(t("Släpp på igen", "Allow again")).clicked() {
                 self.fel = self.ti.slapp_pa().err().map(|e| e.to_string());
             }
             ui.separator();
         }
-        let (id, nat, kod) = self.ti.titta(|i| (i.id.clone(), i.nat.clone(), i.kod.as_ref().map(|k| (k.text.clone(), (KOD_GALLER.saturating_sub(nu - k.fodd)).as_secs()))));
+        let (id, nat, kod) = self.ti.titta(|i| {
+            (
+                i.id.clone(),
+                i.nat.clone(),
+                i.kod.as_ref().map(|k| (k.text.clone(), (KOD_GALLER.saturating_sub(nu - k.fodd)).as_secs())),
+            )
+        });
         ui.add_space(4.0);
         let (farg, lage) = match nat {
             Nat::Uppe => (GRON, t("Redo för anslutning", "Ready for connections").to_owned()),
-            Nat::Ansluter => (Color32::GRAY, t("Ansluter till Tunnelo…", "Connecting to Tunnelo…").to_owned()),
-            Nat::Fel(e) => (ROD, format!("{}: {e}", t("Ingen kontakt, försöker igen", "No contact, trying again"))),
+            Nat::Ansluter => {
+                (Color32::GRAY, t("Ansluter till Tunnelo…", "Connecting to Tunnelo…").to_owned())
+            }
+            Nat::Fel(e) => {
+                (ROD, format!("{}: {e}", t("Ingen kontakt, försöker igen", "No contact, trying again")))
+            }
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -158,15 +217,32 @@ impl Fonster {
                 self.ti.med(|i| i.kod = Some(Kod::ny(Instant::now())));
             }
         });
-        ui.label(RichText::new(format!("{} {}:{:02}. {}", t("Byts om", "Changes in"), kvar / 60, kvar % 60,
-            t("Ge den bara till någon du litar på. Du får alltid en fråga innan skärmen visas.", "Only give it to someone you trust. You are always asked before the screen is shared."))).weak());
+        ui.label(
+            RichText::new(format!(
+                "{} {}:{:02}. {}",
+                t("Byts om", "Changes in"),
+                kvar / 60,
+                kvar % 60,
+                t(
+                    "Ge den bara till någon du litar på. Du får alltid en fråga innan skärmen visas.",
+                    "Only give it to someone you trust. You are always asked before the screen is shared."
+                )
+            ))
+            .weak(),
+        );
     }
 
     fn obevakat(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(t("Nå datorn när ingen är här", "Reach this computer when nobody is here")).strong());
+        ui.label(
+            RichText::new(t("Nå datorn när ingen är här", "Reach this computer when nobody is here"))
+                .strong(),
+        );
         let har = self.ti.titta(|i| i.konfig.har_losen());
         if let Some(l) = self.nytt.clone() {
-            ui.label(t("Datorns lösenord. Spara det nu, det visas bara den här gången:", "The computer's password. Save it now, it is only shown this once:"));
+            ui.label(t(
+                "Datorns lösenord. Spara det nu, det visas bara den här gången:",
+                "The computer's password. Save it now, it is only shown this once:",
+            ));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&l).size(17.0).monospace().color(BLA));
                 if ui.button(t("Kopiera", "Copy")).clicked() {
@@ -178,13 +254,26 @@ impl Fonster {
             }
             return;
         }
-        ui.label(RichText::new(if har {
-            t("På. Kräver lösenordet och en enhet som godkänts här.", "On. Requires the password and a device approved here.")
-        } else {
-            t("Av.", "Off.")
-        }).weak());
+        ui.label(
+            RichText::new(if har {
+                t(
+                    "På. Kräver lösenordet och en enhet som godkänts här.",
+                    "On. Requires the password and a device approved here.",
+                )
+            } else {
+                t("Av.", "Off.")
+            })
+            .weak(),
+        );
         ui.horizontal_wrapped(|ui| {
-            if ui.button(if har { t("Skapa nytt lösenord", "Create new password") } else { t("Slå på med ett starkt lösenord", "Turn on with a strong password") }).clicked() {
+            if ui
+                .button(if har {
+                    t("Skapa nytt lösenord", "Create new password")
+                } else {
+                    t("Slå på med ett starkt lösenord", "Turn on with a strong password")
+                })
+                .clicked()
+            {
                 let l = losen::nytt_losen();
                 if self.satt(Some(&l)) {
                     self.nytt = Some(l);
@@ -195,7 +284,11 @@ impl Fonster {
             }
         });
         ui.collapsing(t("Välj eget lösenord", "Choose your own password"), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.eget).password(true).hint_text(t("Minst 14 tecken", "At least 14 characters")));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.eget)
+                    .password(true)
+                    .hint_text(t("Minst 14 tecken", "At least 14 characters")),
+            );
             if ui.button(t("Spara", "Save")).clicked() {
                 let id = self.ti.titta(|i| i.id.clone().unwrap_or("-".into()));
                 match losen::bedom(&self.eget, &id) {
@@ -245,11 +338,19 @@ impl Fonster {
 
     fn logg(&self, ui: &mut egui::Ui) {
         let l = self.ti.titta(|i| i.logg.iter().cloned().collect::<Vec<_>>());
-        ui.collapsing(t("Händelser", "Events"), |ui| l.iter().for_each(|r| { ui.label(RichText::new(r).small()); }));
+        ui.collapsing(t("Händelser", "Events"), |ui| {
+            l.iter().for_each(|r| {
+                ui.label(RichText::new(r).small());
+            })
+        });
     }
 
     fn fraga(&self, ctx: &egui::Context) {
-        let f = self.ti.titta(|i| i.fragor.first().map(|f| (f.nr, f.enhet.namn.clone(), f.enhet.fingeravtryck(), f.epost.clone(), f.satt)));
+        let f = self.ti.titta(|i| {
+            i.fragor
+                .first()
+                .map(|f| (f.nr, f.enhet.namn.clone(), f.enhet.fingeravtryck(), f.epost.clone(), f.satt))
+        });
         let Some((nr, namn, avtryck, epost, satt)) = f else { return };
         egui::Modal::new("fraga".into()).show(ctx, |ui| {
             ui.set_max_width(340.0);
@@ -259,9 +360,18 @@ impl Fonster {
             ui.label(format!("{}: {avtryck}", t("Enhetens kod", "Device code")));
             ui.label(format!("{} {}.", t("Den kan", "It knows"), sattets_namn(satt)));
             ui.add_space(6.0);
-            ui.label(t("Den ser hela skärmen och kan använda tangentbord, mus och urklipp.", "It sees the whole screen and can use the keyboard, mouse and clipboard."));
+            ui.label(t(
+                "Den ser hela skärmen och kan använda tangentbord, mus och urklipp.",
+                "It sees the whole screen and can use the keyboard, mouse and clipboard.",
+            ));
             if satt == Satt::Losen {
-                ui.label(RichText::new(t("Enheten kan därefter ansluta när ingen är här.", "After this the device can connect when nobody is here.")).color(BLA));
+                ui.label(
+                    RichText::new(t(
+                        "Enheten kan därefter ansluta när ingen är här.",
+                        "After this the device can connect when nobody is here.",
+                    ))
+                    .color(BLA),
+                );
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -279,8 +389,14 @@ impl Fonster {
 pub fn svagt(e: Svagt) -> &'static str {
     match e {
         Svagt::Kort => t("För kort: använd minst 14 tecken.", "Too short: use at least 14 characters."),
-        Svagt::Enformigt => t("För lätt att gissa: använd fler olika tecken.", "Too easy to guess: use more different characters."),
-        Svagt::Vanligt => t("För vanligt: undvik kända ord och datorns id.", "Too common: avoid well-known words and the computer ID."),
+        Svagt::Enformigt => t(
+            "För lätt att gissa: använd fler olika tecken.",
+            "Too easy to guess: use more different characters.",
+        ),
+        Svagt::Vanligt => t(
+            "För vanligt: undvik kända ord och datorns id.",
+            "Too common: avoid well-known words and the computer ID.",
+        ),
     }
 }
 

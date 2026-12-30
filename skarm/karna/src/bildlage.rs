@@ -45,9 +45,23 @@ impl Bildlage {
     /// `lina` är uppmätt, eller inget. Returnerar om färgerna ändrades.
     pub fn linan(&mut self, lina: Option<u32>, nu: Instant) -> bool {
         let (Val::Auto, Some(l)) = (self.val, lina) else { return false };
-        let for_lina = |l: u32| if l < TRANG { Farger::Farre } else if l < SMAL { Farger::Tusental } else { Farger::Alla };
+        let for_lina = |l: u32| {
+            if l < TRANG {
+                Farger::Farre
+            } else if l < SMAL {
+                Farger::Tusental
+            } else {
+                Farger::Alla
+            }
+        };
         let (sank, hoj) = (for_lina(l), for_lina(l / MARGINAL));
-        let vill = if sank > self.farger { sank } else if hoj < self.farger { hoj } else { self.farger };
+        let vill = if sank > self.farger {
+            sank
+        } else if hoj < self.farger {
+            hoj
+        } else {
+            self.farger
+        };
         if vill == self.farger {
             self.vill = None;
             return false;
@@ -83,11 +97,19 @@ impl Bildlage {
     }
     /// Så många ändringar i rad med ett foto i gör en ruta till film.
     pub fn film_efter(&self) -> u8 {
-        if self.val == Val::Snabb { 2 } else { 4 }
+        if self.val == Val::Snabb {
+            2
+        } else {
+            4
+        }
     }
     /// Högsta bithastighet för film, i kbit/s.
     pub fn tak(&self) -> u32 {
-        if self.snal() { 1_500 } else { u32::MAX }
+        if self.snal() {
+            1_500
+        } else {
+            u32::MAX
+        }
     }
 }
 
@@ -117,7 +139,12 @@ mod prov {
     #[test]
     fn eget_val_star_fast() {
         let (mut b, t) = (Bildlage::default(), Instant::now());
-        for (val, farger) in [(Val::Skarp, Farger::Alla), (Val::Snabb, Farger::Alla), (Val::Snal, Farger::Farre), (Val::Gra, Farger::Gra)] {
+        for (val, farger) in [
+            (Val::Skarp, Farger::Alla),
+            (Val::Snabb, Farger::Alla),
+            (Val::Snal, Farger::Farre),
+            (Val::Gra, Farger::Gra),
+        ] {
             b.valj(val);
             for n in 0..30 {
                 assert!(!b.linan(Some(if n < 15 { 800 } else { 90_000 }), t + Duration::from_secs(n)));

@@ -2,7 +2,7 @@
 {% block titel %} — {{ t('ange_kod') }}{% endblock %}
 {% block innehall %}
 <div class="card" style="max-width:360px;margin:1.5rem auto 0;text-align:center">
-  <h2 style="margin-top:0">{% if setup %}{{ t('verifiera_admin') }}{% else %}{{ t('ange_kod') }}{% endif %}</h2>
+  <h2 style="margin-top:0">{{ t('ange_kod') }}</h2>
   <p class="muted" style="margin-top:0;font-size:.85rem">
     {{ t('kod_mailad') }}<br><strong>{{ epost }}</strong></p>
 

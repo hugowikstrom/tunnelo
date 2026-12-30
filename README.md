@@ -41,6 +41,8 @@ curl -fsSL https://tunnelo.example.com/install.sh | sh
 
 Approve the computer in the browser. Then `ssh anna@server.tunnelo` works from your other computers.
 
+Step-by-step guide in Swedish, with nginx and troubleshooting: [docs/installera.md](docs/installera.md).
+
 ## Good to know
 
 - Everyone who has an account can open SSH connections **from** the server. Only invite people you trust.
@@ -59,7 +61,7 @@ Wintun, OpenH264 and the Rust and Go libraries in `Cargo.lock` and `go.mod`.
 
 Tunnelo sätter dina datorer på samma krypterade nät och låter dig nå dem från webbläsaren: terminal, filer och skrivbord.
 
-**Egen server:** Debian 12+ eller Ubuntu 24.04+, en domän som pekar dit, och portarna 80 och 443 öppna. Kör:
+**Egen server:** följ [installationsanvisningen](docs/installera.md). I korthet: Debian 12+ eller Ubuntu 24.04+, en domän som pekar dit, och portarna 80 och 443 öppna. Kör:
 
 ```bash
 curl -fsSL https://github.com/hugowikstrom/tunnelo/releases/latest/download/install.sh -o install.sh

@@ -71,14 +71,18 @@ fn nod(ko: Arc<Mutex<Ko>>) -> Result<(), Fel> {
     pw::init();
     let slinga = pw::main_loop::MainLoopRc::new(None)?;
     let karna = pw::context::ContextRc::new(&slinga, None)?.connect_rc(None)?;
-    let strom = pw::stream::StreamRc::new(karna, "tunnelo-mikrofon", pw::properties::properties! {
-        *pw::keys::MEDIA_CLASS => "Audio/Source",
-        *pw::keys::NODE_NAME => "tunnelo_mikrofon",
-        *pw::keys::NODE_DESCRIPTION => "Mikrofonen i Tunnelo",
-        *pw::keys::NODE_LATENCY => "480/48000",
-        // Förval när datorn saknar egen mikrofon. Användarens eget val går alltid före.
-        "priority.session" => "1500",
-    })?;
+    let strom = pw::stream::StreamRc::new(
+        karna,
+        "tunnelo-mikrofon",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_CLASS => "Audio/Source",
+            *pw::keys::NODE_NAME => "tunnelo_mikrofon",
+            *pw::keys::NODE_DESCRIPTION => "Mikrofonen i Tunnelo",
+            *pw::keys::NODE_LATENCY => "480/48000",
+            // Förval när datorn saknar egen mikrofon. Användarens eget val går alltid före.
+            "priority.session" => "1500",
+        },
+    )?;
     let s = slinga.clone();
     let _lyssnare = strom
         .add_local_listener::<()>()
@@ -122,8 +126,16 @@ fn nod(ko: Arc<Mutex<Ko>>) -> Result<(), Fel> {
         properties: info.into(),
     };
     let ut = std::io::Cursor::new(Vec::new());
-    let byte = pod::serialize::PodSerializer::serialize(ut, &pod::Value::Object(form)).map_err(|e| format!("{e:?}"))?.0.into_inner();
-    strom.connect(Direction::Output, None, pw::stream::StreamFlags::MAP_BUFFERS, &mut [pod::Pod::from_bytes(&byte).ok_or("format")?])?;
+    let byte = pod::serialize::PodSerializer::serialize(ut, &pod::Value::Object(form))
+        .map_err(|e| format!("{e:?}"))?
+        .0
+        .into_inner();
+    strom.connect(
+        Direction::Output,
+        None,
+        pw::stream::StreamFlags::MAP_BUFFERS,
+        &mut [pod::Pod::from_bytes(&byte).ok_or("format")?],
+    )?;
     slinga.run();
     Ok(())
 }
@@ -151,8 +163,14 @@ impl Mik {
             AppSinkCallbacks::builder()
                 .new_sample(move |a| {
                     let b = a.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    let buf = b.buffer().ok_or(gst::FlowError::Error)?.map_readable().map_err(|_| gst::FlowError::Error)?;
-                    n.0.lock().unwrap().in_(buf.chunks_exact(4).map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]])));
+                    let buf = b
+                        .buffer()
+                        .ok_or(gst::FlowError::Error)?
+                        .map_readable()
+                        .map_err(|_| gst::FlowError::Error)?;
+                    n.0.lock()
+                        .unwrap()
+                        .in_(buf.chunks_exact(4).map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]])));
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -172,7 +190,8 @@ impl Mik {
 
     /// Webbläsare utan ljudkodare skickar 24 kHz s16le.
     pub fn ra(&mut self, d: &[u8]) {
-        let v: Vec<f32> = d.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0).collect();
+        let v: Vec<f32> =
+            d.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0).collect();
         let nasta = v.iter().skip(1).chain(v.last());
         self.nod.0.lock().unwrap().in_(v.iter().zip(nasta).flat_map(|(a, b)| [*a, (a + b) / 2.0]));
     }

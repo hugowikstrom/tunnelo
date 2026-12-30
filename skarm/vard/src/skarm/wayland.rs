@@ -4,16 +4,18 @@
 
 use super::{Fangst, Pekarform, Slut};
 use crate::{konfig, sprak::t, Fel};
-use ashpd::desktop::remote_desktop::{DeviceType, KeyState, NotifyPointerAxisOptions, RemoteDesktop, SelectDevicesOptions};
+use ashpd::desktop::remote_desktop::{
+    DeviceType, KeyState, NotifyPointerAxisOptions, RemoteDesktop, SelectDevicesOptions,
+};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
+use futures_util::StreamExt;
 use karna::session::Dator;
 use karna::tecken;
 use pipewire as pw;
 use pw::spa::{self, param::ParamType, pod::Pod};
 use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
-use futures_util::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -83,8 +85,15 @@ enum Stangd {
 /// GNOME stänger delningen när skärmen låses. Det är inte ett Avbryt.
 async fn last() -> bool {
     let Ok(c) = ashpd::zbus::Connection::session().await else { return false };
-    for (n, v) in [("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"), ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver")] {
-        let r = tokio::time::timeout(Duration::from_secs(1), c.call_method(Some(n), v, Some(n), "GetActive", &())).await;
+    for (n, v) in [
+        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+        ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+    ] {
+        let r = tokio::time::timeout(
+            Duration::from_secs(1),
+            c.call_method(Some(n), v, Some(n), "GetActive", &()),
+        )
+        .await;
         if let Ok(Ok(true)) = r.map(|r| r.and_then(|m| m.body().deserialize::<bool>())) {
             return true;
         }
@@ -95,10 +104,20 @@ async fn last() -> bool {
 /// Portalens förbindelse delas av hela programmet och dör med miljön den skapades
 /// i. Därför en enda, som lever lika länge som programmet.
 static TRADAR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("portal").enable_all().build().expect("trådar")
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("portal")
+        .enable_all()
+        .build()
+        .expect("trådar")
 });
 
-async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: Receiver<Post>, matt: Arc<Mutex<(f64, f64)>>, stangd: Arc<Mutex<Stangd>>) {
+async fn portal(
+    klar: mpsc::Sender<Result<Oppnad, Fel>>,
+    vill: Receiver<Post>,
+    matt: Arc<Mutex<(f64, f64)>>,
+    stangd: Arc<Mutex<Stangd>>,
+) {
     let start = async {
         let rd = RemoteDesktop::new().await?;
         let s = rd.create_session(Default::default()).await?;
@@ -115,11 +134,25 @@ async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: Receiver<Post>, m
     let oppna = async {
         let sc = Screencast::new().await?;
         let lov = konfig::las_fil(LOV).and_then(|b| String::from_utf8(b).ok());
-        let d = SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
-            .set_persist_mode(PersistMode::ExplicitlyRevoked).set_restore_token(lov.as_deref());
+        let d = SelectDevicesOptions::default()
+            .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
+            .set_persist_mode(PersistMode::ExplicitlyRevoked)
+            .set_restore_token(lov.as_deref());
         rd.select_devices(&s, d).await?.response()?;
-        let pekare = if sc.available_cursor_modes().await?.contains(CursorMode::METADATA) { CursorMode::METADATA } else { CursorMode::HIDDEN };
-        sc.select_sources(&s, SelectSourcesOptions::default().set_cursor_mode(pekare).set_sources(SourceType::MONITOR).set_multiple(false)).await?.response()?;
+        let pekare = if sc.available_cursor_modes().await?.contains(CursorMode::METADATA) {
+            CursorMode::METADATA
+        } else {
+            CursorMode::HIDDEN
+        };
+        sc.select_sources(
+            &s,
+            SelectSourcesOptions::default()
+                .set_cursor_mode(pekare)
+                .set_sources(SourceType::MONITOR)
+                .set_multiple(false),
+        )
+        .await?
+        .response()?;
         // Ett nej, eller en ruta som stängdes, är också ett svar.
         let r = rd.start(&s, None, Default::default()).await?.response().map_err(|e| match e {
             ashpd::Error::Response(_) => Fel::from(Slut::Nekad),
@@ -135,7 +168,11 @@ async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: Receiver<Post>, m
             konfig::skriv_fil(LOV, t.as_bytes())?;
         }
         let st = r.streams().first().ok_or("ingen skärm valdes")?;
-        let o = Oppnad { fd: sc.open_pipe_wire_remote(&s, Default::default()).await?, nod: st.pipe_wire_node_id(), logisk: st.size() };
+        let o = Oppnad {
+            fd: sc.open_pipe_wire_remote(&s, Default::default()).await?,
+            nod: st.pipe_wire_node_id(),
+            logisk: st.size(),
+        };
         Ok::<_, Fel>((o, s.receive_closed().await?))
     };
     // Den som väntar ger upp efter en stund. Då ska frågan bort från skärmen.
@@ -164,7 +201,14 @@ async fn portal(klar: mpsc::Sender<Result<Oppnad, Fel>>, vill: Receiver<Post>, m
     let _ = s.close().await; // skrivbordets egen markering om delning släcks
 }
 
-async fn styr(rd: &RemoteDesktop, s: &Session<RemoteDesktop>, nod: u32, logisk: Option<(i32, i32)>, matt: &Mutex<(f64, f64)>, mut vill: Receiver<Post>) {
+async fn styr(
+    rd: &RemoteDesktop,
+    s: &Session<RemoteDesktop>,
+    nod: u32,
+    logisk: Option<(i32, i32)>,
+    matt: &Mutex<(f64, f64)>,
+    mut vill: Receiver<Post>,
+) {
     let lage = |ner| if ner { KeyState::Pressed } else { KeyState::Released };
     while let Some((stopp, v)) = vill.recv().await {
         // Efter Avbryt töms kön utan att något når datorn, utom det som släpper.
@@ -251,7 +295,8 @@ impl Fangst for Fanga {
         let b = bild.clone();
         let trad = std::thread::Builder::new().name("pipewire".into()).spawn(move || {
             let r = strom(o, stoppad, b.clone());
-            b.lock().unwrap().slut = Some(r.err().map_or("skärmdelningen avslutades".into(), |e| e.to_string()));
+            b.lock().unwrap().slut =
+                Some(r.err().map_or("skärmdelningen avslutades".into(), |e| e.to_string()));
         })?;
         let mut f = Fanga { bild, matt: (0, 0), ut: vec![], sedd: 0, stopp, trad: Some(trad), stangd };
         for _ in 0..500 {
@@ -309,7 +354,13 @@ impl Drop for Fanga {
 }
 
 fn pod(o: spa::pod::Object) -> Result<Vec<u8>, Fel> {
-    Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(vec![]), &spa::pod::Value::Object(o)).map_err(|e| format!("{e:?}"))?.0.into_inner())
+    Ok(spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(vec![]),
+        &spa::pod::Value::Object(o),
+    )
+    .map_err(|e| format!("{e:?}"))?
+    .0
+    .into_inner())
 }
 
 /// Så länge får frågan om att dela skärmen stå obesvarad.
@@ -329,13 +380,21 @@ fn strom(o: Oppnad, stoppad: pw::channel::Receiver<()>, bild: Arc<Mutex<Bild>>) 
     let slinga = pw::main_loop::MainLoopRc::new(None)?;
     let sammanhang = pw::context::ContextRc::new(&slinga, None)?;
     let karna = sammanhang.connect_fd_rc(o.fd, None)?;
-    let s = pw::stream::StreamBox::new(&karna, "tunnelo-vard", pw::properties::properties! {
-        *pw::keys::MEDIA_TYPE => "Video", *pw::keys::MEDIA_CATEGORY => "Capture", *pw::keys::MEDIA_ROLE => "Screen",
-    })?;
-    let _stopp = stoppad.attach(slinga.loop_(), { let s = slinga.clone(); move |_| s.quit() });
+    let s = pw::stream::StreamBox::new(
+        &karna,
+        "tunnelo-vard",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Video", *pw::keys::MEDIA_CATEGORY => "Capture", *pw::keys::MEDIA_ROLE => "Screen",
+        },
+    )?;
+    let _stopp = stoppad.attach(slinga.loop_(), {
+        let s = slinga.clone();
+        move |_| s.quit()
+    });
     let (s1, s2) = (slinga.clone(), slinga.clone());
     let (b1, b2) = (bild.clone(), bild);
-    let _lyssna = s.add_local_listener_with_user_data(VideoInfoRaw::default())
+    let _lyssna = s
+        .add_local_listener_with_user_data(VideoInfoRaw::default())
         .state_changed(move |_, _, _, ny| {
             use pw::stream::StreamState::*;
             if matches!(ny, Error(_) | Unconnected) {
@@ -348,19 +407,42 @@ fn strom(o: Oppnad, stoppad: pw::channel::Receiver<()>, bild: Arc<Mutex<Bild>>) 
             if id != ParamType::Format.as_raw() || info.parse(p).is_err() {
                 return;
             }
-            let buffertar = spa::pod::object!(SpaTypes::ObjectParamBuffers, ParamType::Buffers,
-                spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_dataType, spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
-                    spa::utils::ChoiceFlags::empty(),
-                    spa::utils::ChoiceEnum::Flags { default: 1 << spa::sys::SPA_DATA_MemFd | 1 << spa::sys::SPA_DATA_MemPtr, flags: vec![] },
-                )))));
-            let pekare = spa::pod::object!(SpaTypes::ObjectParamMeta, ParamType::Meta,
-                spa::pod::Property::new(spa::sys::SPA_PARAM_META_type, spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor))),
-                spa::pod::Property::new(spa::sys::SPA_PARAM_META_size, spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
-                    spa::utils::ChoiceFlags::empty(),
-                    spa::utils::ChoiceEnum::Range { default: pekarplats(64), min: pekarplats(1), max: pekarplats(PEKARE) },
-                )))));
+            let buffertar = spa::pod::object!(
+                SpaTypes::ObjectParamBuffers,
+                ParamType::Buffers,
+                spa::pod::Property::new(
+                    spa::sys::SPA_PARAM_BUFFERS_dataType,
+                    spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                        spa::utils::ChoiceFlags::empty(),
+                        spa::utils::ChoiceEnum::Flags {
+                            default: 1 << spa::sys::SPA_DATA_MemFd | 1 << spa::sys::SPA_DATA_MemPtr,
+                            flags: vec![]
+                        },
+                    )))
+                )
+            );
+            let pekare = spa::pod::object!(
+                SpaTypes::ObjectParamMeta,
+                ParamType::Meta,
+                spa::pod::Property::new(
+                    spa::sys::SPA_PARAM_META_type,
+                    spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor))
+                ),
+                spa::pod::Property::new(
+                    spa::sys::SPA_PARAM_META_size,
+                    spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                        spa::utils::ChoiceFlags::empty(),
+                        spa::utils::ChoiceEnum::Range {
+                            default: pekarplats(64),
+                            min: pekarplats(1),
+                            max: pekarplats(PEKARE)
+                        },
+                    )))
+                )
+            );
             let (Ok(a), Ok(b)) = (pod(buffertar), pod(pekare)) else { return };
-            if let Err(e) = s.update_params(&mut [Pod::from_bytes(&a).unwrap(), Pod::from_bytes(&b).unwrap()]) {
+            if let Err(e) = s.update_params(&mut [Pod::from_bytes(&a).unwrap(), Pod::from_bytes(&b).unwrap()])
+            {
                 eprintln!("skärmströmmen: {e}");
                 s2.quit();
             }
@@ -394,14 +476,47 @@ fn strom(o: Oppnad, stoppad: pw::channel::Receiver<()>, bild: Arc<Mutex<Bild>>) 
             }
         })
         .register()?;
-    let format = pod(spa::pod::object!(SpaTypes::ObjectParamFormat, ParamType::EnumFormat,
+    let format = pod(spa::pod::object!(
+        SpaTypes::ObjectParamFormat,
+        ParamType::EnumFormat,
         spa::pod::property!(F::MediaType, Id, MediaType::Video),
         spa::pod::property!(F::MediaSubtype, Id, MediaSubtype::Raw),
-        spa::pod::property!(F::VideoFormat, Choice, Enum, Id, VideoFormat::BGRx, VideoFormat::BGRx, VideoFormat::RGBx, VideoFormat::BGRA, VideoFormat::RGBA),
-        spa::pod::property!(F::VideoSize, Choice, Range, Rectangle, Rectangle { width: 1920, height: 1080 }, Rectangle { width: 1, height: 1 }, Rectangle { width: 8192, height: 8192 }),
-        spa::pod::property!(F::VideoFramerate, Choice, Range, Fraction, Fraction { num: 60, denom: 1 }, Fraction { num: 0, denom: 1 }, Fraction { num: 120, denom: 1 }),
+        spa::pod::property!(
+            F::VideoFormat,
+            Choice,
+            Enum,
+            Id,
+            VideoFormat::BGRx,
+            VideoFormat::BGRx,
+            VideoFormat::RGBx,
+            VideoFormat::BGRA,
+            VideoFormat::RGBA
+        ),
+        spa::pod::property!(
+            F::VideoSize,
+            Choice,
+            Range,
+            Rectangle,
+            Rectangle { width: 1920, height: 1080 },
+            Rectangle { width: 1, height: 1 },
+            Rectangle { width: 8192, height: 8192 }
+        ),
+        spa::pod::property!(
+            F::VideoFramerate,
+            Choice,
+            Range,
+            Fraction,
+            Fraction { num: 60, denom: 1 },
+            Fraction { num: 0, denom: 1 },
+            Fraction { num: 120, denom: 1 }
+        ),
     ))?;
-    s.connect(spa::utils::Direction::Input, Some(o.nod), pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS, &mut [Pod::from_bytes(&format).unwrap()])?;
+    s.connect(
+        spa::utils::Direction::Input,
+        Some(o.nod),
+        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+        &mut [Pod::from_bytes(&format).unwrap()],
+    )?;
     slinga.run();
     Ok(())
 }
@@ -412,16 +527,23 @@ unsafe fn har_bild(b: *const spa::sys::spa_buffer) -> bool {
         return false;
     }
     let d = &*b.datas;
-    !d.data.is_null() && (*d.chunk).size > 0 && (*d.chunk).flags & spa::sys::SPA_CHUNK_FLAG_CORRUPTED as i32 == 0
+    !d.data.is_null()
+        && (*d.chunk).size > 0
+        && (*d.chunk).flags & spa::sys::SPA_CHUNK_FLAG_CORRUPTED as i32 == 0
 }
 
 unsafe fn las_bild(b: *const spa::sys::spa_buffer, info: &spa::param::video::VideoInfoRaw, ut: &mut Bild) {
     use spa::param::video::VideoFormat;
     let (d, c) = (&*(*b).datas, &*(*(*b).datas).chunk);
-    let (bredd, hojd, steg) = (info.size().width as usize, info.size().height as usize, c.stride.max(0) as usize);
+    let (bredd, hojd, steg) =
+        (info.size().width as usize, info.size().height as usize, c.stride.max(0) as usize);
     let start = c.offset as usize;
     // Måtten kommer från en annan process: räkna efter innan minnet läses.
-    if bredd == 0 || hojd == 0 || steg < bredd * 4 || start + steg * (hojd - 1) + bredd * 4 > d.maxsize as usize {
+    if bredd == 0
+        || hojd == 0
+        || steg < bredd * 4
+        || start + steg * (hojd - 1) + bredd * 4 > d.maxsize as usize
+    {
         return;
     }
     let bgr = matches!(info.format(), VideoFormat::BGRx | VideoFormat::BGRA);
@@ -438,7 +560,9 @@ unsafe fn las_bild(b: *const spa::sys::spa_buffer, info: &spa::param::video::Vid
 
 unsafe fn las_pekare(b: *const spa::sys::spa_buffer) -> Option<Pekarform> {
     use spa::sys::*;
-    let m = std::slice::from_raw_parts((*b).metas, (*b).n_metas as usize).iter().find(|m| m.type_ == SPA_META_Cursor)?;
+    let m = std::slice::from_raw_parts((*b).metas, (*b).n_metas as usize)
+        .iter()
+        .find(|m| m.type_ == SPA_META_Cursor)?;
     let n = m.size as usize;
     if m.data.is_null() || n < size_of::<spa_meta_cursor>() {
         return None;
@@ -464,12 +588,22 @@ unsafe fn las_pekare(b: *const spa::sys::spa_buffer) -> Option<Pekarform> {
         return None;
     }
     let px = bm.get(i.offset as usize..)?.get(..steg * (h - 1) + b * 4)?;
-    let px = px.chunks(steg).flat_map(|r| r[..b * 4].chunks_exact(4)).flat_map(|p| {
-        let [r, g, bl, a] = if bgr { [p[2], p[1], p[0], p[3]] } else { [p[0], p[1], p[2], p[3]] };
-        let hel = |v: u8| if a == 0 { 0 } else { (v as u32 * 255 / a as u32).min(255) as u8 };
-        [hel(r), hel(g), hel(bl), a]
-    }).collect();
-    Some(Pekarform { b, h, x: c.hotspot.x.clamp(0, b as i32) as u16, y: c.hotspot.y.clamp(0, h as i32) as u16, px })
+    let px = px
+        .chunks(steg)
+        .flat_map(|r| r[..b * 4].chunks_exact(4))
+        .flat_map(|p| {
+            let [r, g, bl, a] = if bgr { [p[2], p[1], p[0], p[3]] } else { [p[0], p[1], p[2], p[3]] };
+            let hel = |v: u8| if a == 0 { 0 } else { (v as u32 * 255 / a as u32).min(255) as u8 };
+            [hel(r), hel(g), hel(bl), a]
+        })
+        .collect();
+    Some(Pekarform {
+        b,
+        h,
+        x: c.hotspot.x.clamp(0, b as i32) as u16,
+        y: c.hotspot.y.clamp(0, h as i32) as u16,
+        px,
+    })
 }
 
 // --- Styrningen ---------------------------------------------------------------
@@ -492,11 +626,16 @@ impl Styr {
 impl Dator for Styr {
     fn tangent(&mut self, kod: u16, ner: bool) {
         let k = kod as i32;
-        if ner { self.tangenter.insert(k); } else { self.tangenter.remove(&k); }
+        if ner {
+            self.tangenter.insert(k);
+        } else {
+            self.tangenter.remove(&k);
+        }
         self.mata(Vill::Tangent(k, ner));
     }
     fn text(&mut self, t: &str) {
-        let doda = sys_locale::get_locale().is_some_and(|l| ["sv", "nb", "nn", "no", "da", "fi"].contains(&&l[..l.len().min(2)]));
+        let doda = sys_locale::get_locale()
+            .is_some_and(|l| ["sv", "nb", "nn", "no", "da", "fi"].contains(&&l[..l.len().min(2)]));
         for syms in t.chars().map(|c| tecken::keysymer(c, doda)) {
             // Ett sammansatt tecken kan gå om det som skrevs strax före.
             let ihop = tecken::sammansatt(&syms);
@@ -518,7 +657,11 @@ impl Dator for Styr {
     fn knapp(&mut self, knapp: u8, ner: bool) {
         // Webbläsarens numrering → evdevs BTN_*.
         let Some(&k) = [0x110, 0x112, 0x111, 0x113, 0x114].get(knapp as usize) else { return };
-        if ner { self.knappar.insert(k); } else { self.knappar.remove(&k); }
+        if ner {
+            self.knappar.insert(k);
+        } else {
+            self.knappar.remove(&k);
+        }
         self.mata(Vill::Knapp(k, ner));
     }
     fn rulla(&mut self, dx: f32, dy: f32) {

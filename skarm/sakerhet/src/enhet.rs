@@ -90,7 +90,10 @@ pub enum Besked {
     /// Någon vid datorn ska godkänna. Ett till besked kommer.
     Vantar,
     /// Härefter gäller `protokoll`.
-    Valkommen { ratt: u8, namn: String },
+    Valkommen {
+        ratt: u8,
+        namn: String,
+    },
     Nekad,
 }
 impl Besked {
@@ -104,7 +107,9 @@ impl Besked {
     pub fn avkoda(b: &[u8]) -> Option<Self> {
         match b {
             [0] => Some(Besked::Vantar),
-            [1, ratt, namn @ ..] => Some(Besked::Valkommen { ratt: *ratt, namn: String::from_utf8(namn.to_vec()).ok()? }),
+            [1, ratt, namn @ ..] => {
+                Some(Besked::Valkommen { ratt: *ratt, namn: String::from_utf8(namn.to_vec()).ok()? })
+            }
             [2] => Some(Besked::Nekad),
             _ => None,
         }
@@ -140,13 +145,18 @@ mod prov {
         assert_eq!(ta_forst(&b, &[1; 32], "123456789"), Some((nyckel.as_bytes(), &b"m1"[..])));
         assert_eq!(ta_forst(&b, &[2; 32], "123456789"), None);
         assert_eq!(ta_forst(&b, &[1; 32], "987654321"), None);
-        assert_eq!(ta_forst(&koda_forst(nyckel.as_bytes(), &s.to_bytes(), b"m2"), &[1; 32], "123456789"), None);
+        assert_eq!(
+            ta_forst(&koda_forst(nyckel.as_bytes(), &s.to_bytes(), b"m2"), &[1; 32], "123456789"),
+            None
+        );
         assert_eq!(ta_forst(&[4; 100], &[1; 32], ""), None);
     }
 
     #[test]
     fn beskeden_gar_fram() {
-        for b in [Besked::Vantar, Besked::Nekad, Besked::Valkommen { ratt: ratt::ALLA, namn: "Kontoret".into() }] {
+        for b in
+            [Besked::Vantar, Besked::Nekad, Besked::Valkommen { ratt: ratt::ALLA, namn: "Kontoret".into() }]
+        {
             assert_eq!(Besked::avkoda(&b.koda()), Some(b));
         }
         assert_eq!(Besked::avkoda(&[]), None);

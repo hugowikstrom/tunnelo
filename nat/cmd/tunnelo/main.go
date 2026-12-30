@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"tunnelo.nattviken.com/nat/klient"
+	"github.com/hugowikstrom/tunnelo/nat/klient"
 )
 
 func main() { os.Exit(klient.Kommando(os.Args[1:])) }

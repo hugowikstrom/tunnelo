@@ -56,7 +56,7 @@
 
   <h3 style="font-size:.95rem;margin:1.2rem 0 .3rem">SMTP ({{ 'alternative to Resend' if lang=='en' else 'alternativ till Resend' }})</h3>
   <p class="muted" style="margin-top:0;font-size:.85rem">
-    {{ 'Resend is used first if a key is set; otherwise SMTP.' if lang=='en' else 'Resend används först om nyckel finns; annars SMTP.' }}</p>
+    {{ 'Used instead of Resend if a host is set.' if lang=='en' else 'Används i stället för Resend om en värd är ifylld.' }}</p>
   <form method="post">
     <input type="hidden" name="handling" value="smtp">
     <label>{{ 'Host' if lang=='en' else 'Värd' }}</label>

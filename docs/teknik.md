@@ -1,6 +1,6 @@
 # Tunnelo: så fungerar det
 
-Installation för användare står i [README](../README.md).
+Vill du bara använda det: [installera en egen server](installera.md).
 
 Tunnelo sätter dina datorer på samma krypterade nät, var de än står, och låter dig
 nå dem från webbläsaren när du inte kan installera något: terminal, filer och skrivbord.
@@ -23,7 +23,8 @@ vara densamma i `skarm/vard/Cargo.toml`.
 Tjänsterna kör som kontot `tunnelo`, utan skal och rättigheter. Koden är skrivskyddad och allt som sparas ligger i
 `/var/lib/tunnelo-server`. Installationen frågar efter adminlösenordet innan
 portalen startar. Den första administratören måste ange det, annars räcker det att hinna först. Samma lösenord gör en ny
-webbläsare känd. Startas portalen direkt ur repot: `python3 webapp.py --losenord` läser det från standard in.
+webbläsare känd. `python3 webapp.py --losenord` läser ett nytt från
+standard in.
 
 Klienterna är byggda för en viss adress, men en annan server kan dela ut samma filer: portalen skriver sin egen adress i
 `install.sh`, och den går vidare till `tunnelo installera --server` (`tunnelo-vard --server` för fjärrskrivbord).
@@ -80,9 +81,10 @@ direkta förbindelser, men nya datorer kommer inte in och reläbiljetterna gäll
 Mätt 2026-12-28 på en dator med 24 trådar med `nat/prov/last`: 5 000 anslutna datorer på 500 konton, 0,7 GB minne, en ändring når de
 andra på 0,1 s och 20 000 små paket i sekunden genom reläet utan förlust.
 
-### Bygga, prova, driftsätta
+### Bygga och prova
 ```bash
-nat/driftsatt.sh                    # prov, bygge, paket och omstart
+(cd nat && go vet ./... && go test ./...)
+nat/paket/bygg.sh                   # klienterna för Linux, Mac och Windows
 sudo nat/prov/nat.sh KLIENT SERVER  # datorer bakom NAT i egna nätverksnamnrum, 50 s
 ```
 
@@ -113,7 +115,7 @@ Utan skrivbord sätts `TUNNELO_SKARM=nej`, som paketet gör.
 
 ```
 GNOME utan skärm → Mutter ScreenCast → H.264 i GPU:n → tunnelo-skarm
-  → unix-socket → webapp.py (/skarm/ws, bara admin) → Caddy (HTTPS)
+  → unix-socket → portalen (/skarm/ws, bara admin) → Caddy (HTTPS)
   → WASM-klient + WebCodecs → canvas
 ```
 
@@ -134,9 +136,6 @@ sudo systemctl restart tunnelo-portal      # bara om servern eller mallarna änd
 
 Ändras protokollet ska `VERSION` i `skarm/protokoll` höjas. Öppna flikar ber då
 användaren ladda om.
-
-Prova: `skarm/agent/prov.py` mäter agenten utan webbläsare, och
-`python -m unittest test_anslutningar test_skarm test_central_auth` i `server/` kör servertesterna.
 
 Beroenden utöver Rust: `clang` (zstd till WebAssembly), `gstreamer1.0-plugins-bad` (VA-kodaren),
 `gstreamer1.0-pipewire`, `libgstreamer1.0-dev`,
@@ -167,7 +166,6 @@ videon efter tre ändringar (`skrift`). Bithastigheten går direkt till en femte
 uppmätta linan, högst 25 Mbit/s. En bild som kommer i delar visas när den är hel, eller
 efter 0,35 s (`HEL_BILD`). I statistikfilen räknar `fel` kontrollsummor som inte stämt
 (minnet, duken) och avkodarstopp, och `visas` är skalan bilden visas i, i promille.
-
 
 ### Bildlägen
 Menyn *Bild* väljer mellan skarp bild och mindre trafik (`karna/src/bildlage.rs`):
@@ -270,10 +268,10 @@ dator (skarm/vard) ──WSS ut──▶ relä (skarm/rela) ◀──WSS ut─�
 
 - **`skarm/sakerhet`**: lösenord (OPAQUE), kanal (Noise) och enhetsnycklar. Samma kod i värden och i WASM-klienten.
 - **`skarm/karna`**: det som är lika för skrivbordet och värden (rutor, flöde, statistik).
-- **`skarm/rela`**: `./rela/driftsatt.sh` bygger och startar `tunnelo-rela` (systemd --user, 127.0.0.1:8255) och skapar
-  `server/rela.key` om den saknas. Utan den filen är hela funktionen dold i portalen.
+- **`skarm/rela`**: tjänsten `tunnelo-rela`. Den delar nyckeln `rela.key` med portalen. Utan den filen är hela
+  funktionen dold i portalen.
   Caddy ska bara skicka `/rela/vard`, `/rela/klient` och `/rela/data/*` dit, aldrig `/intern/*`.
-  `/intern/*` kräver dessutom en rubrik som bara webappen kan göra. Paketen är högst 64 kB, så minnet är begränsat.
+  `/intern/*` kräver dessutom en rubrik som bara portalen kan göra. Paketen är högst 64 kB, så minnet är begränsat.
   Datorn berättar vilka konton den släppt in: bara de får se om den är igång, och främlingar får högst tre av dess platser.
 - **`skarm/vard`**: programmet på datorn. X11, och Wayland via skrivbordets portal. `tunnelo-vard --help` visar kommandona.
 - **`skarm/paket/bygg-linux.sh`**: bygger `.deb` och en fristående fil till `server/static/vard` (inte i Git). De hämtas på `/vard`.
@@ -290,8 +288,18 @@ Provprogrammen får aldrig hitta det riktiga skrivbordet: kör värden med `env 
 
 ## Portalen
 
-Vid första besöket skapas en administratör. Därefter kommer nya användare in genom en inbjudan från *Användare*.
-Inloggning sker med en länk i mejlet, som bara fungerar i webbläsaren som bad om den.
+Flask, i `server/`. Varje del av portalen är en fil; `webapp.py` räknar upp dem och startar. `grund.py` har det gemensamma och
+importerar ingen av de andra. `krav_login()` i `inloggning.py` körs före varje anrop, så en ny sida är stängd tills den släpps
+fram där.
+
+Administratören loggar in med adminlösenordet i en ny webbläsare. Andra kommer in med en inbjudan från *Användare*, eller med
+en länk i mejlet som bara fungerar i webbläsaren som bad om den.
+
+```bash
+cd server && pip install -r requirements.txt
+python3 -m unittest test_start test_nat test_anslutningar test_skarm test_central_auth
+TUNNELO_OSAKER_KAKA=1 python3 webapp.py      # http://localhost:8090, utan HTTPS
+```
 
 ### Som app på telefonen
 Mobiler får en ruta om att installera Tunnelo (`templates/_installera.html`). Android
@@ -320,5 +328,3 @@ finns inget att visa.
 | `TUNNELO_SMTP_HOST/PORT/USER/PASS/FROM` | | SMTP i stället för Resend. Utan båda skrivs länken i loggen |
 | `TUNNELO_NAT_NYCKEL`, `TUNNELO_NAT_URL` | `server/nat.key`, `http://127.0.0.1:8257` | nätet. Utan nyckelfilen är det dolt |
 | `TUNNELO_RELA_NYCKEL`, `TUNNELO_RELA_URL` | `server/rela.key`, `http://127.0.0.1:8255` | Tunnelo Värd, på samma sätt |
-
-Prova: `python -m unittest test_start test_nat test_anslutningar test_skarm test_central_auth` i `server/`.

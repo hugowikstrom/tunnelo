@@ -69,7 +69,12 @@ pub struct Inre {
 impl Aktiv {
     /// Den första orsaken gäller.
     fn stang(&self, v: &'static str) -> bool {
-        self.stang.send_if_modified(|s| s.is_none() && { *s = Some(v); true })
+        self.stang.send_if_modified(|s| {
+            s.is_none() && {
+                *s = Some(v);
+                true
+            }
+        })
     }
 }
 impl Inre {
@@ -82,7 +87,9 @@ impl Inre {
         !self.pausad() && nu.is_some() && nu == *losen && self.konfig.ar_godkand(nyckel)
     }
     fn stang_alla(&self, v: &'static str) {
-        self.aktiva.iter().for_each(|a| { a.stang(v); });
+        self.aktiva.iter().for_each(|a| {
+            a.stang(v);
+        });
     }
 }
 
@@ -99,8 +106,19 @@ const SVARSTID: Duration = Duration::from_secs(120);
 impl Tillstand {
     pub fn ny(konfig: Konfig, fonster: bool) -> Self {
         let inre = Inre {
-            konfig, id: None, nat: Nat::Ansluter, kod: fonster.then(|| Kod::ny(Instant::now())), framlingar: Framlingar::default(), sparrar: HashMap::new(), varning: None, avbruten: false, vid_start: None,
-            fragor: vec![], aktiva: vec![], logg: VecDeque::new(), nr: 0,
+            konfig,
+            id: None,
+            nat: Nat::Ansluter,
+            kod: fonster.then(|| Kod::ny(Instant::now())),
+            framlingar: Framlingar::default(),
+            sparrar: HashMap::new(),
+            varning: None,
+            avbruten: false,
+            vid_start: None,
+            fragor: vec![],
+            aktiva: vec![],
+            logg: VecDeque::new(),
+            nr: 0,
         };
         Tillstand { inre: Arc::new(Mutex::new(inre)), vack: Arc::default(), fonster }
     }
@@ -142,7 +160,11 @@ impl Tillstand {
                     return None;
                 }
                 let f = i.konfig.losen()?;
-                let ja = if i.konfig.ar_godkand(enhet) { i.sparrar.entry(enhet.to_vec()).or_default().forsok(nu) } else { i.framlingar.forsok(nu, konto) };
+                let ja = if i.konfig.ar_godkand(enhet) {
+                    i.sparrar.entry(enhet.to_vec()).or_default().forsok(nu)
+                } else {
+                    i.framlingar.forsok(nu, konto)
+                };
                 ja.then_some((f, 0))
             }
         })
@@ -170,7 +192,9 @@ impl Tillstand {
 
     /// Får enheten komma in? Väntar vid behov på ett svar vid datorn.
     pub async fn godkand(&self, enhet: &Enhet, epost: &str, satt: Satt) -> bool {
-        if satt == Satt::Losen && self.med(|i| i.konfig.las_om().is_ok() && i.konfig.ar_godkand(&enhet.nyckel)) {
+        if satt == Satt::Losen
+            && self.med(|i| i.konfig.las_om().is_ok() && i.konfig.ar_godkand(&enhet.nyckel))
+        {
             return true;
         }
         // Den som redan styr skärmen skulle kunna trycka Godkänn åt en annan.
@@ -183,7 +207,13 @@ impl Tillstand {
         let (svar, vantar) = oneshot::channel();
         let nr = self.med(|i| {
             i.nr += 1;
-            i.fragor.push(Fraga { nr: i.nr, enhet: enhet.clone(), epost: epost.into(), satt, svar: Some(svar) });
+            i.fragor.push(Fraga {
+                nr: i.nr,
+                enhet: enhet.clone(),
+                epost: epost.into(),
+                satt,
+                svar: Some(svar),
+            });
             i.nr
         });
         let stada = Stada(self, nr);
@@ -202,7 +232,13 @@ impl Tillstand {
     /// skal på datorn.
     async fn godkand_i_filen(&self, enhet: &Enhet) -> bool {
         let g = konfig::godkand(enhet);
-        self.logga(format!("{}: {} ({})  →  tunnelo-vard --godkann \"{}\"", t("Ny enhet väntar", "New device waiting"), g.namn, g.fingeravtryck, g.fingeravtryck));
+        self.logga(format!(
+            "{}: {} ({})  →  tunnelo-vard --godkann \"{}\"",
+            t("Ny enhet väntar", "New device waiting"),
+            g.namn,
+            g.fingeravtryck,
+            g.fingeravtryck
+        ));
         if self.med(|i| i.konfig.lagg_i_vantan(g)).is_err() {
             return false;
         }
@@ -236,7 +272,15 @@ impl Tillstand {
             if i.aktiva.is_empty() && i.konfig.las_om().is_ok() {
                 i.vid_start = Some(i.konfig.atkomst());
             }
-            i.aktiva.push(Aktiv { nr: i.nr, namn: enhet.namn.clone(), epost: epost.into(), sedan: Instant::now(), stang, med, pausad: i.pausad() });
+            i.aktiva.push(Aktiv {
+                nr: i.nr,
+                namn: enhet.namn.clone(),
+                epost: epost.into(),
+                sedan: Instant::now(),
+                stang,
+                med,
+                pausad: i.pausad(),
+            });
             Some(i.nr)
         })?;
         Some((nr, hor))
@@ -245,7 +289,9 @@ impl Tillstand {
         let andrat = self.med(|i| {
             i.aktiva.retain(|a| a.nr != nr);
             // Den som styr skärmen kan öppna en terminal och ge sig själv åtkomst.
-            i.aktiva.is_empty() && i.konfig.las_om().is_ok() && i.vid_start.take().is_some_and(|f| f != i.konfig.atkomst())
+            i.aktiva.is_empty()
+                && i.konfig.las_om().is_ok()
+                && i.vid_start.take().is_some_and(|f| f != i.konfig.atkomst())
         });
         if andrat {
             let v = t("Lösenordet eller de godkända enheterna ändrades medan någon var ansluten. Kontrollera att det var du.",
@@ -304,15 +350,22 @@ impl Tillstand {
                 return false;
             }
             let v = if i.pausad() { AVBRUTEN } else { INTE_LANGRE };
-            let bort: Vec<_> = i.aktiva.iter().filter(|a| match &a.med {
-                Some(m) => !i.galler(m),
-                // Godkänd av någon här. Den störs bara av en paus som kommit efteråt.
-                None => i.pausad() && !a.pausad,
-            }).collect();
+            let bort: Vec<_> = i
+                .aktiva
+                .iter()
+                .filter(|a| match &a.med {
+                    Some(m) => !i.galler(m),
+                    // Godkänd av någon här. Den störs bara av en paus som kommit efteråt.
+                    None => i.pausad() && !a.pausad,
+                })
+                .collect();
             bort.iter().fold(false, |f, a| a.stang(v) | f)
         });
         if andrat {
-            self.logga(t("Åtkomsten ändrades: anslutningen stängs.", "Access changed: closing the connection.").into());
+            self.logga(
+                t("Åtkomsten ändrades: anslutningen stängs.", "Access changed: closing the connection.")
+                    .into(),
+            );
         }
     }
 }

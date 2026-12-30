@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"tunnelo.nattviken.com/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 )
 
 func nyStyr(t *testing.T) *Styr {

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"tunnelo.nattviken.com/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 )
 
 const (

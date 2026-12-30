@@ -107,8 +107,8 @@ impl Tittar {
 }
 impl Drop for Tittar {
     fn drop(&mut self) {
-        *self.0.0.lock().unwrap() -= 1;
-        self.0.1.notify_all();
+        *self.0 .0.lock().unwrap() -= 1;
+        self.0 .1.notify_all();
     }
 }
 /// Så länge fångas skärmen efter att den siste gått, ifall det bara var ett avbrott.
@@ -118,28 +118,40 @@ impl Skarm {
     pub fn ny() -> Self {
         let s = Strom::ny();
         let t = s.clone();
-        let sk = Skarm { urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))), s, pekare: Arc::default(), tittar: Arc::default(), vid_slut: Arc::default() };
+        let sk = Skarm {
+            urklipp: crate::urklipp::Urklipp::ny(move |u| t.skicka(TillKlient::Urklipp(u))),
+            s,
+            pekare: Arc::default(),
+            tittar: Arc::default(),
+            vid_slut: Arc::default(),
+        };
         let t = sk.clone();
-        std::thread::Builder::new().name("fangst".into()).spawn(move || {
-            let mut paus = 500;
-            loop {
-                let vanta = |medan: fn(&mut usize) -> bool| drop(t.tittar.1.wait_while(t.tittar.0.lock().unwrap(), medan).unwrap());
-                vanta(|n| *n == 0);
-                let borjan = Instant::now();
-                if let Err(e) = t.fanga::<plattform::Fanga>() {
-                    eprintln!("skärmen: {e}");
-                    if let Some(s) = e.downcast_ref::<Slut>() {
-                        if let Some(f) = &*t.vid_slut.lock().unwrap() {
-                            f(*s);
+        std::thread::Builder::new()
+            .name("fangst".into())
+            .spawn(move || {
+                let mut paus = 500;
+                loop {
+                    let vanta = |medan: fn(&mut usize) -> bool| {
+                        drop(t.tittar.1.wait_while(t.tittar.0.lock().unwrap(), medan).unwrap())
+                    };
+                    vanta(|n| *n == 0);
+                    let borjan = Instant::now();
+                    if let Err(e) = t.fanga::<plattform::Fanga>() {
+                        eprintln!("skärmen: {e}");
+                        if let Some(s) = e.downcast_ref::<Slut>() {
+                            if let Some(f) = &*t.vid_slut.lock().unwrap() {
+                                f(*s);
+                            }
+                            // Fråga eller fånga inte igen förrän alla gått och någon ny kommer.
+                            vanta(|n| *n > 0);
                         }
-                        // Fråga eller fånga inte igen förrän alla gått och någon ny kommer.
-                        vanta(|n| *n > 0);
                     }
+                    paus =
+                        if borjan.elapsed() > Duration::from_secs(20) { 500 } else { (paus * 2).min(30_000) };
+                    std::thread::sleep(Duration::from_millis(paus));
                 }
-                paus = if borjan.elapsed() > Duration::from_secs(20) { 500 } else { (paus * 2).min(30_000) };
-                std::thread::sleep(Duration::from_millis(paus));
-            }
-        }).unwrap();
+            })
+            .unwrap();
         sk
     }
     /// Anropas när någon vid datorn slutar dela genom skrivbordet.
@@ -175,7 +187,9 @@ impl Skarm {
         let kbit = Arc::new(Mutex::new(5000));
         let (video, bilder) = channel::<(Vec<u8>, bool)>();
         let (s, k) = (self.s.clone(), kbit.clone());
-        std::thread::Builder::new().name("h264".into()).spawn(move || h264::kor(s, slakt, (b, h), k, bilder))?;
+        std::thread::Builder::new()
+            .name("h264".into())
+            .spawn(move || h264::kor(s, slakt, (b, h), k, bilder))?;
         self.s.satt_kalla(Arc::new(Program { matt: (b as u16, h as u16), till, kbit }));
         self.s.ny_bild(slakt);
         let r = self.slinga(&mut f, slakt, (b, h), &vill, &video);
@@ -183,7 +197,14 @@ impl Skarm {
         r
     }
 
-    fn slinga(&self, f: &mut impl Fangst, slakt: u32, (b, h): (usize, usize), vill: &Receiver<Vill>, video: &Sender<(Vec<u8>, bool)>) -> Result<(), Fel> {
+    fn slinga(
+        &self,
+        f: &mut impl Fangst,
+        slakt: u32,
+        (b, h): (usize, usize),
+        vill: &Receiver<Vill>,
+        video: &Sender<(Vec<u8>, bool)>,
+    ) -> Result<(), Fel> {
         let mut sist = Instant::now();
         let mut sedd = Instant::now();
         loop {
@@ -222,7 +243,14 @@ impl Skarm {
         }
     }
 
-    pub fn betjana(&self, id: u64, ratter: u8, stopp: Arc<AtomicBool>, ut: Sender<Vec<u8>>, las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
+    pub fn betjana(
+        &self,
+        id: u64,
+        ratter: u8,
+        stopp: Arc<AtomicBool>,
+        ut: Sender<Vec<u8>>,
+        las: impl FnMut() -> Option<Vec<u8>>,
+    ) -> Result<(), Fel> {
         let _tittar = Tittar::ny(&self.tittar);
         let mut d = Vakt { d: plattform::Styr::ny(stopp.clone())?, ratter, stopp, sk: self.clone() };
         session::betjana(id, &self.s, &mut d, ut, las)

@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.org/x/crypto/nacl/box"
 	"golang.zx2c4.com/wireguard/conn"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 const (

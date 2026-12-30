@@ -1,3 +1,5 @@
+//! Startar relät. Inställningarna läses ur miljön, se lib.rs.
+
 use std::net::SocketAddr;
 use tunnelo_rela::{vagar, Installning, Rela};
 
@@ -14,6 +16,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("tunnelo-rela på {}", l.local_addr()?);
     let app = vagar(Rela::ny(inst)?).into_make_service_with_connect_info::<SocketAddr>();
     // Utan detta väntar kärnan med små paket, och musen släpar.
-    axum::serve(axum::serve::ListenerExt::tap_io(l, |s| { let _ = s.set_nodelay(true); }), app).await?;
+    axum::serve(
+        axum::serve::ListenerExt::tap_io(l, |s| {
+            let _ = s.set_nodelay(true);
+        }),
+        app,
+    )
+    .await?;
     Ok(())
 }

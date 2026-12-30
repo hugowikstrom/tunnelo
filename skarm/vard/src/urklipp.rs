@@ -20,11 +20,17 @@ impl Urklipp {
             let mut u = None;
             let (mut lyssnar, mut kant) = (false, None::<String>);
             loop {
-                let v = if lyssnar { fran.recv_timeout(Duration::from_millis(500)) } else { fran.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+                let v = if lyssnar {
+                    fran.recv_timeout(Duration::from_millis(500))
+                } else {
+                    fran.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
                 if u.is_none() {
                     u = arboard::Clipboard::new().ok();
                 }
-                let las = |u: &mut Option<arboard::Clipboard>| u.as_mut().and_then(|u| u.get_text().ok()).filter(|t| !t.is_empty() && t.len() <= MAX);
+                let las = |u: &mut Option<arboard::Clipboard>| {
+                    u.as_mut().and_then(|u| u.get_text().ok()).filter(|t| !t.is_empty() && t.len() <= MAX)
+                };
                 match v {
                     // Det som låg där före anslutningen är inte menat för klienten.
                     Ok(Vill::Lyssna(l)) => (lyssnar, kant) = (l, las(&mut u)),

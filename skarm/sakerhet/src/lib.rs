@@ -16,8 +16,9 @@
 //! försök är värdens sak: ett försök räknas som misslyckat från meddelande 1.
 
 use opaque_ke::{
-    CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration, ClientRegistrationFinishParameters, CredentialFinalization,
-    CredentialRequest, CredentialResponse, Identifiers, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
+    CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
+    ClientRegistrationFinishParameters, CredentialFinalization, CredentialRequest, CredentialResponse,
+    Identifiers, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
 };
 use rand::{rngs::OsRng, Rng};
 use sha2::{Digest, Sha256};
@@ -107,15 +108,20 @@ impl Losenfil {
     pub fn las(b: &[u8]) -> Result<Self, Fel> {
         let (n, b) = b.split_at_checked(2).ok_or(Fel::Trasigt)?;
         let (a, b) = b.split_at_checked(u16::from_le_bytes([n[0], n[1]]) as usize).ok_or(Fel::Trasigt)?;
-        Ok(Losenfil { setup: ServerSetup::deserialize(a).map_err(trasigt)?, fil: ServerRegistration::deserialize(b).map_err(trasigt)? })
+        Ok(Losenfil {
+            setup: ServerSetup::deserialize(a).map_err(trasigt)?,
+            fil: ServerRegistration::deserialize(b).map_err(trasigt)?,
+        })
     }
 }
 
 /// OPAQUE-nyckeln till Noise. Handskakningens id binds också in.
 fn noise(nyckel: &[u8], id: &str, satt: Satt, klient: bool) -> Result<HandshakeState, Fel> {
-    let psk: [u8; 32] = Sha256::new().chain_update(b"tunnelo-fjarr psk").chain_update(nyckel).finalize().into();
+    let psk: [u8; 32] =
+        Sha256::new().chain_update(b"tunnelo-fjarr psk").chain_update(nyckel).finalize().into();
     let pro = sammanhang(id, satt);
-    let b = Builder::new(NOISE.parse().unwrap()).prologue(&pro).and_then(|b| b.psk(0, &psk)).map_err(trasigt)?;
+    let b =
+        Builder::new(NOISE.parse().unwrap()).prologue(&pro).and_then(|b| b.psk(0, &psk)).map_err(trasigt)?;
     if klient { b.build_initiator() } else { b.build_responder() }.map_err(trasigt)
 }
 
@@ -179,7 +185,8 @@ impl Vard1 {
         let begaran = CredentialRequest::deserialize(&m[2..]).map_err(trasigt)?;
         let sam = sammanhang(id, satt);
         let par = ServerLoginParameters { context: Some(&sam), identifiers: Identifiers::default() };
-        let r = ServerLogin::start(&mut OsRng, &fil.setup, Some(fil.fil.clone()), begaran, b"tunnelo", par).map_err(trasigt)?;
+        let r = ServerLogin::start(&mut OsRng, &fil.setup, Some(fil.fil.clone()), begaran, b"tunnelo", par)
+            .map_err(trasigt)?;
         Ok((Vard1 { state: r.state, id: id.into(), satt }, r.message.serialize().to_vec()))
     }
     /// `Ok` betyder att klienten kan lösenordet.
@@ -229,15 +236,17 @@ impl Skriv {
     pub fn las_in(&mut self, m: &[u8]) -> Vec<Vec<u8>> {
         let antal = m.len().div_ceil(STYCKE).max(1);
         let mut klar = Vec::with_capacity(STYCKE.min(m.len()) + 1);
-        (0..antal).map(|i| {
-            klar.clear();
-            klar.push((i + 1 < antal) as u8);
-            klar.extend_from_slice(&m[i * STYCKE..((i + 1) * STYCKE).min(m.len())]);
-            let mut ut = vec![0; klar.len() + 16];
-            self.0.write_message(self.1, &klar, &mut ut).expect("stycket ryms");
-            self.1 += 1;
-            ut
-        }).collect()
+        (0..antal)
+            .map(|i| {
+                klar.clear();
+                klar.push((i + 1 < antal) as u8);
+                klar.extend_from_slice(&m[i * STYCKE..((i + 1) * STYCKE).min(m.len())]);
+                let mut ut = vec![0; klar.len() + 16];
+                self.0.write_message(self.1, &klar, &mut ut).expect("stycket ryms");
+                self.1 += 1;
+                ut
+            })
+            .collect()
     }
 }
 
@@ -281,7 +290,10 @@ mod prov {
     }
 
     fn alla(l: &mut Las, p: &[Vec<u8>]) -> Result<Option<Vec<u8>>, Fel> {
-        p.iter().try_fold(None, |forra: Option<Vec<u8>>, p| { assert!(forra.is_none()); l.las_upp(p) })
+        p.iter().try_fold(None, |forra: Option<Vec<u8>>, p| {
+            assert!(forra.is_none());
+            l.las_upp(p)
+        })
     }
 
     #[test]
@@ -294,9 +306,15 @@ mod prov {
             assert!(alla(&mut v.in_, &k.ut.las_in(&m)) == Ok(Some(m.clone())));
             assert!(alla(&mut k.in_, &v.ut.las_in(&m)) == Ok(Some(m)));
         }
-        assert_eq!(koppla("123456789", Satt::Losen, "fel häst batteri", "123456789", &f).err(), Some(Fel::Losen));
+        assert_eq!(
+            koppla("123456789", Satt::Losen, "fel häst batteri", "123456789", &f).err(),
+            Some(Fel::Losen)
+        );
         // Relät kopplar till en annan dator med samma lösenord.
-        assert_eq!(koppla("123456789", Satt::Losen, "rätt häst batteri", "987654321", &f).err(), Some(Fel::Losen));
+        assert_eq!(
+            koppla("123456789", Satt::Losen, "rätt häst batteri", "987654321", &f).err(),
+            Some(Fel::Losen)
+        );
     }
 
     #[test]
@@ -333,12 +351,19 @@ mod prov {
             let (a, b) = (k.ut.las_in(&stor), k.ut.las_in(b"b"));
             assert!(a.len() == 3 && a.iter().all(|p| p.len() <= MAX_PAKET));
             let p = match angrepp {
-                0 => { let mut a = a; a[0][1000] ^= 1; a }                  // ändrat
-                1 => b,                                                      // ett borttaget
-                2 => vec![a[0].clone(), a[2].clone()],                       // ett stycke borttaget
-                3 => { assert!(alla(&mut v.in_, &a).is_ok()); a }            // omspelat
-                4 => vec![a[1].clone(), a[0].clone()],                       // i oordning
-                _ => v.ut.las_in(b"eko"),                                    // tillbaka till avsändaren
+                0 => {
+                    let mut a = a;
+                    a[0][1000] ^= 1;
+                    a
+                } // ändrat
+                1 => b,                                // ett borttaget
+                2 => vec![a[0].clone(), a[2].clone()], // ett stycke borttaget
+                3 => {
+                    assert!(alla(&mut v.in_, &a).is_ok());
+                    a
+                } // omspelat
+                4 => vec![a[1].clone(), a[0].clone()], // i oordning
+                _ => v.ut.las_in(b"eko"),              // tillbaka till avsändaren
             };
             assert_eq!(alla(&mut v.in_, &p), Err(Fel::Trasigt), "angrepp {angrepp}");
         }

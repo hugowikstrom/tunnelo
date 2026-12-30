@@ -173,9 +173,15 @@ impl Lagrad {
     }
     fn las(&self, ut: &mut Bitar) {
         match self {
-            Lagrad::Fa(f, nr) => ut.chunks_exact_mut(2).zip(nr.iter()).for_each(|(u, n)| (u[0], u[1]) = (f[(n & 15) as usize], f[(n >> 4) as usize])),
+            Lagrad::Fa(f, nr) => ut
+                .chunks_exact_mut(2)
+                .zip(nr.iter())
+                .for_each(|(u, n)| (u[0], u[1]) = (f[(n & 15) as usize], f[(n >> 4) as usize])),
             Lagrad::Nagra(f, nr) => ut.iter_mut().zip(nr.iter()).for_each(|(u, n)| *u = f[*n as usize]),
-            Lagrad::Alla(b) => ut.iter_mut().zip(b.chunks_exact(3)).for_each(|(u, p)| *u = u32::from_le_bytes([p[0], p[1], p[2], 255])),
+            Lagrad::Alla(b) => ut
+                .iter_mut()
+                .zip(b.chunks_exact(3))
+                .for_each(|(u, p)| *u = u32::from_le_bytes([p[0], p[1], p[2], 255])),
         }
     }
 }
@@ -203,13 +209,31 @@ impl Default for Mottagare {
 impl Mottagare {
     /// `storlek` måste vara den som agenten fått veta.
     pub fn ny(storlek: Storlek) -> Self {
-        Mottagare { id: 0, serie: 0, zstd: None, storlek, forrad: Vec::new(), bild: Ram::default(), visar: Vec::new(), film: Vec::new() }
+        Mottagare {
+            id: 0,
+            serie: 0,
+            zstd: None,
+            storlek,
+            forrad: Vec::new(),
+            bild: Ram::default(),
+            visar: Vec::new(),
+            film: Vec::new(),
+        }
     }
 
     /// Returnerar kartan. Vid `Err` är minnet förbrukat och nästa meddelande
     /// måste komma ur ett nytt.
     #[allow(clippy::too_many_arguments)]
-    pub fn ta(&mut self, id: u32, serie: u32, b: usize, h: usize, langd: usize, foto: &[u8], data: &[u8]) -> Result<Vec<u16>, String> {
+    pub fn ta(
+        &mut self,
+        id: u32,
+        serie: u32,
+        b: usize,
+        h: usize,
+        langd: usize,
+        foto: &[u8],
+        data: &[u8],
+    ) -> Result<Vec<u16>, String> {
         let r = self.forsok(id, serie, b, h, langd, foto, data);
         if r.is_err() {
             *self = Mottagare::ny(self.storlek);
@@ -218,11 +242,25 @@ impl Mottagare {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn forsok(&mut self, id: u32, serie: u32, b: usize, h: usize, langd: usize, foto: &[u8], data: &[u8]) -> Result<Vec<u16>, String> {
+    fn forsok(
+        &mut self,
+        id: u32,
+        serie: u32,
+        b: usize,
+        h: usize,
+        langd: usize,
+        foto: &[u8],
+        data: &[u8],
+    ) -> Result<Vec<u16>, String> {
         if id != self.id && serie == 1 {
             let mut z = Decoder::new().map_err(|e| e.to_string())?;
             z.set_parameter(DParameter::WindowLogMax(self.storlek.fonster)).map_err(|e| e.to_string())?;
-            *self = Mottagare { id, zstd: Some(z), forrad: (0..self.storlek.platser).map(|_| None).collect(), ..Mottagare::ny(self.storlek) };
+            *self = Mottagare {
+                id,
+                zstd: Some(z),
+                forrad: (0..self.storlek.platser).map(|_| None).collect(),
+                ..Mottagare::ny(self.storlek)
+            };
         }
         if id != self.id || serie != self.serie + 1 {
             return Err(format!("väntade nummer {}, fick {serie}", self.serie + 1));
@@ -249,7 +287,13 @@ impl Mottagare {
         if karta.len() != self.bild.antal() {
             return Err("fel antal rutor".into());
         }
-        self.film = film.chunks_exact(2).map(|f| { let (a, b) = (f[0].to_le_bytes(), f[1].to_le_bytes()); [a[0], a[1], b[0], b[1]] }).collect();
+        self.film = film
+            .chunks_exact(2)
+            .map(|f| {
+                let (a, b) = (f[0].to_le_bytes(), f[1].to_le_bytes());
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect();
         if !self.film.iter().all(|y| yta_ryms(*y, HELA)) {
             return Err("orimlig filmyta".into());
         }
@@ -257,7 +301,8 @@ impl Mottagare {
         let mut andra = andra.chunks_exact(2);
         let mut rutor: Vec<(usize, Box<Bitar>, Option<Option<&[u8]>>)> = Vec::new();
         let mut tva: Bitar = [0; RUTA * RUTA];
-        let fel = packa_upp_foto(foto, nya.chunks_exact(3).filter(|n| n[1] == TOM && n[2] & FOTO != 0).count())?;
+        let fel =
+            packa_upp_foto(foto, nya.chunks_exact(3).filter(|n| n[1] == TOM && n[2] & FOTO != 0).count())?;
         let mut fel = fel.into_iter();
         for n in nya.chunks_exact(3) {
             let mut bit = Box::new([SVART; RUTA * RUTA]);
@@ -379,7 +424,11 @@ mod prov {
             let l = Lagrad::ny(&bit);
             l.las(&mut ut);
             assert!(ut == bit, "lagring, {farger} färger");
-            let tog = match &l { Lagrad::Fa(f, b) => f.len() * 4 + b.len(), Lagrad::Nagra(f, b) => f.len() * 4 + b.len(), Lagrad::Alla(b) => b.len() };
+            let tog = match &l {
+                Lagrad::Fa(f, b) => f.len() * 4 + b.len(),
+                Lagrad::Nagra(f, b) => f.len() * 4 + b.len(),
+                Lagrad::Alla(b) => b.len(),
+            };
             assert_eq!(vikt(&bit), tog + 64);
         }
     }

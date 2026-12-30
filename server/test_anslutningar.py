@@ -2,13 +2,10 @@
 
 Kör en kopia av appen i en tillfällig katalog mot en egen liten SSH-server.
 """
-import importlib.util
 import json
 import os
-import shutil
 import socket
 import stat
-import sys
 import tempfile
 import threading
 import unittest
@@ -16,7 +13,7 @@ from pathlib import Path
 
 import paramiko
 
-HAR = Path(__file__).parent
+import test_stod
 
 
 class SshServer:
@@ -48,23 +45,14 @@ class AnslutningsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         rot = Path(self.tmp.name)
-        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
-            shutil.copy(HAR / f, rot / f)
-        shutil.copytree(HAR / "templates", rot / "templates")
-        os.environ["TUNNELO_KNOWN_HOSTS"] = str(rot / "known_hosts")
-        os.environ["TUNNELO_SKARM_SOCKET"] = str(rot / "ingen.sock")
-        os.environ["TUNNELO_OSAKER_KAKA"] = "1"
-        spec = importlib.util.spec_from_file_location("webapp_ansl", rot / "webapp.py")
-        self.w = importlib.util.module_from_spec(spec)
-        sys.modules["webapp_ansl"] = self.w
-        spec.loader.exec_module(self.w)
+        test_stod.kopiera(rot)
+        self.w = test_stod.ladda(rot, TUNNELO_SKARM_SOCKET=str(rot / "ingen.sock"))
         self.w.spara_anvandare({"a@x.se": {"epost": "a@x.se", "admin": True},
                                 "b@x.se": {"epost": "b@x.se", "admin": False}})
         self.ssh = SshServer()
 
     def tearDown(self):
         self.ssh.s.close()
-        os.environ.pop("TUNNELO_KNOWN_HOSTS")
         self.tmp.cleanup()
 
     def klient(self, epost="a@x.se"):
@@ -139,7 +127,7 @@ class AnslutningsTests(unittest.TestCase):
         self.assertFalse(l["u@127.0.0.2:skräp"]["svarar"])
         self.assertFalse(l["skrivbord"]["svarar"])
         self.nyckel(c, godkann=self.nyckel(c).json["avtryck"])
-        self.w._rakna_oppen(("a@x.se", i), 1)
+        self.w.rakna_oppen(("a@x.se", i), 1)
         l = c.get("/anslutningar/lage").json["lage"]
         self.assertEqual((l[i]["kand"], l[i]["oppna"]), (True, 1))
         # Andra ser varken mina anslutningar eller skrivbordet.

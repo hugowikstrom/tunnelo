@@ -16,8 +16,15 @@ async fn starta() -> (String, std::path::PathBuf) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = l.local_addr().unwrap();
     let fil = std::env::temp_dir().join(format!("rela-prov-{}-{}", std::process::id(), a.port()));
-    let r = Rela::ny(Installning { nyckel: NYCKEL.into(), register: fil.clone(), ursprung: Some("https://t.se".into()) }).unwrap();
-    tokio::spawn(async move { axum::serve(l, vagar(r).into_make_service_with_connect_info::<SocketAddr>()).await });
+    let r = Rela::ny(Installning {
+        nyckel: NYCKEL.into(),
+        register: fil.clone(),
+        ursprung: Some("https://t.se".into()),
+    })
+    .unwrap();
+    tokio::spawn(async move {
+        axum::serve(l, vagar(r).into_make_service_with_connect_info::<SocketAddr>()).await
+    });
     (a.to_string(), fil)
 }
 
@@ -45,7 +52,14 @@ async fn text(w: &mut Ws) -> Value {
 async fn http(a: &str, metod: &str, vag: &str, rubrik: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = tokio::net::TcpStream::connect(a).await.unwrap();
-    s.write_all(format!("{metod} {vag} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: 0\r\n{rubrik}\r\n").as_bytes()).await.unwrap();
+    s.write_all(
+        format!(
+            "{metod} {vag} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: 0\r\n{rubrik}\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
     let mut ut = String::new();
     s.read_to_string(&mut ut).await.unwrap();
     ut
@@ -71,7 +85,10 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     assert_eq!(id.len(), 9);
     assert_ne!(vard(&a, &k2, &k2).await.1["id"], id.as_str());
 
-    let klient = |b: String| { let a = a.clone(); async move { connect_async(format!("ws://{a}/rela/klient?biljett={b}")).await } };
+    let klient = |b: String| {
+        let a = a.clone();
+        async move { connect_async(format!("ws://{a}/rela/klient?biljett={b}")).await }
+    };
     let b = biljett(&id, "1", 60);
     let (mut c, _) = klient(b.clone()).await.unwrap();
     let m = text(&mut v).await;
@@ -95,9 +112,16 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     assert!(klient(biljett(&id, "2", -1)).await.is_err(), "utgången");
     assert!(klient(biljett(&id, "3", 9999)).await.is_err(), "för långt fram");
     let falsk = biljett(&id, "4", 60);
-    assert!(klient(format!("{}x.{}", &falsk[..5], falsk.split_once('.').unwrap().1)).await.is_err(), "ändrad");
+    assert!(
+        klient(format!("{}x.{}", &falsk[..5], falsk.split_once('.').unwrap().1)).await.is_err(),
+        "ändrad"
+    );
     assert!(las_biljett(&biljett(&id, "5", 60), &[8; 32], 0).is_none(), "annan nyckel");
-    let mut q = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("ws://{a}/rela/klient?biljett={}", biljett(&id, "6", 60))).unwrap();
+    let mut q = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!(
+        "ws://{a}/rela/klient?biljett={}",
+        biljett(&id, "6", 60)
+    ))
+    .unwrap();
     q.headers_mut().insert("origin", "https://ond.se".parse().unwrap());
     assert!(connect_async(q).await.is_err(), "fel ursprung");
 
@@ -121,7 +145,10 @@ async fn hela_vagen_och_det_som_ska_nekas() {
         let (d, _) = connect_async(format!("ws://{a}/rela/data/{t}")).await.unwrap();
         (c, d, t)
     }
-    let lage = |epost: &'static str, h: String| { let (a, id) = (a.clone(), id.clone()); async move { http(&a, "GET", &format!("/intern/lage?id={id},111111111&epost={epost}"), &h).await } };
+    let lage = |epost: &'static str, h: String| {
+        let (a, id) = (a.clone(), id.clone());
+        async move { http(&a, "GET", &format!("/intern/lage?id={id},111111111&epost={epost}"), &h).await }
+    };
     let ratt = format!("x-tunnelo-rela: {}\r\n", tunnelo_rela::internt(NYCKEL));
     assert!(lage("a@b", ratt.clone()).await.ends_with("{}"), "aldrig insläppt: inget svar om datorn");
     let (mut c1, _d1, t1) = anslut(&a, &mut v2, biljett(&id, "p1", 60)).await;
@@ -132,7 +159,9 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     assert!(lage("a@b", String::new()).await.starts_with("HTTP/1.1 403"));
     let mut framlingar = vec![];
     for n in 0..3 {
-        framlingar.push(anslut(&a, &mut v2, biljett_for(&id, &format!("f{n}"), 60, &format!("f{}@x", n / 2))).await);
+        framlingar.push(
+            anslut(&a, &mut v2, biljett_for(&id, &format!("f{n}"), 60, &format!("f{}@x", n / 2))).await,
+        );
     }
     let (mut c3, _) = klient(biljett_for(&id, "f9", 60, "c@d")).await.unwrap();
     assert_eq!(text(&mut c3).await, json!({"stangd": "upptagen"}));
@@ -145,9 +174,14 @@ async fn hela_vagen_och_det_som_ska_nekas() {
     let _ = d4.send(Message::binary(vec![0; 70_000])).await;
     assert!(!matches!(c4.next().await, Some(Ok(Message::Binary(_)))));
     let sen = biljett(&id, "p4", 60);
-    assert!(http(&a, "POST", "/intern/stang?epost=a@b", "origin: https://ond.se\r\n").await.starts_with("HTTP/1.1 403"));
+    assert!(http(&a, "POST", "/intern/stang?epost=a@b", "origin: https://ond.se\r\n")
+        .await
+        .starts_with("HTTP/1.1 403"));
     assert!(http(&a, "POST", "/intern/stang?epost=a@b", &ratt).await.starts_with("HTTP/1.1 204"));
-    assert!(!matches!(tokio::time::timeout(std::time::Duration::from_secs(3), c1.next()).await.unwrap(), Some(Ok(Message::Binary(_)))));
+    assert!(!matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), c1.next()).await.unwrap(),
+        Some(Ok(Message::Binary(_)))
+    ));
     let (mut c6, _) = klient(sen).await.unwrap();
     assert_eq!(text(&mut c6).await, json!({"stangd": "nekad"}), "biljett från före borttagningen");
     let (f1, f2, _) = &mut framlingar[0];
@@ -169,7 +203,12 @@ async fn ett_konto_kan_inte_stanga_relat_for_andra() {
     // Påhittade id:n ger inga poster i tabellen, bara kontots egen spärr.
     let mut nekade = 0;
     for n in 0..60 {
-        nekade += connect_async(format!("ws://{a}/rela/klient?biljett={}", biljett(&(100_000_000 + n).to_string(), &n.to_string(), 60))).await.is_err() as u32;
+        nekade += connect_async(format!(
+            "ws://{a}/rela/klient?biljett={}",
+            biljett(&(100_000_000 + n).to_string(), &n.to_string(), 60)
+        ))
+        .await
+        .is_err() as u32;
     }
     assert_eq!(nekade, 30);
     let k = SigningKey::from_bytes(&[3; 32]);
@@ -187,7 +226,12 @@ async fn ett_konto_far_sex_kopplingar_totalt() {
     }
     for (n, (v, s)) in vardar.iter_mut().enumerate() {
         for m in 0..2 {
-            let (mut c, _) = connect_async(format!("ws://{a}/rela/klient?biljett={}", biljett(s["id"].as_str().unwrap(), &format!("{n}-{m}"), 60))).await.unwrap();
+            let (mut c, _) = connect_async(format!(
+                "ws://{a}/rela/klient?biljett={}",
+                biljett(s["id"].as_str().unwrap(), &format!("{n}-{m}"), 60)
+            ))
+            .await
+            .unwrap();
             tokio::select! {
                 _ = text(v) => inne.push(c),
                 s = text(&mut c) => { assert_eq!(s["stangd"], "upptagen"); nekade += 1; }

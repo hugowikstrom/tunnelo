@@ -23,16 +23,28 @@ impl Fangst for Fanga {
         Ok(if wayland() { Fanga::Wayland(wayland::Fanga::ny()?) } else { Fanga::X11(x11::Fanga::ny()?) })
     }
     fn matt(&self) -> (usize, usize) {
-        match self { Fanga::X11(f) => f.matt(), Fanga::Wayland(f) => f.matt() }
+        match self {
+            Fanga::X11(f) => f.matt(),
+            Fanga::Wayland(f) => f.matt(),
+        }
     }
     fn andrad(&mut self) -> Result<bool, Fel> {
-        match self { Fanga::X11(f) => f.andrad(), Fanga::Wayland(f) => f.andrad() }
+        match self {
+            Fanga::X11(f) => f.andrad(),
+            Fanga::Wayland(f) => f.andrad(),
+        }
     }
     fn hamta(&mut self) -> Result<(&[u8], usize), Fel> {
-        match self { Fanga::X11(f) => f.hamta(), Fanga::Wayland(f) => f.hamta() }
+        match self {
+            Fanga::X11(f) => f.hamta(),
+            Fanga::Wayland(f) => f.hamta(),
+        }
     }
     fn pekare(&mut self) -> Option<Pekarform> {
-        match self { Fanga::X11(f) => f.pekare(), Fanga::Wayland(f) => f.pekare() }
+        match self {
+            Fanga::X11(f) => f.pekare(),
+            Fanga::Wayland(f) => f.pekare(),
+        }
     }
 }
 

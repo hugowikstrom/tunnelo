@@ -28,8 +28,31 @@ pub enum Svagt {
 }
 
 const VANLIGA: &[&str] = &[
-    "password", "passw0rd", "losenord", "lösenord", "qwerty", "qwertz", "asdf", "letmein", "welcome", "valkommen", "välkommen", "admin",
-    "tunnelo", "iloveyou", "monkey", "dragon", "sommar", "vinter", "summer", "winter", "hemligt", "secret", "changeme", "abc123", "abcdef",
+    "password",
+    "passw0rd",
+    "losenord",
+    "lösenord",
+    "qwerty",
+    "qwertz",
+    "asdf",
+    "letmein",
+    "welcome",
+    "valkommen",
+    "välkommen",
+    "admin",
+    "tunnelo",
+    "iloveyou",
+    "monkey",
+    "dragon",
+    "sommar",
+    "vinter",
+    "summer",
+    "winter",
+    "hemligt",
+    "secret",
+    "changeme",
+    "abc123",
+    "abcdef",
 ];
 
 /// Duger ett lösenord som användaren hittat på själv?

@@ -156,7 +156,7 @@ pub fn internt(nyckel: &[u8]) -> String {
     B64.encode(sigill(nyckel, b"intern"))
 }
 
-/// `base64(json).base64(hmac)`, som webapp.py gör dem.
+/// `base64(json).base64(hmac)`, som `rela_biljett()` i server/fjarr.py gör dem.
 pub fn las_biljett(b: &str, nyckel: &[u8], nu: u64) -> Option<Biljett> {
     let (data, sigill) = b.split_once('.')?;
     let mut m = Hmac::<sha2::Sha256>::new_from_slice(nyckel).ok()?;
@@ -176,7 +176,14 @@ impl Rela {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(e),
         };
-        Ok(Arc::new(Rela { inst, inre: Mutex::new(Inre { idn: register.values().map(|d| d.id.clone()).collect(), register, ..Inre::default() }) }))
+        Ok(Arc::new(Rela {
+            inst,
+            inre: Mutex::new(Inre {
+                idn: register.values().map(|d| d.id.clone()).collect(),
+                register,
+                ..Inre::default()
+            }),
+        }))
     }
 
     /// Högst `antal` per `tid` och nyckel.
@@ -224,7 +231,11 @@ impl Rela {
         });
         if register.len() >= MAX_REGISTRERADE {
             // Den oanvända som varit borta längst får ge plats.
-            let aldst = register.iter().filter(|(_, d)| !d.anvand && d.sedd + BORTA < nu() && !vardar.contains_key(&d.id)).min_by_key(|(_, d)| d.sedd).map(|(k, _)| k.clone());
+            let aldst = register
+                .iter()
+                .filter(|(_, d)| !d.anvand && d.sedd + BORTA < nu() && !vardar.contains_key(&d.id))
+                .min_by_key(|(_, d)| d.sedd)
+                .map(|(k, _)| k.clone());
             let d = aldst.and_then(|k| register.remove(&k)).ok_or("registret är fullt")?;
             idn.remove(&d.id);
         }
@@ -275,7 +286,8 @@ impl Rela {
         if !i.vardar.contains_key(id) {
             let anvand = i.register.values().any(|d| d.id == id && d.anvand);
             let tak = if anvand { MAX_VARDAR } else { MAX_VARDAR - RESERV };
-            if i.vardar.len() >= tak || i.vardar.values().filter(|v| v.ip == ip).count() >= MAX_VARDAR_PER_IP {
+            if i.vardar.len() >= tak || i.vardar.values().filter(|v| v.ip == ip).count() >= MAX_VARDAR_PER_IP
+            {
                 return None;
             }
         }
@@ -289,7 +301,11 @@ impl Rela {
 /// Bakom Caddy står avsändaren i rubriken, och Caddy skriver över en påhittad.
 /// Ett hushåll med IPv6 har ett helt nät: räkna det som en adress.
 fn avsandare(h: &HeaderMap, a: SocketAddr) -> String {
-    let ip = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()?.trim().parse().ok()).unwrap_or(a.ip());
+    let ip = h
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next()?.trim().parse().ok())
+        .unwrap_or(a.ip());
     match ip.to_canonical() {
         IpAddr::V6(v) => format!("{:x?}", &v.segments()[..4]),
         v => v.to_string(),
@@ -316,7 +332,12 @@ fn villkor(ws: WebSocketUpgrade, max: usize) -> WebSocketUpgrade {
 
 // --- Värden ----------------------------------------------------------------
 
-async fn vard(State(r): State<Rel>, ConnectInfo(a): ConnectInfo<SocketAddr>, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
+async fn vard(
+    State(r): State<Rel>,
+    ConnectInfo(a): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     let ip = avsandare(&h, a);
     if !r.far(format!("vard {ip}"), 60, MINUT) {
         return nej(StatusCode::TOO_MANY_REQUESTS, "för ofta");
@@ -359,7 +380,9 @@ async fn styrkanal(r: Rel, mut s: WebSocket, ip: String) -> Result<(), axum::Err
         Err(e) => return stang(&mut s, e).await,
     };
     let (till, mut ko) = mpsc::channel(8);
-    let Some(nr) = r.ny_vard(&id, &ip, till) else { return stang(&mut s, "för många datorer just nu").await };
+    let Some(nr) = r.ny_vard(&id, &ip, till) else {
+        return stang(&mut s, "för många datorer just nu").await;
+    };
     let ut = tjana(&r, &mut s, &id, &mut ko).await;
     let mut i = r.inre.lock().unwrap();
     if i.vardar.get(&id).is_some_and(|v| v.nr == nr) {
@@ -377,7 +400,12 @@ struct Inslappt {
     klar: String,
 }
 
-async fn tjana(r: &Rela, s: &mut WebSocket, id: &str, ko: &mut mpsc::Receiver<String>) -> Result<(), axum::Error> {
+async fn tjana(
+    r: &Rela,
+    s: &mut WebSocket,
+    id: &str,
+    ko: &mut mpsc::Receiver<String>,
+) -> Result<(), axum::Error> {
     skicka(s, Message::text(serde_json::json!({"id": id}).to_string())).await?;
     let mut puls = tokio::time::interval(PULS);
     let mut hord = Instant::now();
@@ -415,7 +443,9 @@ async fn stang(s: &mut WebSocket, varfor: &'static str) -> Result<(), axum::Erro
 
 /// Värden ringer upp för en viss klient. Token är hemlig och gäller en gång.
 async fn data(State(r): State<Rel>, Path(token): Path<String>, ws: WebSocketUpgrade) -> Response {
-    let Some(v) = r.inre.lock().unwrap().vantar.remove(&token) else { return nej(StatusCode::NOT_FOUND, "ingen väntar") };
+    let Some(v) = r.inre.lock().unwrap().vantar.remove(&token) else {
+        return nej(StatusCode::NOT_FOUND, "ingen väntar");
+    };
     villkor(ws, MAX_RAM).on_upgrade(move |s| async move {
         let _ = v.plats.send(s);
     })
@@ -428,7 +458,12 @@ struct Fraga {
     biljett: String,
 }
 
-async fn klient(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Fraga>, ws: WebSocketUpgrade) -> Response {
+async fn klient(
+    State(r): State<Rel>,
+    h: HeaderMap,
+    Query(f): Query<Fraga>,
+    ws: WebSocketUpgrade,
+) -> Response {
     // Webbläsare skickar alltid med ursprunget. Program behöver inte, de har
     // ändå fått sin biljett av en inloggad användare.
     if let (Some(u), Some(vi)) = (h.get("origin"), &r.inst.ursprung) {
@@ -437,7 +472,9 @@ async fn klient(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Fraga>, ws: 
         }
     }
     let nu = nu();
-    let Some(b) = las_biljett(&f.biljett, &r.inst.nyckel, nu) else { return nej(StatusCode::FORBIDDEN, "ogiltig biljett") };
+    let Some(b) = las_biljett(&f.biljett, &r.inst.nyckel, nu) else {
+        return nej(StatusCode::FORBIDDEN, "ogiltig biljett");
+    };
     {
         let mut i = r.inre.lock().unwrap();
         i.forbrukade.retain(|_, ut| *ut > nu);
@@ -477,8 +514,11 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
         let okanda = i.kopplingar.values().filter(|k| k.id == b.id && !k.kand).count();
         let marke = r.marke(&b.id, &b.epost);
         let kand = i.register.values().any(|d| d.id == b.id && d.kanda.contains(&marke));
-        let fullt = i.kopplingar.len() >= MAX_KOPPLINGAR || kontots >= MAX_PER_KONTO || hos >= MAX_PER_VARD
-            || mina >= MAX_PER_VARD_OCH_KONTO || (!kand && okanda >= MAX_OKANDA);
+        let fullt = i.kopplingar.len() >= MAX_KOPPLINGAR
+            || kontots >= MAX_PER_KONTO
+            || hos >= MAX_PER_VARD
+            || mina >= MAX_PER_VARD_OCH_KONTO
+            || (!kand && okanda >= MAX_OKANDA);
         match i.vardar.get(&b.id).map(|v| v.till.clone()) {
             _ if i.stangda.get(&b.epost).is_some_and(|t| b.ut <= *t) => Err("nekad"),
             None => Err("offline"),
@@ -486,7 +526,16 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
             Some(t) => {
                 i.nr += 1;
                 let nr = i.nr;
-                i.kopplingar.insert(nr, Koppling { id: b.id.clone(), epost: b.epost.clone(), token: hemlig.clone(), kand, stang: stangd.clone() });
+                i.kopplingar.insert(
+                    nr,
+                    Koppling {
+                        id: b.id.clone(),
+                        epost: b.epost.clone(),
+                        token: hemlig.clone(),
+                        kand,
+                        stang: stangd.clone(),
+                    },
+                );
                 i.vantar.insert(hemlig.clone(), Vantar { plats });
                 Ok((t, nr))
             }
@@ -520,10 +569,17 @@ async fn koppla(r: Rel, b: Biljett, mut s: WebSocket) {
 /// minnet.
 async fn ihop(a: WebSocket, b: WebSocket) {
     let ((mut au, mut ai), (mut bu, mut bi)) = (a.split(), b.split());
-    async fn pump(fran: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin), till: &mut (impl SinkExt<Message, Error = axum::Error> + Unpin)) {
+    async fn pump(
+        fran: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin),
+        till: &mut (impl SinkExt<Message, Error = axum::Error> + Unpin),
+    ) {
         while let Ok(Some(Ok(m))) = timeout(Duration::from_secs(180), fran.next()).await {
             match m {
-                Message::Binary(_) => if !matches!(timeout(SANDNING, till.send(m)).await, Ok(Ok(()))) { return },
+                Message::Binary(_) => {
+                    if !matches!(timeout(SANDNING, till.send(m)).await, Ok(Ok(()))) {
+                        return;
+                    }
+                }
                 Message::Close(_) => return,
                 // Pulsen svarar axum på själv, och text hör inte hemma här.
                 _ => {}
@@ -537,7 +593,8 @@ async fn ihop(a: WebSocket, b: WebSocket) {
     let _ = timeout(Duration::from_secs(2), async {
         let _ = au.send(Message::Close(None)).await;
         let _ = bu.send(Message::Close(None)).await;
-    }).await;
+    })
+    .await;
 }
 
 // --- Åt Tunnelo ------------------------------------------------------------
@@ -561,8 +618,12 @@ async fn lage(State(r): State<Rel>, h: HeaderMap, Query(f): Query<Idn>) -> Respo
     }
     let i = r.inre.lock().unwrap();
     let fragade: HashSet<&str> = f.id.split(',').take(200).collect();
-    let mina = i.register.values().filter(|d| fragade.contains(d.id.as_str()) && d.kanda.contains(&r.marke(&d.id, &f.epost)));
-    Json(mina.map(|d| (d.id.clone(), i.vardar.contains_key(&d.id))).collect::<HashMap<_, _>>()).into_response()
+    let mina = i
+        .register
+        .values()
+        .filter(|d| fragade.contains(d.id.as_str()) && d.kanda.contains(&r.marke(&d.id, &f.epost)));
+    Json(mina.map(|d| (d.id.clone(), i.vardar.contains_key(&d.id))).collect::<HashMap<_, _>>())
+        .into_response()
 }
 
 #[derive(Deserialize)]

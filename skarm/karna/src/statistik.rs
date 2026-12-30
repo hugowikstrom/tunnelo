@@ -33,7 +33,8 @@ pub enum Tid {
     /// Den del av `Rakna` som är komprimering.
     Packa,
 }
-const NAMN: [&str; 12] = ["nat", "avkoda", "mala", "svar", "kod", "rakna", "video", "rutor", "program", "vanta", "las", "packa"];
+const NAMN: [&str; 12] =
+    ["nat", "avkoda", "mala", "svar", "kod", "rakna", "video", "rutor", "program", "vanta", "las", "packa"];
 
 /// Tider i fack som växer med en fjärdedels oktav från 0,25 ms. Då går sekunder
 /// att slå ihop till timmar och ändå ge rätt median, på tio procent när.
@@ -79,8 +80,24 @@ pub struct Sekund {
 impl Default for Sekund {
     fn default() -> Self {
         Sekund {
-            fangade: 0, hoppade: 0, nya: 0, ra: 0, video: 0, video_byte: 0, nycklar: 0, rutmedd: 0, rut_byte: 0, rut_upp: 0,
-            rutor: [0; 5], glomda: 0, foto: [0; 2], film: 0, behov: [0; 6], fel: [0; 3], visas: 0, tider: [Hist([0; FACK]); 12],
+            fangade: 0,
+            hoppade: 0,
+            nya: 0,
+            ra: 0,
+            video: 0,
+            video_byte: 0,
+            nycklar: 0,
+            rutmedd: 0,
+            rut_byte: 0,
+            rut_upp: 0,
+            rutor: [0; 5],
+            glomda: 0,
+            foto: [0; 2],
+            film: 0,
+            behov: [0; 6],
+            fel: [0; 3],
+            visas: 0,
+            tider: [Hist([0; FACK]); 12],
         }
     }
 }
@@ -146,7 +163,9 @@ impl Sekund {
 }
 
 fn katalog() -> Option<PathBuf> {
-    let bas = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    let bas = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
     Some(bas.join("tunnelo-skarm"))
 }
 
@@ -172,14 +191,21 @@ impl Logg {
             std::fs::create_dir_all(&self.kat)?;
             for f in std::fs::read_dir(&self.kat)?.flatten() {
                 let namn = f.file_name();
-                let d = namn.to_str().and_then(|n| n.strip_prefix("dygn-")?.strip_suffix(".jsonl")?.parse::<u64>().ok());
+                let d = namn
+                    .to_str()
+                    .and_then(|n| n.strip_prefix("dygn-")?.strip_suffix(".jsonl")?.parse::<u64>().ok());
                 if d.is_some_and(|d| d + SPARAS < self.dygn) {
                     std::fs::remove_file(f.path())?;
                 }
             }
         }
         let bana = self.kat.join(format!("dygn-{}.jsonl", self.dygn));
-        std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(bana)?.write_all(s.rad(nu, l).as_bytes())
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(bana)?
+            .write_all(s.rad(nu, l).as_bytes())
     }
 }
 

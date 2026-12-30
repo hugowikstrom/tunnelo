@@ -19,22 +19,45 @@ pub const MAX_FRAN_KLIENT: usize = 1024 * 1024 + 64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum TillKlient {
     /// Ny ström: kommande bilder har den här storleken och börjar med nyckelbild.
-    Strom { bredd: u16, hojd: u16 },
+    Strom {
+        bredd: u16,
+        hojd: u16,
+    },
     /// Video av hela skärmen. Bara rutorna som kartan anger som film ska visas.
-    Bild { nyckel: bool, nr: u32, data: Vec<u8> },
+    Bild {
+        nyckel: bool,
+        nr: u32,
+        data: Vec<u8>,
+    },
     /// Förlustfri bild av skärmen, utom rutor med film, se `rutor`. `id` är
     /// minnet och `serie` räknar meddelandena i det från 1.
-    Rutor { id: u32, serie: u32, bredd: u16, hojd: u16, langd: u32, foto: Vec<u8>, data: Vec<u8> },
+    Rutor {
+        id: u32,
+        serie: u32,
+        bredd: u16,
+        hojd: u16,
+        langd: u32,
+        foto: Vec<u8>,
+        data: Vec<u8>,
+    },
     Ljud(Vec<u8>),
     Urklipp(String),
     Pong(u32),
     /// Avsluta och återanslut inte av sig självt.
     Hejda(String),
     /// Muspekarens form och träffpunkt i bildpunkter. Tom PNG: pekaren är gömd.
-    Pekare { x: u16, y: u16, png: Vec<u8> },
+    Pekare {
+        x: u16,
+        y: u16,
+        png: Vec<u8>,
+    },
     /// Så här ska hela bilden se ut efter meddelande `serie`, se `rutor::summa`.
     /// Klienten jämför med det den faktiskt visar.
-    Facit { id: u32, serie: u32, summa: u64 },
+    Facit {
+        id: u32,
+        serie: u32,
+        summa: u64,
+    },
     /// Så många färger visas nu: 0 alla, 1 några tusen, 2 256, 3 bara grått.
     Farger(u8),
 }
@@ -62,15 +85,38 @@ impl Val {
 pub enum FranKlient {
     /// `minne` är rutminnet klienten har kvar sedan ett avbrott: (id, serie).
     /// `stort`: webbläsaren har råd med `rutor::STORT`.
-    Start { version: u8, bredd: u16, hojd: u16, skala100: u16, minne: (u32, u32), stort: bool },
-    Storlek { bredd: u16, hojd: u16, skala100: u16 },
+    Start {
+        version: u8,
+        bredd: u16,
+        hojd: u16,
+        skala100: u16,
+        minne: (u32, u32),
+        stort: bool,
+    },
+    Storlek {
+        bredd: u16,
+        hojd: u16,
+        skala100: u16,
+    },
     /// Bildens nummer, och millisekunderna webbläsaren själv behövde. De säger
     /// inget om linan.
     Kvitto(u32, u16),
-    Tangent { kod: u16, ner: bool },
-    Mus { x: u16, y: u16 },
-    Knapp { knapp: u8, ner: bool },
-    Rulla { dx: f32, dy: f32 },
+    Tangent {
+        kod: u16,
+        ner: bool,
+    },
+    Mus {
+        x: u16,
+        y: u16,
+    },
+    Knapp {
+        knapp: u8,
+        ner: bool,
+    },
+    Rulla {
+        dx: f32,
+        dy: f32,
+    },
     SlappAllt,
     Text(String),
     Urklipp(String),
@@ -170,10 +216,19 @@ impl TillKlient {
         match self {
             Strom { bredd, hojd } => med(1, &[&bredd.to_le_bytes(), &hojd.to_le_bytes()]),
             Bild { nyckel, nr, data } => med(2, &[&[*nyckel as u8], &nr.to_le_bytes(), data]),
-            Rutor { id, serie, bredd, hojd, langd, foto, data } => med(3, &[
-                &id.to_le_bytes(), &serie.to_le_bytes(), &bredd.to_le_bytes(), &hojd.to_le_bytes(),
-                &langd.to_le_bytes(), &(foto.len() as u32).to_le_bytes(), foto, data,
-            ]),
+            Rutor { id, serie, bredd, hojd, langd, foto, data } => med(
+                3,
+                &[
+                    &id.to_le_bytes(),
+                    &serie.to_le_bytes(),
+                    &bredd.to_le_bytes(),
+                    &hojd.to_le_bytes(),
+                    &langd.to_le_bytes(),
+                    &(foto.len() as u32).to_le_bytes(),
+                    foto,
+                    data,
+                ],
+            ),
             Ljud(d) => med(4, &[d]),
             Urklipp(t) => med(5, &[t.as_bytes()]),
             Pong(t) => med(6, &[&t.to_le_bytes()]),
@@ -192,8 +247,16 @@ impl TillKlient {
             1 => Strom { bredd: l.u16()?, hojd: l.u16()? },
             2 => Bild { nyckel: l.bool()?, nr: l.u32()?, data: l.rest() },
             3 => Rutor {
-                id: l.u32()?, serie: l.u32()?, bredd: l.u16()?, hojd: l.u16()?, langd: l.u32()?,
-                foto: { let n = l.u32()? as usize; l.ta(n)?.to_vec() }, data: l.rest(),
+                id: l.u32()?,
+                serie: l.u32()?,
+                bredd: l.u16()?,
+                hojd: l.u16()?,
+                langd: l.u32()?,
+                foto: {
+                    let n = l.u32()? as usize;
+                    l.ta(n)?.to_vec()
+                },
+                data: l.rest(),
             },
             4 => Ljud(l.rest()),
             5 => Urklipp(l.text()?),
@@ -214,8 +277,13 @@ impl FranKlient {
             Start { version, bredd, hojd, skala100, minne, stort } => med(
                 1,
                 &[
-                    &[*version], &bredd.to_le_bytes(), &hojd.to_le_bytes(), &skala100.to_le_bytes(),
-                    &minne.0.to_le_bytes(), &minne.1.to_le_bytes(), &[*stort as u8],
+                    &[*version],
+                    &bredd.to_le_bytes(),
+                    &hojd.to_le_bytes(),
+                    &skala100.to_le_bytes(),
+                    &minne.0.to_le_bytes(),
+                    &minne.1.to_le_bytes(),
+                    &[*stort as u8],
                 ],
             ),
             Storlek { bredd, hojd, skala100 } => {
@@ -249,8 +317,12 @@ impl FranKlient {
         Some(match l.u8()? {
             1 => Start {
                 // Äldre klienter saknar minnet. De ska få besked, inte ett fel.
-                version: l.u8()?, bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()?,
-                minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)), stort: l.bool().unwrap_or(false),
+                version: l.u8()?,
+                bredd: l.u16()?,
+                hojd: l.u16()?,
+                skala100: l.u16()?,
+                minne: (l.u32().unwrap_or(0), l.u32().unwrap_or(0)),
+                stort: l.bool().unwrap_or(false),
             },
             2 => Storlek { bredd: l.u16()?, hojd: l.u16()?, skala100: l.u16()? },
             3 => Kvitto(l.u32()?, l.u16()?),

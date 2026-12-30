@@ -25,7 +25,13 @@ pub struct Kod {
 impl Kod {
     pub fn ny(nu: Instant) -> Self {
         let text = losen::ny_kod();
-        Kod { fil: Losenfil::ny(&losen::stada_kod(&text)), nr: rand::random(), text, fodd: nu, forsok: HashMap::new() }
+        Kod {
+            fil: Losenfil::ny(&losen::stada_kod(&text)),
+            nr: rand::random(),
+            text,
+            fodd: nu,
+            forsok: HashMap::new(),
+        }
     }
     pub fn galler(&self, nu: Instant) -> bool {
         nu - self.fodd < KOD_GALLER && self.forsok.values().sum::<u32>() < KOD_ALLA
@@ -119,7 +125,10 @@ mod prov {
         assert!((0..KOD_FORSOK).all(|_| k.forsok(t, "ond").is_some()));
         assert!(k.forsok(t, "ond").is_none());
         assert!(k.forsok(t, "god").is_some());
-        assert_eq!((0..200).filter(|n| k.forsok(t, &n.to_string()).is_some()).count() as u32, KOD_ALLA - KOD_FORSOK - 1);
+        assert_eq!(
+            (0..200).filter(|n| k.forsok(t, &n.to_string()).is_some()).count() as u32,
+            KOD_ALLA - KOD_FORSOK - 1
+        );
         let mut k = Kod::ny(t);
         assert!(k.forsok(t + KOD_GALLER, "god").is_none());
     }

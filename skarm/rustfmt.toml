@@ -1,0 +1,3 @@
+# Tätt men läsbart: korta uttryck får stå på en rad.
+max_width = 110
+use_small_heuristics = "Max"

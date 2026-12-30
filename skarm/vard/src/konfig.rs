@@ -46,7 +46,11 @@ fn katalog() -> Result<PathBuf, Fel> {
     #[cfg(windows)]
     return Ok(PathBuf::from(std::env::var_os("ProgramData").ok_or("ProgramData saknas")?).join("Tunnelo"));
     #[cfg(not(windows))]
-    Ok(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"))).ok_or("HOME saknas")?.join("tunnelo-vard"))
+    Ok(std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
+        .ok_or("HOME saknas")?
+        .join("tunnelo-vard"))
 }
 
 fn skriv(fil: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -94,7 +98,15 @@ impl Konfig {
             Ok(b) => Ok(Konfig { fil, ..serde_json::from_slice(&b)? }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let nyckel = B64.encode(SigningKey::generate(&mut rand::rngs::OsRng).to_bytes());
-                let k = Konfig { nyckel, losen: None, enheter: vec![], vantar: vec![], pausad: false, server: None, fil };
+                let k = Konfig {
+                    nyckel,
+                    losen: None,
+                    enheter: vec![],
+                    vantar: vec![],
+                    pausad: false,
+                    server: None,
+                    fil,
+                };
                 k.spara()?;
                 Ok(k)
             }
@@ -146,7 +158,8 @@ impl Konfig {
     }
     /// `https://tunnelo.exempel.se`, som i webbläsaren.
     pub fn satt_server(&mut self, adress: &str) -> Result<(), Fel> {
-        let a = adress.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
+        let a =
+            adress.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
         if !a.starts_with("wss://") && !a.starts_with("ws://") {
             return Err("adressen ska börja med https://".into());
         }
@@ -196,7 +209,12 @@ mod prov {
     #[test]
     fn samtidig_forsta_start_ger_en_nyckel() {
         let k = std::env::temp_dir().join(format!("vard-start-{}", std::process::id()));
-        let t: Vec<_> = (0..8).map(|_| { let k = k.clone(); std::thread::spawn(move || Konfig::ur(&k).unwrap().nyckel().unwrap().to_bytes()) }).collect();
+        let t: Vec<_> = (0..8)
+            .map(|_| {
+                let k = k.clone();
+                std::thread::spawn(move || Konfig::ur(&k).unwrap().nyckel().unwrap().to_bytes())
+            })
+            .collect();
         let n: std::collections::HashSet<_> = t.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(n.len(), 1);
         std::fs::remove_dir_all(k).unwrap();
@@ -213,7 +231,12 @@ mod prov {
         let text = std::fs::read_to_string(k.join("vard.json")).unwrap();
         assert!(!text.contains("cykel"));
         #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(k.join("vard.json")).unwrap().permissions()) & 0o777, 0o600);
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(k.join("vard.json")).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
         // Ett körande program (a) får inte återställa det som stängts av (b).
         let g = |n: &str| Godkand { nyckel: n.into(), namn: n.into(), fingeravtryck: n.into(), nar: 0 };
         a.godkann(g("gammal")).unwrap();

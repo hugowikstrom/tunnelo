@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.org/x/time/rate"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 const (

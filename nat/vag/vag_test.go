@@ -4,8 +4,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.org/x/crypto/nacl/box"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 func TestStun(t *testing.T) {

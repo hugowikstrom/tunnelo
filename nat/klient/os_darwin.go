@@ -5,8 +5,8 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.zx2c4.com/wireguard/tun"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 const startTips = ": sudo launchctl kickstart system/com.nattviken.tunnelo"

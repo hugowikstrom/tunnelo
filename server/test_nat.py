@@ -1,9 +1,5 @@
 """Portalens sidor för nätet mellan datorerna. tunnelo-nat är en attrapp."""
-import importlib.util
 import json
-import os
-import shutil
-import sys
 import tempfile
 import threading
 import unittest
@@ -11,7 +7,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-HAR = Path(__file__).parent
+import test_stod
+
 KOD = "BCDF-2345"
 
 
@@ -43,31 +40,20 @@ class NatTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         rot = Path(cls.tmp.name)
-        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
-            shutil.copy(HAR / f, rot / f)
-        shutil.copytree(HAR / "templates", rot / "templates")
+        test_stod.kopiera(rot)
         (rot / "static/nat").mkdir(parents=True)
         (rot / "static/nat/filer.json").write_text('{"version": "9", "windows": {"namn": "t.exe", "sha256": "x"}}')
         (rot / "static/nat/install.sh").write_text("#!/bin/sh\n")
         (rot / "nat.key").write_text("n" * 40)
         cls.srv = HTTPServer(("127.0.0.1", 0), Attrapp)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        sys.path.insert(0, str(rot))
-        sys.modules.pop("nat", None)
-        spec = importlib.util.spec_from_file_location("webapp_nat", rot / "webapp.py")
-        cls.w = importlib.util.module_from_spec(spec)
-        sys.modules["webapp_nat"] = cls.w
-        spec.loader.exec_module(cls.w)
-        cls.w.nat.URL = f"http://127.0.0.1:{cls.srv.server_port}"
-        cls.w.app.config["SESSION_COOKIE_SECURE"] = False
+        cls.w = test_stod.ladda(rot, TUNNELO_NAT_URL=f"http://127.0.0.1:{cls.srv.server_port}")
         cls.w.spara_anvandare({e: {"epost": e, "admin": a} for e, a in (("a@x.se", True), ("b@x.se", False), ("c@x.se", False))})
 
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
         cls.srv.server_close()
-        sys.path.remove(cls.tmp.name)
-        sys.modules.pop("nat", None)
         cls.tmp.cleanup()
 
     def setUp(self):

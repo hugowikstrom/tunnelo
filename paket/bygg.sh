@@ -55,7 +55,6 @@ Description: Tunnelo server, reach your computers from anywhere
 K
 cp paket/{postinst,prerm,postrm} "$D/DEBIAN/"; chmod 755 "$D"/DEBIAN/{postinst,prerm,postrm}
 find "$D/usr" "$D/etc" -type d -exec chmod 755 {} +; find "$L/python" "$L/portal" -type f -exec chmod 644 {} +
-(cd "$L/portal" && for m in $(sed -n "s/^import \(central\|nat\|sprak\)$/\1/p" webapp.py); do [ -f "$m.py" ]; done)
 mkdir -p "$UT"
 dpkg-deb --root-owner-group -Zxz -b "$D" "$UT/tunnelo-server_amd64.deb" >/dev/null
 install -m755 install.sh "$UT/install.sh"

@@ -21,10 +21,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/vag"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
-	"tunnelo.nattviken.com/nat/delat"
-	"tunnelo.nattviken.com/nat/vag"
 )
 
 // Version sätts när programmet byggs.

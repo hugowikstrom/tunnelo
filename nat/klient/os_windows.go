@@ -14,13 +14,13 @@ import (
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 const startTips = ": sc start Tunnelo"

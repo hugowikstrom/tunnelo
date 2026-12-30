@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/vag"
 	"golang.org/x/time/rate"
-	"tunnelo.nattviken.com/nat/delat"
-	"tunnelo.nattviken.com/nat/vag"
 )
 
 // Relae skickar vidare krypterade paket mellan datorer i samma nät. Det har

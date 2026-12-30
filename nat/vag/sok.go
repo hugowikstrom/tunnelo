@@ -7,8 +7,8 @@ import (
 	"hash/crc32"
 	"net/netip"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	"golang.org/x/crypto/nacl/box"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 // Sökpaketen går på samma uttag som WireGuard och letar en direkt väg.

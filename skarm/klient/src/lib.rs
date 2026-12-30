@@ -99,7 +99,14 @@ impl App {
         self.pa_vag.borrow_mut().clear();
         self.rutor.duken_andrad();
         self.rutor.rensa_film(self);
-        self.skicka(FranKlient::Start { version: VERSION, bredd, hojd, skala100, minne: self.rutor.lage(), stort: self.stort });
+        self.skicka(FranKlient::Start {
+            version: VERSION,
+            bredd,
+            hojd,
+            skala100,
+            minne: self.rutor.lage(),
+            stort: self.stort,
+        });
         self.beratta("ansluten", "");
     }
 
@@ -186,7 +193,8 @@ impl App {
                 self.beratta("hejdad", &t);
             }
             Some(TillKlient::Pekare { x, y, png }) => {
-                *self.pekare.borrow_mut() = Some(if png.is_empty() { Form::Gomd } else { Form::ny(x, y, &png) });
+                *self.pekare.borrow_mut() =
+                    Some(if png.is_empty() { Form::Gomd } else { Form::ny(x, y, &png) });
                 self.visa_pekare();
             }
             Some(TillKlient::Farger(f)) => self.beratta("farger", &f.to_string()),
@@ -196,7 +204,11 @@ impl App {
 
     /// Avkodaren tål inte luckor. Kvittera ändå, annars stannar flödet.
     fn borja_om(&self, nr: u32) {
-        self.avkodare.replace(None).map(|a| if a.state() != CodecState::Closed { let _ = a.close(); });
+        self.avkodare.replace(None).map(|a| {
+            if a.state() != CodecState::Closed {
+                let _ = a.close();
+            }
+        });
         self.vantar_nyckel.set(true);
         self.skicka(FranKlient::Kvitto(nr, 0));
         self.skicka(FranKlient::NyckelbildTack);
@@ -280,7 +292,8 @@ impl App {
 
     fn rita(&self, f: &VideoFrame) {
         let nr = f.timestamp() as u32;
-        let synlig = (f.display_width(), f.display_height()) == (self.canvas.width(), self.canvas.height()) && self.rutor.rita_film(&self.film_ctx, f);
+        let synlig = (f.display_width(), f.display_height()) == (self.canvas.width(), self.canvas.height())
+            && self.rutor.rita_film(&self.film_ctx, f);
         let borjan = self.pa_vag.borrow().iter().rev().find(|p| p.0 == nr).map(|p| p.1);
         if let Some(t) = borjan {
             self.pa_vag.borrow_mut().retain(|p| p.0.wrapping_sub(nr) as i32 > 0);
@@ -353,7 +366,10 @@ impl App {
 
     fn vid_tangent(&self, e: &KeyboardEvent, ner: bool) {
         // Menyns egna fält ska gå att skriva i.
-        let i_falt = e.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.closest("[data-egen]").ok().flatten().is_some());
+        let i_falt = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .is_some_and(|t| t.closest("[data-egen]").ok().flatten().is_some());
         if i_falt || self.ws.borrow().is_none() {
             return;
         }
@@ -376,7 +392,9 @@ impl App {
     fn punkt(&self, x: f64, y: f64) -> (u16, u16) {
         let r = self.canvas.get_bounding_client_rect();
         let (b, h) = (self.canvas.width() as f64, self.canvas.height() as f64);
-        let f = |v: f64, start: f64, langd: f64, max: f64| ((v - start) / langd.max(1.0) * max).clamp(0.0, max - 1.0) as u16;
+        let f = |v: f64, start: f64, langd: f64, max: f64| {
+            ((v - start) / langd.max(1.0) * max).clamp(0.0, max - 1.0) as u16
+        };
         (f(x, r.left(), r.width(), b), f(y, r.top(), r.height(), h))
     }
 
@@ -474,7 +492,9 @@ impl Form {
 
 /// Kodeknamnet ("avc1.64002a") står i strömmens första parameterblock.
 fn avc_namn(data: &[u8]) -> Option<String> {
-    data.windows(7).find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7).map(|w| format!("avc1.{:02x}{:02x}{:02x}", w[4], w[5], w[6]))
+    data.windows(7)
+        .find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7)
+        .map(|w| format!("avc1.{:02x}{:02x}{:02x}", w[4], w[5], w[6]))
 }
 
 fn lyssna<E: JsCast + 'static>(mal: &EventTarget, namn: &str, mut f: impl FnMut(E) + 'static) {
@@ -482,7 +502,11 @@ fn lyssna<E: JsCast + 'static>(mal: &EventTarget, namn: &str, mut f: impl FnMut(
     let o = AddEventListenerOptions::new();
     o.set_capture(true);
     o.set_passive(false);
-    let _ = mal.add_event_listener_with_callback_and_add_event_listener_options(namn, c.as_ref().unchecked_ref(), &o);
+    let _ = mal.add_event_listener_with_callback_and_add_event_listener_options(
+        namn,
+        c.as_ref().unchecked_ref(),
+        &o,
+    );
     c.forget(); // lever lika länge som sidan
 }
 
@@ -492,7 +516,12 @@ pub struct Skarm(Rc<App>);
 #[wasm_bindgen]
 impl Skarm {
     #[wasm_bindgen(constructor)]
-    pub fn new(canvas: HtmlCanvasElement, film: HtmlCanvasElement, beratta: js_sys::Function, stort: bool) -> Result<Skarm, JsValue> {
+    pub fn new(
+        canvas: HtmlCanvasElement,
+        film: HtmlCanvasElement,
+        beratta: js_sys::Function,
+        stort: bool,
+    ) -> Result<Skarm, JsValue> {
         let val = js_sys::Object::new();
         js_sys::Reflect::set(&val, &"alpha".into(), &false.into())?;
         // Utan ett uttryckligt nej flyttar Chrome duken till processorn när
@@ -500,7 +529,8 @@ impl Skarm {
         js_sys::Reflect::set(&val, &"willReadFrequently".into(), &false.into())?;
         // Inte "desynchronized": då visas duken förbi webbläsarens vanliga väg,
         // och ändringar i bara en del av den är inte säkra att synas.
-        let ctx = canvas.get_context_with_context_options("2d", &val)?.ok_or("ingen 2d-yta")?.unchecked_into();
+        let ctx =
+            canvas.get_context_with_context_options("2d", &val)?.ok_or("ingen 2d-yta")?.unchecked_into();
         let film_ctx = film.get_context("2d")?.ok_or("inget filmlager")?.unchecked_into();
         film.set_hidden(true);
         let a = Rc::new(App {
@@ -561,7 +591,9 @@ impl Skarm {
         *slinga.borrow_mut() = Some(Closure::new(move || {
             b.tom_mus();
             b.rutor.visa_halv(&b);
-            let _ = window().unwrap().request_animation_frame(s.borrow().as_ref().unwrap().as_ref().unchecked_ref());
+            let _ = window()
+                .unwrap()
+                .request_animation_frame(s.borrow().as_ref().unwrap().as_ref().unchecked_ref());
         }));
         w.request_animation_frame(slinga.borrow().as_ref().unwrap().as_ref().unchecked_ref())?;
         Ok(Skarm(a))
@@ -613,7 +645,10 @@ impl Skarm {
         });
         let a = self.0.clone();
         let stangd = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            let varfor = js_sys::Reflect::get(&e, &"reason".into()).ok().and_then(|r| r.as_string()).unwrap_or_default();
+            let varfor = js_sys::Reflect::get(&e, &"reason".into())
+                .ok()
+                .and_then(|r| r.as_string())
+                .unwrap_or_default();
             a.beratta("bruten", &varfor);
         });
         ws.set_onopen(Some(oppen.as_ref().unchecked_ref()));

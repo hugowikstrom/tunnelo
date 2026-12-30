@@ -26,14 +26,21 @@ impl Ljud {
             d.close();
         });
         let fel = Closure::<dyn FnMut(JsValue)>::new(|e: JsValue| console::warn_2(&"skarm: ljud".into(), &e));
-        let avk = AudioDecoder::new(&AudioDecoderInit::new(fel.into_js_value().unchecked_ref(), ut.into_js_value().unchecked_ref()))?;
+        let avk = AudioDecoder::new(&AudioDecoderInit::new(
+            fel.into_js_value().unchecked_ref(),
+            ut.into_js_value().unchecked_ref(),
+        ))?;
         avk.configure(&AudioDecoderConfig::new("opus", 2, 48_000))?;
         Ok(Ljud { ctx, avk, nr: Cell::new(0.0) })
     }
 
     pub fn paket(&self, d: &[u8]) {
         let t = self.nr.replace(self.nr.get() + 20_000.0);
-        let init = EncodedAudioChunkInit::new_with_u8_array(&js_sys::Uint8Array::from(d), 0, EncodedAudioChunkType::Key);
+        let init = EncodedAudioChunkInit::new_with_u8_array(
+            &js_sys::Uint8Array::from(d),
+            0,
+            EncodedAudioChunkType::Key,
+        );
         init.set_timestamp_f64(t);
         if let Ok(b) = EncodedAudioChunk::new(&init) {
             let _ = self.avk.decode(&b);

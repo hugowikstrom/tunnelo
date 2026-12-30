@@ -10,9 +10,9 @@ mod mutter;
 mod pekare;
 mod ror;
 
-use mutter::{Fel, Mutter};
 use karna::session::{self, Dator};
 use karna::strom::Strom;
+use mutter::{Fel, Mutter};
 use protokoll::{TillKlient, MAX_FRAN_KLIENT};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -116,7 +116,8 @@ impl Dator for Skrivbord {
             return;
         }
         if self.mikrofon.is_none() {
-            self.mikrofon = mik::Mik::starta(self.nod.clone()).inspect_err(|e| eprintln!("mikrofon: {e}")).ok();
+            self.mikrofon =
+                mik::Mik::starta(self.nod.clone()).inspect_err(|e| eprintln!("mikrofon: {e}")).ok();
         }
         match &mut self.mikrofon {
             Some(k) if typ == protokoll::mik::OPUS => k.opus(d),
@@ -138,7 +139,16 @@ fn betjana(mut las: UnixStream, id: u64, s: Strom, m: Mutter, nod: mik::Nod) -> 
         }
         let _ = skriv.shutdown(std::net::Shutdown::Both);
     });
-    let mut d = Skrivbord { s: s.clone(), m, nod, skala: 1.0, ansluten: false, pek: None, ljud: None, mikrofon: None };
+    let mut d = Skrivbord {
+        s: s.clone(),
+        m,
+        nod,
+        skala: 1.0,
+        ansluten: false,
+        pek: None,
+        ljud: None,
+        mikrofon: None,
+    };
     session::betjana(id, &s, &mut d, ut, || las_ram(&mut las))?;
     Ok(d.ansluten)
 }
@@ -151,7 +161,8 @@ fn main() -> Result<(), Fel> {
     std::thread::spawn(move || {
         let kor = || -> Result<(), Fel> {
             let katalog = std::env::var("XDG_RUNTIME_DIR")?;
-            let bana = std::env::var("TUNNELO_SKARM_SOCKET").unwrap_or(format!("{katalog}/tunnelo-skarm.sock"));
+            let bana =
+                std::env::var("TUNNELO_SKARM_SOCKET").unwrap_or(format!("{katalog}/tunnelo-skarm.sock"));
             // Kör redan en agent ska den få vara i fred. Före GNOME: annars dyker en extra skärm upp där.
             if UnixStream::connect(&bana).is_ok() {
                 return Err(format!("en annan agent lyssnar redan på {bana}").into());

@@ -1,16 +1,12 @@
 """En nyinstallerad portal: adminlösenordet, adresserna, det lokala skalet och filernas behörighet."""
-import importlib.util
 import json
-import os
-import shutil
 import stat
-import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-HAR = Path(__file__).parent
+import test_stod
+
 LOSEN = "langt losen"
 URL = "https://tunnelo.exempel.se"
 
@@ -22,24 +18,12 @@ class StartTests(unittest.TestCase):
         rot = Path(self.tmp.name)
         self.data = rot / "data"
         self.data.mkdir()
-        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
-            shutil.copy(HAR / f, rot / f)
-        shutil.copytree(HAR / "templates", rot / "templates")
+        test_stod.kopiera(rot)
         (rot / "static/nat").mkdir(parents=True)
         (rot / "static/nat/filer.json").write_text(json.dumps(
             {"version": "9", "server": "https://annan.se", "windows": {"namn": "t.exe", "sha256": "x"}}))
         (rot / "static/nat/install.sh").write_text('#!/bin/sh\nSERVER="https://annan.se"\nmain\n')
-        with patch.dict(os.environ, {"TUNNELO_DATA": str(self.data), "TUNNELO_URL": URL + "/", "TUNNELO_OSAKER_KAKA": "1"}):
-            os.environ.pop("TUNNELO_KNOWN_HOSTS", None)
-            sys.path.insert(0, str(rot))
-            for m in ("nat", "central"):
-                sys.modules.pop(m, None)
-            spec = importlib.util.spec_from_file_location("webapp_start", rot / "webapp.py")
-            self.w = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(self.w)
-            sys.path.remove(str(rot))
-            for m in ("nat", "central"):
-                sys.modules.pop(m, None)
+        self.w = test_stod.ladda(rot, TUNNELO_DATA=str(self.data), TUNNELO_URL=URL + "/")
         self.w.satt_install_losen(LOSEN)   # som installationen gör
         self.k = self.w.app.test_client()
 

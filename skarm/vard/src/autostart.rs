@@ -3,7 +3,9 @@ use crate::Fel;
 
 #[cfg(target_os = "linux")]
 fn fil() -> Result<std::path::PathBuf, Fel> {
-    let k = std::env::var_os("XDG_CONFIG_HOME").map(Into::into).or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+    let k = std::env::var_os("XDG_CONFIG_HOME")
+        .map(Into::into)
+        .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")));
     Ok(k.ok_or("HOME saknas")?.join("autostart/tunnelo-vard.desktop"))
 }
 #[cfg(target_os = "linux")]
@@ -17,7 +19,10 @@ pub fn satt(pa: bool) -> Result<(), Fel> {
         return Ok(std::fs::remove_file(f)?);
     }
     let program = std::env::current_exe()?;
-    let program = program.to_str().filter(|p| !p.contains(['"', '\\', '`', '$', '%', '\n'])).ok_or("programmets sökväg går inte att använda")?;
+    let program = program
+        .to_str()
+        .filter(|p| !p.contains(['"', '\\', '`', '$', '%', '\n']))
+        .ok_or("programmets sökväg går inte att använda")?;
     std::fs::create_dir_all(f.parent().ok_or("ingen katalog")?)?;
     Ok(std::fs::write(f, format!("[Desktop Entry]\nType=Application\nName=Tunnelo Värd\nExec=\"{program}\" --minimerad\nIcon=tunnelo-vard\nX-GNOME-Autostart-enabled=true\n"))?)
 }

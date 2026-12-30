@@ -11,8 +11,8 @@ use protokoll::TillKlient;
 use pw::spa::buffer::meta::MetaCursor;
 use pw::spa::param::{format, video::VideoFormat, ParamType};
 use pw::spa::pod::{self, object, property, serialize::PodSerializer, Pod, Property, PropertyFlags, Value};
-use pw::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Rectangle, SpaTypes};
 use pw::spa::sys;
+use pw::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Rectangle, SpaTypes};
 
 /// Största pekare vi ber om plats för.
 const MAX: u32 = 384;
@@ -74,14 +74,20 @@ fn format(dmabuf: bool) -> Result<Vec<u8>, Fel> {
         property!(F::MediaSubtype, Id, format::MediaSubtype::Raw),
         property!(F::VideoFormat, Id, VideoFormat::BGRx),
         property!(
-            F::VideoSize, Choice, Range, Rectangle,
+            F::VideoSize,
+            Choice,
+            Range,
+            Rectangle,
             Rectangle { width: 1920, height: 1080 },
             Rectangle { width: 1, height: 1 },
             Rectangle { width: 16384, height: 16384 }
         ),
         property!(F::VideoFramerate, Fraction, Fraction { num: 0, denom: 1 }),
         property!(
-            F::VideoMaxFramerate, Choice, Range, Fraction,
+            F::VideoMaxFramerate,
+            Choice,
+            Range,
+            Fraction,
             Fraction { num: 30, denom: 1 },
             Fraction { num: 1, denom: 1 },
             Fraction { num: 30, denom: 1 }
@@ -118,10 +124,14 @@ fn las(nod: u32, rx: pw::channel::Receiver<Order>, ny: impl Fn(TillKlient) + 'st
     pw::init();
     let slinga = pw::main_loop::MainLoopRc::new(None)?;
     let karna = pw::context::ContextRc::new(&slinga, None)?.connect_rc(None)?;
-    let strom = pw::stream::StreamRc::new(karna.clone(), "tunnelo-pekare", pw::properties::properties! {
-        *pw::keys::MEDIA_TYPE => "Video",
-        *pw::keys::MEDIA_CATEGORY => "Capture",
-    })?;
+    let strom = pw::stream::StreamRc::new(
+        karna.clone(),
+        "tunnelo-pekare",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Video",
+            *pw::keys::MEDIA_CATEGORY => "Capture",
+        },
+    )?;
     let (s, st) = (slinga.clone(), strom.clone());
     let _rx = rx.attach(slinga.loop_(), move |o| match o {
         Order::Stopp => s.quit(),
@@ -145,9 +155,8 @@ fn las(nod: u32, rx: pw::channel::Receiver<Order>, ny: impl Fn(TillKlient) + 'st
         })
         .param_changed(|strom, _, id, p| {
             if id == ParamType::Format.as_raw() && p.is_some() {
-                let r = metadata().and_then(|b| {
-                    Ok(strom.update_params(&mut [Pod::from_bytes(&b).ok_or("metadata")?])?)
-                });
+                let r = metadata()
+                    .and_then(|b| Ok(strom.update_params(&mut [Pod::from_bytes(&b).ok_or("metadata")?])?));
                 if let Err(e) = r {
                     eprintln!("pekare: {e}");
                 }
@@ -202,13 +211,18 @@ fn tolka(c: &MetaCursor) -> Option<TillKlient> {
     e.set_color(png::ColorType::Rgba);
     e.write_header().ok()?.write_image_data(&rgba).ok()?;
     let p = c.hotspot();
-    Some(TillKlient::Pekare { x: p.x.clamp(0, b as i32 - 1) as u16, y: p.y.clamp(0, h as i32 - 1) as u16, png })
+    Some(TillKlient::Pekare {
+        x: p.x.clamp(0, b as i32 - 1) as u16,
+        y: p.y.clamp(0, h as i32 - 1) as u16,
+        png,
+    })
 }
 
 /// Mutters färger är redan multiplicerade med genomskinligheten, PNG vill ha
 /// dem raka. Utan omräkningen får skuggan en mörk kant.
 fn rak_alfa(data: &[u8], b: usize, steg: usize, o: [usize; 4]) -> Vec<u8> {
-    let rak = |v: u8, a: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+    let rak =
+        |v: u8, a: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
     data.chunks(steg)
         .flat_map(|rad| rad[..b * 4].chunks_exact(4))
         .flat_map(|p| {

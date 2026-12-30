@@ -35,7 +35,8 @@ const TAKT: u32 = 5000;
 
 async fn ring(url: &str) -> Result<Ws, Fel> {
     let max = sakerhet::MAX_PAKET;
-    let k = WebSocketConfig::default().max_message_size(Some(max)).max_frame_size(Some(max)).write_buffer_size(0);
+    let k =
+        WebSocketConfig::default().max_message_size(Some(max)).max_frame_size(Some(max)).write_buffer_size(0);
     // Utan `true` väntar kärnan med små paket.
     Ok(timeout(STEG, connect_async_with_config(url, Some(k), true)).await??.0)
 }
@@ -66,9 +67,14 @@ pub async fn kor(ti: Tillstand, skarm: Skarm) {
 
 async fn text(w: &mut Ws, inom: Duration) -> Result<Value, Fel> {
     loop {
-        match timeout(inom, w.next()).await.map_err(|_| t("Servern svarar inte", "The server is not responding"))? {
+        match timeout(inom, w.next())
+            .await
+            .map_err(|_| t("Servern svarar inte", "The server is not responding"))?
+        {
             Some(Ok(Message::Text(s))) => return Ok(serde_json::from_str(&s)?),
-            Some(Ok(Message::Close(c))) => return Err(c.map_or("stängd".into(), |c| c.reason.to_string()).into()),
+            Some(Ok(Message::Close(c))) => {
+                return Err(c.map_or("stängd".into(), |c| c.reason.to_string()).into())
+            }
             // Svaret på pulsen går iväg med nästa skrivning.
             Some(Ok(_)) => w.flush().await?,
             Some(Err(e)) => return Err(e.into()),
@@ -104,13 +110,21 @@ async fn styrkanal(ti: &Tillstand, skarm: &Skarm) -> Result<String, Fel> {
             }
         };
         hord = Instant::now();
-        let (Some(token), epost) = (m["anslut"].as_str(), ren_text(m["epost"].as_str().unwrap_or("?"), 100)) else { continue };
-        let (ti, skarm, id, url) = (ti.clone(), skarm.clone(), id.clone(), format!("{server}/rela/data/{token}"));
+        let (Some(token), epost) = (m["anslut"].as_str(), ren_text(m["epost"].as_str().unwrap_or("?"), 100))
+        else {
+            continue;
+        };
+        let (ti, skarm, id, url) =
+            (ti.clone(), skarm.clone(), id.clone(), format!("{server}/rela/data/{token}"));
         let (klar, token) = (klar.clone(), token.to_owned());
         let Ok(plats) = platser.clone().try_acquire_owned() else { continue };
         tokio::spawn(async move {
             let _plats = plats;
-            if let Err(e) = anslutning(&ti, skarm, &id, &url, &epost, move || { let _ = klar.send(token); }).await {
+            if let Err(e) = anslutning(&ti, skarm, &id, &url, &epost, move || {
+                let _ = klar.send(token);
+            })
+            .await
+            {
                 ti.logga(format!("{epost}: {e}"));
             }
         });
@@ -130,7 +144,14 @@ async fn ram(w: &mut Ws, inom: Duration, max: usize) -> Result<Vec<u8>, Fel> {
 
 /// En som vill ansluta. Relät påstår vem det är; det vi litar på är lösenordet
 /// och enhetens nyckel.
-async fn anslutning(ti: &Tillstand, skarm: Skarm, id: &str, url: &str, epost: &str, klar: impl FnOnce()) -> Result<(), Fel> {
+async fn anslutning(
+    ti: &Tillstand,
+    skarm: Skarm,
+    id: &str,
+    url: &str,
+    epost: &str,
+    klar: impl FnOnce(),
+) -> Result<(), Fel> {
     let mut w = ring(url).await?;
     let max = sakerhet::MAX_HANDSKAKNING;
     let slump: [u8; 32] = rand::random();
@@ -140,12 +161,18 @@ async fn anslutning(ti: &Tillstand, skarm: Skarm, id: &str, url: &str, epost: &s
     let satt = sakerhet::vilket_satt(m)?;
     let Some((fil, kodnr)) = ti.forsok(satt, nyckel, epost) else {
         w.close(None).await?;
-        return Err(t("Nekad: för många försök, pausat eller avstängt", "Refused: too many attempts, paused or turned off").into());
+        return Err(t(
+            "Nekad: för många försök, pausat eller avstängt",
+            "Refused: too many attempts, paused or turned off",
+        )
+        .into());
     };
     let (v, svar) = Vard1::ny(id, m, &fil)?;
     w.send(Message::binary(svar)).await?;
     // Klienten räknar tungt på lösenordet, en gammal telefon behöver sin tid.
-    let m = ram(&mut w, STEG * 2, max).await.map_err(|_| t("Fel lösenord eller kod", "Wrong password or code"))?;
+    let m = ram(&mut w, STEG * 2, max)
+        .await
+        .map_err(|_| t("Fel lösenord eller kod", "Wrong password or code"))?;
     let (mut kanal, svar) = v.svar(&m).map_err(|_| t("Fel lösenord eller kod", "Wrong password or code"))?;
     if !ti.ratt(satt, nyckel, epost, kodnr) {
         return Err(t("Koden var redan använd", "The code was already used").into());
@@ -154,7 +181,8 @@ async fn anslutning(ti: &Tillstand, skarm: Skarm, id: &str, url: &str, epost: &s
 
     let m = kanal.in_.las_upp(&ram(&mut w, STEG, max).await?)?.ok_or("oväntat svar")?;
     kanal.in_.tak(MAX_FRAN_KLIENT);
-    let enhet = Enhet::ta(&m, &kanal.hash).filter(|e| e.nyckel == nyckel).ok_or("enhetens signatur stämmer inte")?;
+    let enhet =
+        Enhet::ta(&m, &kanal.hash).filter(|e| e.nyckel == nyckel).ok_or("enhetens signatur stämmer inte")?;
     sand(&mut w, &mut kanal, Besked::Vantar).await?;
     let ja = {
         // Ger den andra upp ska frågan försvinna från skärmen.
@@ -196,7 +224,14 @@ async fn sand(w: &mut Ws, k: &mut sakerhet::Kanal, b: Besked) -> Result<(), Fel>
 }
 
 /// Kopplar kanalen till `karna`, som arbetar i vanliga trådar.
-async fn visa(skarm: Skarm, nr: u64, w: Ws, kanal: sakerhet::Kanal, mut stang: watch::Receiver<Varfor>, ratter: u8) -> Result<(), Fel> {
+async fn visa(
+    skarm: Skarm,
+    nr: u64,
+    w: Ws,
+    kanal: sakerhet::Kanal,
+    mut stang: watch::Receiver<Varfor>,
+    ratter: u8,
+) -> Result<(), Fel> {
     let (mut skriv, mut las) = w.split();
     let sakerhet::Kanal { mut ut, mut in_, .. } = kanal;
     let (till_karna, fran_nat) = std::sync::mpsc::sync_channel::<Vec<u8>>(1024);
@@ -273,7 +308,8 @@ async fn visa(skarm: Skarm, nr: u64, w: Ws, kanal: sakerhet::Kanal, mut stang: w
                 skriv.send(Message::binary(m)).await?;
             }
             skriv.close().await
-        }).await;
+        })
+        .await;
         k??;
     } else {
         drop((sista, ko));

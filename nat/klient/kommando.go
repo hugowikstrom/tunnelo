@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"tunnelo.nattviken.com/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 )
 
 var svenska = arSvenska()

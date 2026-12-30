@@ -27,12 +27,20 @@ pub trait Dator {
 
 /// Kör tills klienten försvinner, någon annan tar över eller något är fel.
 /// `las` ger nästa meddelande, `ut` skickar till klienten.
-pub fn betjana(id: u64, s: &Strom, d: &mut dyn Dator, ut: Sender<Vec<u8>>, mut las: impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
+pub fn betjana(
+    id: u64,
+    s: &Strom,
+    d: &mut dyn Dator,
+    ut: Sender<Vec<u8>>,
+    mut las: impl FnMut() -> Option<Vec<u8>>,
+) -> Result<(), Fel> {
     // Tunnelos lägeskontroll kopplar bara upp och ner igen. Det är inget fel.
     let Some(forsta) = las() else {
         return Ok(());
     };
-    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) = FranKlient::avkoda(&forsta) else {
+    let Some(FranKlient::Start { version, bredd, hojd, skala100, minne, stort }) =
+        FranKlient::avkoda(&forsta)
+    else {
         return Err("första meddelandet var inte Start".into());
     };
     if version != VERSION {
@@ -51,7 +59,12 @@ pub fn betjana(id: u64, s: &Strom, d: &mut dyn Dator, ut: Sender<Vec<u8>>, mut l
     r
 }
 
-fn utfor(id: u64, s: &Strom, d: &mut dyn Dator, las: &mut impl FnMut() -> Option<Vec<u8>>) -> Result<(), Fel> {
+fn utfor(
+    id: u64,
+    s: &Strom,
+    d: &mut dyn Dator,
+    las: &mut impl FnMut() -> Option<Vec<u8>>,
+) -> Result<(), Fel> {
     while let Some(b) = las() {
         // Någon annan har tagit över: sluta styra.
         if !s.ar_aktiv(id) {

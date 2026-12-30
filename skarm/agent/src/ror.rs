@@ -51,7 +51,9 @@ impl Kalla for Ror {
     fn koda(&self, nyckel: bool) {
         let s = self.senast.lock().unwrap();
         // Grund kopia: samma GPU-minne, egen tidsstämpel.
-        let Some((mut b, caps)) = s.as_ref().and_then(|s| Some((s.buffer_owned()?, s.caps_owned()?))) else { return };
+        let Some((mut b, caps)) = s.as_ref().and_then(|s| Some((s.buffer_owned()?, s.caps_owned()?))) else {
+            return;
+        };
         {
             let b = b.make_mut();
             b.set_pts(gst::ClockTime::from_nseconds(self.pts.fetch_add(16_666_667, Ordering::Relaxed)));
@@ -59,7 +61,8 @@ impl Kalla for Ror {
             b.set_duration(gst::ClockTime::from_nseconds(16_666_667));
         }
         if nyckel {
-            self.kodare.send_event(gstreamer_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build());
+            self.kodare
+                .send_event(gstreamer_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build());
         }
         if let Err(e) = self.kod_in.push_sample(&gst::Sample::builder().buffer(&b).caps(&caps).build()) {
             eprintln!("mata kodaren: {e}");
@@ -77,7 +80,11 @@ impl Drop for Ror {
 /// en appsink, som inte har några egna krav, och då vet PipeWire inte vad den
 /// ska välja. Listan frågas ur drivrutinen eftersom den beror på grafikkortet.
 fn fangstformat(b: u16, h: u16) -> Result<gst::Caps, Fel> {
-    let mall = gst::ElementFactory::make("vapostproc").build()?.static_pad("sink").ok_or("sink")?.pad_template_caps();
+    let mall = gst::ElementFactory::make("vapostproc")
+        .build()?
+        .static_pad("sink")
+        .ok_or("sink")?
+        .pad_template_caps();
     let mut ut = gst::Caps::new_empty();
     for (st, egenskaper) in mall.iter_with_features().filter(|(_, e)| e.contains("memory:DMABuf")) {
         let mut st = st.to_owned();
@@ -195,22 +202,33 @@ fn bygg(s0: &Strom, nod: u32, (b, h): (u16, u16), slakt: u32) -> Result<Ror, Fel
                     }
                     return;
                 }
-                gst::MessageView::StateChanged(t)
-                    if t.current() == gst::State::Null || !s.galler(slakt) =>
-                {
+                gst::MessageView::StateChanged(t) if t.current() == gst::State::Null || !s.galler(slakt) => {
                     return;
                 }
                 _ => {}
             }
         }
     });
-    Ok(Ror { kod_in: hitta(&p, "kod")?, kodare: hitta(&p, "kodare")?, still_in: hitta(&p, "still")?, p, matt: (b, h), senast, pts: AtomicU64::new(0) })
+    Ok(Ror {
+        kod_in: hitta(&p, "kod")?,
+        kodare: hitta(&p, "kodare")?,
+        still_in: hitta(&p, "still")?,
+        p,
+        matt: (b, h),
+        senast,
+        pts: AtomicU64::new(0),
+    })
 }
-
 
 fn lamna(s: &Strom, b: &gst::Sample, slakt: u32) -> Result<(), Fel> {
     let info = gstreamer_video::VideoInfo::from_caps(b.caps().ok_or("caps")?)?;
     let ram = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(b.buffer().ok_or("buffert")?, &info)?;
-    s.ram_klar(slakt, info.width() as usize, info.height() as usize, ram.plane_stride()[0] as usize, ram.plane_data(0)?);
+    s.ram_klar(
+        slakt,
+        info.width() as usize,
+        info.height() as usize,
+        ram.plane_stride()[0] as usize,
+        ram.plane_data(0)?,
+    );
     Ok(())
 }

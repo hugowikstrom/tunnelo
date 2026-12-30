@@ -17,7 +17,7 @@ echo "$WT  $CACHE/wintun.zip" | sha256sum -c --quiet
 for a in amd64 arm64; do unzip -p "$CACHE/wintun.zip" "wintun/bin/$a/wintun.dll" > "$T/wintun-$a.dll"; done
 unzip -p "$CACHE/wintun.zip" wintun/LICENSE.txt > "$T/wintun-license.txt"
 
-ld="-s -w -X tunnelo.nattviken.com/nat/klient.Version=$V -X tunnelo.nattviken.com/nat/klient.StandardServer=$SERVER"
+ld="-s -w -X github.com/hugowikstrom/tunnelo/nat/klient.Version=$V -X github.com/hugowikstrom/tunnelo/nat/klient.StandardServer=$SERVER"
 for m in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
   o=${m%/*} a=${m#*/}; f="$T/tunnelo-$o-$a"; [ "$o" = windows ] && f="$f.exe"
   GOOS=$o GOARCH=$a go build -trimpath -ldflags "$ld" -o "$f" ./cmd/tunnelo

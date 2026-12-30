@@ -2,7 +2,10 @@
 //! omfång, som klienten väntar sig.
 
 use karna::strom::Strom;
-use openh264::encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, UsageType, VuiConfig};
+use openh264::encoder::{
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, UsageType,
+    VuiConfig,
+};
 use openh264::formats::YUVSource;
 use openh264::OpenH264API;
 use std::sync::mpsc::Receiver;
@@ -43,7 +46,12 @@ impl I420 {
         let b = self.b;
         let rader = self.h.div_ceil(TRADAR).next_multiple_of(2);
         std::thread::scope(|t| {
-            let delar = self.y.chunks_mut(rader * b).zip(self.u.chunks_mut(rader * b / 4)).zip(self.v.chunks_mut(rader * b / 4)).zip(px.chunks(rader * b * 4));
+            let delar = self
+                .y
+                .chunks_mut(rader * b)
+                .zip(self.u.chunks_mut(rader * b / 4))
+                .zip(self.v.chunks_mut(rader * b / 4))
+                .zip(px.chunks(rader * b * 4));
             for (((y, u), v), px) in delar {
                 t.spawn(move || {
                     for (y, p) in y.iter_mut().zip(px.chunks_exact(4)) {
@@ -53,10 +61,17 @@ impl I420 {
                     for (rad, tva) in px.chunks_exact(b * 8).enumerate() {
                         let (a, c) = tva.split_at(b * 4);
                         for x in 0..b / 2 {
-                            let s = |k: usize| a[x * 8 + k] as i32 + a[x * 8 + 4 + k] as i32 + c[x * 8 + k] as i32 + c[x * 8 + 4 + k] as i32;
+                            let s = |k: usize| {
+                                a[x * 8 + k] as i32
+                                    + a[x * 8 + 4 + k] as i32
+                                    + c[x * 8 + k] as i32
+                                    + c[x * 8 + 4 + k] as i32
+                            };
                             let (r, g, bl) = (s(0), s(1), s(2));
-                            u[rad * b / 2 + x] = (128 + ((-6596 * r - 22189 * g + 28784 * bl + (1 << 17)) >> 18)) as u8;
-                            v[rad * b / 2 + x] = (128 + ((28784 * r - 26145 * g - 2639 * bl + (1 << 17)) >> 18)) as u8;
+                            u[rad * b / 2 + x] =
+                                (128 + ((-6596 * r - 22189 * g + 28784 * bl + (1 << 17)) >> 18)) as u8;
+                            v[rad * b / 2 + x] =
+                                (128 + ((28784 * r - 26145 * g - 2639 * bl + (1 << 17)) >> 18)) as u8;
                         }
                     }
                 });
@@ -87,12 +102,21 @@ fn kodare(kbit: u32) -> Result<Encoder, openh264::Error> {
 
 /// Byter bithastighet utan att börja om med en ny nyckelbild.
 fn satt_kbit(k: &mut Encoder, kbit: u32) -> bool {
-    let mut b = openh264_sys2::TagBitrateInfo { iLayer: openh264_sys2::SPATIAL_LAYER_ALL, iBitrate: kbit as i32 * 1000 };
+    let mut b = openh264_sys2::TagBitrateInfo {
+        iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
+        iBitrate: kbit as i32 * 1000,
+    };
     // Säkert: som ovan. Före första bilden är kodaren inte startad och svarar fel.
     unsafe { k.raw_api().set_option(openh264_sys2::ENCODER_OPTION_BITRATE, (&raw mut b).cast()) == 0 }
 }
 
-pub fn kor(s: Strom, slakt: u32, (b, h): (usize, usize), kbit: Arc<Mutex<u32>>, bilder: Receiver<(Vec<u8>, bool)>) {
+pub fn kor(
+    s: Strom,
+    slakt: u32,
+    (b, h): (usize, usize),
+    kbit: Arc<Mutex<u32>>,
+    bilder: Receiver<(Vec<u8>, bool)>,
+) {
     let mut yuv = I420::ny(b, h);
     let mut k: Option<(u32, Encoder)> = None;
     for (px, nyckel) in bilder {
@@ -131,7 +155,12 @@ mod prov {
     #[test]
     fn fargerna_ar_bt709_med_begransat_omfang() {
         let mut i = I420::ny(4, 4);
-        for (rgb, yuv) in [([0, 0, 0], [16, 128, 128]), ([255; 3], [235, 128, 128]), ([255, 0, 0], [63, 102, 240]), ([0, 0, 255], [32, 240, 118])] {
+        for (rgb, yuv) in [
+            ([0, 0, 0], [16, 128, 128]),
+            ([255; 3], [235, 128, 128]),
+            ([255, 0, 0], [63, 102, 240]),
+            ([0, 0, 255], [32, 240, 118]),
+        ] {
             i.fyll(&[rgb[0], rgb[1], rgb[2], 0].repeat(16));
             for (a, b) in [i.y[5], i.u[3], i.v[0]].iter().zip(yuv) {
                 assert!(a.abs_diff(b) <= 1, "{rgb:?}: {:?}", [i.y[5], i.u[3], i.v[0]]);
@@ -144,7 +173,11 @@ mod prov {
         let mut i = I420::ny(320, 240);
         let mut k = kodare(2000).unwrap();
         for n in 0..20u32 {
-            i.fyll(&(0..320 * 240u32).flat_map(|p| [(p + n * 9) as u8, (p / 320) as u8, n as u8, 0]).collect::<Vec<_>>());
+            i.fyll(
+                &(0..320 * 240u32)
+                    .flat_map(|p| [(p + n * 9) as u8, (p / 320) as u8, n as u8, 0])
+                    .collect::<Vec<_>>(),
+            );
             if n == 10 {
                 k.force_intra_frame();
             }

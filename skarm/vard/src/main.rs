@@ -19,8 +19,10 @@ use tillstand::Tillstand;
 pub type Fel = Box<dyn std::error::Error + Send + Sync>;
 
 fn hjalp() {
-    println!("{}", t(
-        "tunnelo-vard                    fönster med id och engångskod
+    println!(
+        "{}",
+        t(
+            "tunnelo-vard                    fönster med id och engångskod
 tunnelo-vard --minimerad        samma fönster, minimerat från början
 tunnelo-vard --bakgrund         utan fönster, för servrar
 tunnelo-vard --server ADRESS    byt till en annan Tunnelo-server
@@ -33,7 +35,7 @@ tunnelo-vard --pausa            koppla ner alla, och släpp inte in någon med l
 tunnelo-vard --fortsatt         låt lösenordet gälla igen
 
 Ändringarna gäller direkt, även för den som redan är ansluten.",
-        "tunnelo-vard                    window with ID and one-time code
+            "tunnelo-vard                    window with ID and one-time code
 tunnelo-vard --minimerad        the same window, minimized at start
 tunnelo-vard --bakgrund         no window, for servers
 tunnelo-vard --server ADDRESS   switch to another Tunnelo server
@@ -45,13 +47,17 @@ tunnelo-vard --glom CODE        remove an approved device
 tunnelo-vard --pausa            disconnect everyone, and let nobody in with the password
 tunnelo-vard --fortsatt         let the password work again
 
-Changes apply right away, also to those already connected."));
+Changes apply right away, also to those already connected."
+        )
+    );
 }
 
 fn main() -> Result<(), Fel> {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     let mut k = Konfig::las()?;
-    let sok = |l: &[konfig::Godkand], a: &str| l.iter().find(|e| e.fingeravtryck.replace(' ', "").eq_ignore_ascii_case(&a.replace(' ', ""))).cloned();
+    let sok = |l: &[konfig::Godkand], a: &str| {
+        l.iter().find(|e| e.fingeravtryck.replace(' ', "").eq_ignore_ascii_case(&a.replace(' ', ""))).cloned()
+    };
     let okand = t("Ingen enhet har den koden. Se --enheter.", "No device has that code. See --enheter.");
     match arg.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
         [] => kor(k, Some(false)),

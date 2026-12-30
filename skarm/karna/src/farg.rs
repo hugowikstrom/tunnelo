@@ -31,19 +31,22 @@ fn steg(v: u32, nivaer: u32) -> u32 {
 /// En tabell per nivå, slagen upp på sex bitar per färg.
 fn tabell(farg: u32, gra: u32) -> Tabell {
     // Tätare i det mörka: där syns hoppen mest.
-    let nivaer: Vec<u32> = (0..farg).map(|i| (255.0 * (i as f64 / (farg - 1) as f64).powf(1.5)).round() as u32).collect();
+    let nivaer: Vec<u32> =
+        (0..farg).map(|i| (255.0 * (i as f64 / (farg - 1) as f64).powf(1.5)).round() as u32).collect();
     let hel = |v: u32| (v << 2) | (v >> 4);
-    (0..1u32 << 18).map(|i| {
-        let [r, g, b] = [hel(i & 63), hel(i >> 6 & 63), hel(i >> 12)];
-        let spann = r.max(g).max(b) - r.min(g).min(b);
-        let ut = if farg == 0 || spann <= GRATT {
-            let l = steg((r * 54 + g * 183 + b * 19 + 128) / 256, gra);
-            [l, l, l]
-        } else {
-            [r, g, b].map(|v| *nivaer.iter().min_by_key(|n| n.abs_diff(v)).unwrap())
-        };
-        ut[0] | ut[1] << 8 | ut[2] << 16 | 0xff00_0000
-    }).collect()
+    (0..1u32 << 18)
+        .map(|i| {
+            let [r, g, b] = [hel(i & 63), hel(i >> 6 & 63), hel(i >> 12)];
+            let spann = r.max(g).max(b) - r.min(g).min(b);
+            let ut = if farg == 0 || spann <= GRATT {
+                let l = steg((r * 54 + g * 183 + b * 19 + 128) / 256, gra);
+                [l, l, l]
+            } else {
+                [r, g, b].map(|v| *nivaer.iter().min_by_key(|n| n.abs_diff(v)).unwrap())
+            };
+            ut[0] | ut[1] << 8 | ut[2] << 16 | 0xff00_0000
+        })
+        .collect()
 }
 
 impl Farger {

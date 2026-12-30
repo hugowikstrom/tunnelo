@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"tunnelo.nattviken.com/nat/delat"
-	"tunnelo.nattviken.com/nat/server"
+	"github.com/hugowikstrom/tunnelo/nat/delat"
+	"github.com/hugowikstrom/tunnelo/nat/server"
 )
 
 func main() {

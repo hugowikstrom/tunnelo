@@ -2,7 +2,7 @@
 //! se `protokoll::rutor`.
 
 use crate::App;
-use protokoll::rutor::{summa, Mottagare, FILM, LITET, RUTA, STORT, TOM, Yta, YTSTEG, yta_ryms};
+use protokoll::rutor::{summa, yta_ryms, Mottagare, Yta, FILM, LITET, RUTA, STORT, TOM, YTSTEG};
 use protokoll::{matt, FranKlient, TillKlient};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{prelude::*, Clamped};
@@ -99,7 +99,10 @@ impl Rutor {
     /// grafikkortet startade om.
     pub fn kontrollera(&self, a: &App) {
         // Allt är inte framme än, eller så spelas det film.
-        if self.malat.borrow().is_empty() || self.halv.borrow().is_some() || self.malat.borrow()[..] != *self.minne.borrow().innehall() {
+        if self.malat.borrow().is_empty()
+            || self.halv.borrow().is_some()
+            || self.malat.borrow()[..] != *self.minne.borrow().innehall()
+        {
             return;
         }
         let ska = summa(&self.minne.borrow().bild.px);
@@ -156,7 +159,15 @@ impl Rutor {
     pub fn ta(&self, a: &App, m: TillKlient) {
         let TillKlient::Rutor { id, serie, bredd, hojd, langd, foto, data } = m else { return };
         let borjan = crate::nu();
-        let r = self.minne.borrow_mut().ta(id, serie, bredd as usize, hojd as usize, langd as usize, &foto, &data);
+        let r = self.minne.borrow_mut().ta(
+            id,
+            serie,
+            bredd as usize,
+            hojd as usize,
+            langd as usize,
+            &foto,
+            &data,
+        );
         match r {
             Ok(karta) => {
                 self.karta.replace(karta.clone());
@@ -203,8 +214,10 @@ impl Rutor {
         malat.resize(ska.len(), 0);
         // Filmrutornas ytor ligger i samma ordning som i kartan.
         let mut ytor = m.film.iter();
-        let film: Vec<Option<Yta>> = karta.iter().map(|k| (*k == FILM).then(|| ytor.next().copied().unwrap_or_default())).collect();
-        let nya: Vec<bool> = (0..ska.len()).map(|i| karta[i] != TOM && ska[i] != 0 && malat[i] != ska[i]).collect();
+        let film: Vec<Option<Yta>> =
+            karta.iter().map(|k| (*k == FILM).then(|| ytor.next().copied().unwrap_or_default())).collect();
+        let nya: Vec<bool> =
+            (0..ska.len()).map(|i| karta[i] != TOM && ska[i] != 0 && malat[i] != ska[i]).collect();
         for (rad, rutor) in nya.chunks(bild.kolumner()).enumerate().filter(|(_, r)| r.contains(&true)) {
             let y = rad * RUTA;
             let h = RUTA.min(bild.h - y);
@@ -252,7 +265,9 @@ impl Rutor {
             a.film_ctx.clear_rect(0.0, 0.0, bild.b as f64, bild.h as f64);
         }
         let mut svep: Vec<[f64; 4]> = Vec::new();
-        for (i, y) in film.iter().enumerate().filter_map(|(i, y)| Some((i, (*y)?.map(|v| v as usize * YTSTEG)))) {
+        for (i, y) in
+            film.iter().enumerate().filter_map(|(i, y)| Some((i, (*y)?.map(|v| v as usize * YTSTEG))))
+        {
             let (rx, ry) = (i % bild.kolumner() * RUTA, i / bild.kolumner() * RUTA);
             let (x, x1) = ((rx + y[0]).min(bild.b) as f64, (rx + y[2]).min(bild.b) as f64);
             let (y, y1) = ((ry + y[1]).min(bild.h) as f64, (ry + y[3]).min(bild.h) as f64);

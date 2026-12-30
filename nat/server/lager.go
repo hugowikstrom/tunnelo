@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hugowikstrom/tunnelo/nat/delat"
 	_ "modernc.org/sqlite"
-	"tunnelo.nattviken.com/nat/delat"
 )
 
 // Lager är databasen: konton, enheter och engångsnycklar. Allt annat, som vem

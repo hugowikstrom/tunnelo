@@ -6,14 +6,12 @@ nycklar och sparade anslutningar aldrig rörs. Agenten är en attrapp.
 import base64
 import hashlib
 import hmac
-import importlib.util
 import json
 import os
 import re
 import shutil
 import socket
 import struct
-import sys
 import tempfile
 import threading
 import time
@@ -21,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-HAR = Path(__file__).parent
+import test_stod
 
 
 class SkarmTests(unittest.TestCase):
@@ -29,18 +27,10 @@ class SkarmTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         rot = Path(cls.tmp.name)
-        for f in ("webapp.py", "central.py", "sprak.py", "nat.py"):
-            shutil.copy(HAR / f, rot / f)
-        for d in ("templates", "static"):
-            shutil.copytree(HAR / d, rot / d)
+        test_stod.kopiera(rot)
+        shutil.copytree(test_stod.HAR / "static", rot / "static")
         cls.sokvag = str(rot / "agent.sock")
-        os.environ["TUNNELO_SKARM_SOCKET"] = cls.sokvag
-        os.environ["TUNNELO_OSAKER_KAKA"] = "1"
-        sys.path.insert(0, str(rot))
-        spec = importlib.util.spec_from_file_location("webapp_prov", rot / "webapp.py")
-        cls.w = importlib.util.module_from_spec(spec)
-        sys.modules["webapp_prov"] = cls.w  # Flask hittar mallarna den vägen
-        spec.loader.exec_module(cls.w)
+        cls.w = test_stod.ladda(rot, TUNNELO_SKARM_SOCKET=cls.sokvag)
         cls.w.spara_anvandare({"a@x.se": {"epost": "a@x.se", "admin": True},
                                "b@x.se": {"epost": "b@x.se", "admin": False}})
         cls.agent = socket.socket(socket.AF_UNIX)
@@ -212,7 +202,7 @@ class SkarmTests(unittest.TestCase):
             a.post("/anslutningar/spara", json={"anslutning": {"klient": "fjarr", "host": "123456789", "user": "fjarr", "port": "22"}})
             lage = lambda: a.get("/anslutningar/lage").json["lage"]["fjarr@123456789:22"]["svarar"]
             self.assertIs(lage(), False)
-            with mock.patch.object(self.w, "_rela_fraga", return_value=b"{}") as f:
+            with mock.patch.object(self.w.fjarr, "_rela_fraga", return_value=b"{}") as f:
                 self.assertIs(lage(), None)   # aldrig insläppt: relät lämnar inte ut läget
                 self.assertEqual(f.call_args.kwargs, {"id": "123456789", "epost": "b@x.se"})
                 f.return_value = b'{"123456789": true}'

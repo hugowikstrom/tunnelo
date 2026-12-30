@@ -13,9 +13,13 @@ import urllib.request
 
 from flask import Response, redirect, render_template, request, send_from_directory, session, url_for
 
-HAR = os.path.dirname(os.path.abspath(__file__))
+import grund
+from grund import app, bas_url, DATA, HAR, strypt
+from inloggning import inloggad
+from lager import las_anvandare
+
 FILER = os.path.join(HAR, "static", "nat")
-NYCKEL_FIL = os.environ.get("TUNNELO_NAT_NYCKEL", os.path.join(os.environ.get("TUNNELO_DATA", HAR), "nat.key"))
+NYCKEL_FIL = os.environ.get("TUNNELO_NAT_NYCKEL", os.path.join(DATA, "nat.key"))
 URL = os.environ.get("TUNNELO_NAT_URL", "http://127.0.0.1:8257")
 KOD = re.compile(r"[B-DF-HJ-NP-TV-XZ2-9]{4}-[B-DF-HJ-NP-TV-XZ2-9]{4}")
 SVARAR_INTE = "Nätet svarar inte just nu."
@@ -62,80 +66,86 @@ def bort_konto(epost):
     return not nyckel() or fraga("bort-konto", epost, "POST")[0] == 200
 
 
-def koppla(app, inloggad, las_anvandare, strypt, bas_url, url):
-    def konto():
-        """Kontot som är inloggat, eller None om det tagits bort."""
-        epost = session.get("epost", "")
-        return epost if inloggad() and epost in las_anvandare() and nyckel() else None
+def _konto():
+    """Kontot som är inloggat, eller None om det tagits bort."""
+    epost = session.get("epost", "")
+    return epost if inloggad() and epost in las_anvandare() and nyckel() else None
 
-    @app.route("/nat")
-    def nat_sida():
-        if not konto():
-            return redirect(url_for("home"))
-        return render_template("nat.html", filer=filer(), server=bas_url())
 
-    @app.route("/nat/enheter")
-    def nat_enheter():
-        if not konto():
-            return {"fel": "ej inloggad"}, 403
-        kod, svar = fraga("enheter", konto())
-        return ({"enheter": svar}, 200) if kod == 200 else ({"fel": SVARAR_INTE}, 503)
+@app.route("/nat")
+def nat_sida():
+    if not _konto():
+        return redirect(url_for("home"))
+    return render_template("nat.html", filer=filer(), server=bas_url())
 
-    @app.route("/nat/anslut/<kod>", methods=["GET", "POST"])
-    def nat_anslut(kod):
-        """Godkänn en dator som kört tunnelo up. Kräver inloggning, sedan ett klick."""
-        kod = kod.upper()
-        if not KOD.fullmatch(kod):
-            return redirect(url_for("home"))
-        if not inloggad():
-            session["vidare"] = kod  # svara_inloggad skickar tillbaka hit
-            return redirect(url_for("login"))
-        k = konto()
-        if not k:
-            return redirect(url_for("home"))
-        blockerad, _ = strypt(f"natkod:{k}", 30, 600)
-        if blockerad:
-            return render_template("nat_anslut.html", fel="manga"), 429
-        if request.method == "POST":
-            status, svar = fraga("godkann", k, "POST", kod=kod)
-            if status == 200:
-                app.logger.info("tunnelo: ny dator i natet %s av %s", svar.get("namn"), k)
-                return render_template("nat_anslut.html", klar=svar)
-        else:
-            status, svar = fraga("vantar", k, kod=kod)
-            if status == 200:
-                return render_template("nat_anslut.html", dator=svar, konto=k)
-        return render_template("nat_anslut.html", fel="kod" if status == 404 else svar.get("fel") or SVARAR_INTE), status or 503
 
-    @app.route("/nat/nyckel", methods=["POST"])
-    def nat_nyckel():
-        k = konto()
-        if not k:
-            return {"fel": "ej inloggad"}, 403
-        status, svar = fraga("nyckel", k, "POST")
-        return svar, status or 503
+@app.route("/nat/enheter")
+def nat_enheter():
+    if not _konto():
+        return {"fel": "ej inloggad"}, 403
+    kod, svar = fraga("enheter", _konto())
+    return ({"enheter": svar}, 200) if kod == 200 else ({"fel": SVARAR_INTE}, 503)
 
-    @app.route("/nat/<any(byt, bort):vad>", methods=["POST"])
-    def nat_andra(vad):
-        k = konto()
-        if not k:
-            return {"fel": "ej inloggad"}, 403
-        d = request.get_json(silent=True) or {}
-        falt = {"id": str(d.get("id") or "")}
-        if vad == "byt":
-            falt["namn"] = str(d.get("namn") or "")[:80]
-        status, svar = fraga(vad, k, "POST", **falt)
-        return svar, status or 503
 
-    @app.route("/install.sh")
-    def nat_installera():
-        """curl -fsSL https://…/install.sh | sh"""
-        if not filer():
-            return "Finns inte att hämta just nu.\n", 404
-        if not url:
-            return send_from_directory(FILER, "install.sh", mimetype="text/plain", max_age=0)
-        # Programmen är byggda för en annan adress. Skriptet talar om för dem var de hör hemma.
-        with open(os.path.join(FILER, "install.sh"), encoding="utf-8") as f:
-            text = f.read()
-        text = re.sub(r'^SERVER=".*"$', lambda _: f'SERVER="{url}"', text, count=1, flags=re.M)
-        return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-cache"})
+@app.route("/nat/anslut/<kod>", methods=["GET", "POST"])
+def nat_anslut(kod):
+    """Godkänn en dator som kört tunnelo up. Kräver inloggning, sedan ett klick."""
+    kod = kod.upper()
+    if not KOD.fullmatch(kod):
+        return redirect(url_for("home"))
+    if not inloggad():
+        session["vidare"] = kod  # svara_inloggad skickar tillbaka hit
+        return redirect(url_for("login"))
+    k = _konto()
+    if not k:
+        return redirect(url_for("home"))
+    blockerad, _ = strypt(f"natkod:{k}", 30, 600)
+    if blockerad:
+        return render_template("nat_anslut.html", fel="manga"), 429
+    if request.method == "POST":
+        status, svar = fraga("godkann", k, "POST", kod=kod)
+        if status == 200:
+            app.logger.info("tunnelo: ny dator i natet %s av %s", svar.get("namn"), k)
+            return render_template("nat_anslut.html", klar=svar)
+    else:
+        status, svar = fraga("vantar", k, kod=kod)
+        if status == 200:
+            return render_template("nat_anslut.html", dator=svar, konto=k)
+    fel = "kod" if status == 404 else svar.get("fel") or SVARAR_INTE
+    return render_template("nat_anslut.html", fel=fel), status or 503
+
+
+@app.route("/nat/nyckel", methods=["POST"])
+def nat_nyckel():
+    k = _konto()
+    if not k:
+        return {"fel": "ej inloggad"}, 403
+    status, svar = fraga("nyckel", k, "POST")
+    return svar, status or 503
+
+
+@app.route("/nat/<any(byt, bort):vad>", methods=["POST"])
+def nat_andra(vad):
+    k = _konto()
+    if not k:
+        return {"fel": "ej inloggad"}, 403
+    d = request.get_json(silent=True) or {}
+    falt = {"id": str(d.get("id") or "")}
+    if vad == "byt":
+        falt["namn"] = str(d.get("namn") or "")[:80]
+    status, svar = fraga(vad, k, "POST", **falt)
+    return svar, status or 503
+
+
+@app.route("/install.sh")
+def nat_installera():
+    """curl -fsSL https://…/install.sh | sh"""
+    if not filer():
+        return "Finns inte att hämta just nu.\n", 404
+    if not grund.URL:
+        return send_from_directory(FILER, "install.sh", mimetype="text/plain", max_age=0)
+    # Programmen är byggda för en annan adress. Skriptet talar om för dem var de hör hemma.
+    with open(os.path.join(FILER, "install.sh"), encoding="utf-8") as f:
+        text = f.read()
+    text = re.sub(r'^SERVER=".*"$', lambda _: f'SERVER="{grund.URL}"', text, count=1, flags=re.M)
+    return Response(text, mimetype="text/plain", headers={"Cache-Control": "no-cache"})

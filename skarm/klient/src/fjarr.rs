@@ -27,7 +27,10 @@ pub enum Nytt {
     Signera,
     Vantar,
     Nekad,
-    Valkommen { ratt: u8, namn: String },
+    Valkommen {
+        ratt: u8,
+        namn: String,
+    },
     /// Ett vanligt meddelande från skärmen.
     Skarm(Vec<u8>),
 }
@@ -43,18 +46,22 @@ impl Fjarr {
         // Går något fel ligger `Slut` kvar, och inget mer släpps igenom.
         let (ny, ut) = match std::mem::replace(&mut self.0, Lage::Slut) {
             Lage::Slut => return Err(Fel::Trasigt),
-            Lage::Start(k, m, id, None) => (Lage::Start(k, m, id, Some(b.try_into().map_err(|_| Fel::Version)?)), Nytt::Signera),
+            Lage::Start(k, m, id, None) => {
+                (Lage::Start(k, m, id, Some(b.try_into().map_err(|_| Fel::Version)?)), Nytt::Signera)
+            }
             Lage::Start(..) => return Err(Fel::Trasigt),
             Lage::Forst(k) => {
                 let (k, m) = k.svar(b)?;
                 (Lage::Sedan(k), Nytt::Skicka(m))
             }
             Lage::Sedan(k) => (Lage::Enhet(k.svar(b)?), Nytt::Signera),
-            Lage::Enhet(mut k) => match Besked::avkoda(&k.in_.las_upp(b)?.ok_or(Fel::Trasigt)?).ok_or(Fel::Trasigt)? {
-                Besked::Vantar => (Lage::Enhet(k), Nytt::Vantar),
-                Besked::Nekad => (Lage::Slut, Nytt::Nekad),
-                Besked::Valkommen { ratt, namn } => (Lage::Oppen(k), Nytt::Valkommen { ratt, namn }),
-            },
+            Lage::Enhet(mut k) => {
+                match Besked::avkoda(&k.in_.las_upp(b)?.ok_or(Fel::Trasigt)?).ok_or(Fel::Trasigt)? {
+                    Besked::Vantar => (Lage::Enhet(k), Nytt::Vantar),
+                    Besked::Nekad => (Lage::Slut, Nytt::Nekad),
+                    Besked::Valkommen { ratt, namn } => (Lage::Oppen(k), Nytt::Valkommen { ratt, namn }),
+                }
+            }
             Lage::Oppen(mut k) => {
                 let m = k.in_.las_upp(b)?;
                 (Lage::Oppen(k), m.map_or(Nytt::Inget, Nytt::Skarm))
@@ -72,7 +79,9 @@ impl Fjarr {
     }
     pub fn enhet(&mut self, nyckel: &[u8], signatur: &[u8], namn: &str) -> Vec<Vec<u8>> {
         if let Lage::Start(..) = &self.0 {
-            let Lage::Start(k, m, _, Some(_)) = std::mem::replace(&mut self.0, Lage::Slut) else { return vec![] };
+            let Lage::Start(k, m, _, Some(_)) = std::mem::replace(&mut self.0, Lage::Slut) else {
+                return vec![];
+            };
             self.0 = Lage::Forst(k);
             return vec![koda_forst(nyckel, signatur, &m)];
         }

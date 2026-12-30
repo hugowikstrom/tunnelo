@@ -1,120 +1,114 @@
-"""Actual authentication hooks isolated from SSH, personal files and listeners."""
-import ast
-import os
-import threading
+"""Gemensam inloggning med andra program (central.py). Modulen webbauth är en attrapp."""
+import sys
+import tempfile
+import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-import sys
-import unittest
 from unittest.mock import Mock, patch
-from flask import Flask, session, request, jsonify, redirect, url_for, g
 
-from flask import abort
+from flask import abort, request
 
-# En attrapp med samma gränssnitt som den riktiga modulen.
-webbauth = ModuleType('webbauth')
-webbauth.COOKIE = 'ais_session'
+import test_stod
+
+webbauth = ModuleType("webbauth")
+webbauth.COOKIE = "ais_session"
 webbauth.user_for = webbauth.revoke = lambda token: None
 
 
 def _fraga(namn):
     try:
-        return getattr(webbauth, namn)(request.cookies.get(webbauth.COOKIE, ''))
+        return getattr(webbauth, namn)(request.cookies.get(webbauth.COOKIE, ""))
     except (OSError, RuntimeError):
         abort(503)
 
 
-webbauth.flask_user = lambda: _fraga('user_for')
-webbauth.flask_logout = lambda: _fraga('revoke')
-sys.modules['webbauth'] = webbauth
-os.environ['TUNNELO_CENTRAL'] = 'chefen=chef@example.test'
-sys.path.insert(0, str(Path(__file__).parent))
-import central
-del os.environ['TUNNELO_CENTRAL']
+webbauth.flask_user = lambda: _fraga("user_for")
+webbauth.flask_logout = lambda: _fraga("revoke")
+
+CHEF, ANNAN = "chef@example.test", "annan@example.test"
+
+
+def inloggad_som(namn):
+    return patch.object(webbauth, "user_for", return_value=namn and {"username": namn})
 
 
 class CentralAuthTests(unittest.TestCase):
     def setUp(self):
-        self.app = Flask(__name__)
-        self.app.secret_key = 'synthetic-secret'
-        self.users = {'chef@example.test': {'epost': 'chef@example.test', 'admin': True}}
-        self.trusted = Mock(return_value=None)
-        namespace = dict(app=self.app, session=session, request=request, g=g, redirect=redirect,
-                         url_for=url_for, central=central, threading=threading, time=SimpleNamespace(sleep=lambda _: None),
-                         las_anvandare=lambda: self.users, finns_admin=lambda: True, AUTHVAGAR=(),
-                         trusted_epost=self.trusted, glom_enhet=Mock())
-        names = {'inloggad', 'ar_admin', 'logga_in', 'krav_login', 'logout', 'bevaka_central_socket'}
-        tree = ast.parse(Path(__file__).with_name('webapp.py').read_text())
-        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-        for node in nodes: node.decorator_list = []
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'webapp.py', 'exec'), namespace)
-        self.namespace = namespace
-        self.app.before_request(namespace['krav_login'])
-        self.app.add_url_rule('/', 'home', lambda: 'start')  # öppen
-        self.app.add_url_rule('/terminal', 'terminal', lambda: jsonify(dict(session)))
-        self.app.add_url_rule('/login', 'login', lambda: 'login')
-        self.app.add_url_rule('/logout', 'logout', namespace['logout'])
-        self.client = self.app.test_client()
-        self.client.set_cookie('ais_session', 'synthetic-token')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        test_stod.kopiera(Path(self.tmp.name))
+        with patch.dict(sys.modules, webbauth=webbauth):
+            self.w = test_stod.ladda(self.tmp.name, TUNNELO_CENTRAL=f"chefen={CHEF}")
+        self.konton({CHEF: True, ANNAN: False})
+        self.k = self.w.app.test_client()
+        self.k.set_cookie("ais_session", "synthetic-token")
 
-    def test_exact_mapping_revalidation_and_no_trusted_device(self):
-        with patch.object(webbauth, 'user_for', side_effect=[{'username': 'chefen'}, None]):
-            response = self.client.get('/terminal')
-            self.assertEqual(response.json['epost'], 'chef@example.test')
-            self.assertTrue(response.json['ais_central'])
-            self.assertTrue(response.json['admin'])
-            self.assertFalse(any('tunnelo_device' in value for value in response.headers.getlist('Set-Cookie')))
-            self.assertEqual(self.client.get('/terminal').status_code, 302)
-        with self.client.session_transaction() as state:
-            self.assertNotIn('inloggad', state)
-            self.assertNotIn('epost', state)
-        self.trusted.assert_not_called()
+    def konton(self, d):
+        self.w.spara_anvandare({e: {"epost": e, "admin": a} for e, a in d.items()})
 
-    def test_other_identity_or_missing_mapping_is_denied(self):
-        for central in [{'username': 'intruder'}, {'username': 'chefen'}]:
-            self.users = {}
-            with patch.object(webbauth, 'user_for', return_value=central):
-                self.assertEqual(self.client.get('/terminal').status_code, 302)
+    def session(self):
+        with self.k.session_transaction() as s:
+            return dict(s)
 
-    def test_native_session_remains_native(self):
-        self.users['native@example.test'] = {'epost': 'native@example.test', 'admin': False}
-        with self.client.session_transaction() as state:
-            state.update(inloggad=True, epost='native@example.test', admin=False)
-        with patch.object(webbauth, 'user_for', side_effect=AssertionError('must use native session')):
-            response = self.client.get('/terminal')
-            self.assertEqual(response.json['epost'], 'native@example.test')
-            self.assertFalse(response.json['admin'])
-            self.assertNotIn('ais_central', response.json)
+    def egen_inloggning(self, epost, admin):
+        with self.k.session_transaction() as s:
+            s.update(inloggad=True, epost=epost, admin=admin)
 
-    def test_removed_or_demoted_account_loses_access_at_once(self):
-        self.users['native@example.test'] = {'epost': 'native@example.test', 'admin': False}
-        with self.client.session_transaction() as state:
-            state.update(inloggad=True, epost='native@example.test', admin=True)
-        with patch.object(webbauth, 'user_for', return_value=None):
-            self.assertFalse(self.client.get('/terminal').json['admin'])
-            del self.users['native@example.test']
-            self.assertEqual(self.client.get('/terminal').status_code, 302)
+    def test_provas_vid_varje_anrop_och_gor_inte_webblasaren_kand(self):
+        with inloggad_som("chefen"):
+            svar = self.k.get("/users")
+        self.assertEqual(svar.status_code, 200)
+        self.assertFalse([v for v in svar.headers.getlist("Set-Cookie") if "tunnelo_device" in v])
+        self.assertEqual(self.session()["epost"], CHEF)
+        # Även en känd webbläsare stängs ute när inloggningen återkallas.
+        self.k.set_cookie("tunnelo_device", self.w.betro_enhet(CHEF))
+        with inloggad_som(None):
+            self.assertEqual(self.k.get("/users").status_code, 302)
+        self.assertNotIn("inloggad", self.session())
+        self.assertNotIn("epost", self.session())
 
-    def test_service_failure_fails_closed(self):
-        with patch.object(webbauth, 'user_for', side_effect=RuntimeError('unavailable')):
-            self.assertEqual(self.client.get('/terminal').status_code, 503)
+    def test_annat_namn_eller_konto_som_saknas(self):
+        with inloggad_som("okand"):
+            self.assertEqual(self.k.get("/terminal").status_code, 302)
+        self.konton({ANNAN: True})
+        with inloggad_som("chefen"):
+            self.assertEqual(self.k.get("/terminal").status_code, 302)
 
-    def test_logout_revokes_central(self):
-        with patch.object(webbauth, 'user_for', return_value={'username': 'chefen'}), patch.object(webbauth, 'revoke') as revoke:
-            self.assertEqual(self.client.get('/logout').status_code, 302)
-            revoke.assert_called_once_with('synthetic-token')
-        with self.client.session_transaction() as state:
-            self.assertNotIn('inloggad', state)
+    def test_egen_inloggning_fragar_inte(self):
+        self.egen_inloggning(ANNAN, False)
+        with patch.object(webbauth, "user_for", side_effect=AssertionError("ska inte frågas")):
+            self.assertEqual(self.k.get("/terminal").status_code, 200)
+        self.assertNotIn("ais_central", self.session())
 
-    def test_websocket_rechecks_and_closes_on_revoke_or_failure(self):
-        for error in [None, RuntimeError('unavailable')]:
-            socket = SimpleNamespace(connected=True, close=Mock())
-            with self.app.test_request_context('/', headers={'Cookie': 'ais_session=synthetic-token'}):
-                session['ais_central'] = True
-                with patch('threading.Thread') as thread, patch.object(webbauth, 'user_for', return_value=None, side_effect=error):
-                    self.namespace['bevaka_central_socket'](socket)
-                    thread.call_args.kwargs['target']()
-                    socket.close.assert_called_once()
+    def test_andrad_roll_och_borttaget_konto_galler_direkt(self):
+        self.egen_inloggning(ANNAN, True)
+        with inloggad_som(None):
+            self.k.get("/terminal")
+            self.assertFalse(self.session()["admin"])
+            self.konton({CHEF: True})
+            self.assertEqual(self.k.get("/terminal").status_code, 302)
+
+    def test_stangt_nar_tjansten_inte_svarar(self):
+        with patch.object(webbauth, "user_for", side_effect=RuntimeError("nere")):
+            self.assertEqual(self.k.get("/terminal").status_code, 503)
+
+    def test_utloggning_aterkallar(self):
+        with inloggad_som("chefen"), patch.object(webbauth, "revoke") as revoke:
+            self.assertEqual(self.k.get("/logout").status_code, 302)
+            revoke.assert_called_once_with("synthetic-token")
+        self.assertNotIn("inloggad", self.session())
+
+    def test_websocket_stangs_vid_aterkallelse_och_fel(self):
+        for fel in (None, RuntimeError("nere")):
+            ws = SimpleNamespace(connected=True, close=Mock())
+            with self.w.app.test_request_context(headers={"Cookie": "ais_session=synthetic-token"}):
+                self.w.session["ais_central"] = True
+                with patch("threading.Thread") as trad, patch("time.sleep"), \
+                        patch.object(webbauth, "user_for", return_value=None, side_effect=fel):
+                    self.w.bevaka_central_socket(ws)
+                    trad.call_args.kwargs["target"]()
+            ws.close.assert_called_once()
 
 
-if __name__ == '__main__': unittest.main()
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,10 @@ use crate::Fel;
 use karna::session::Dator;
 use std::collections::BTreeSet;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Arc,
+};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
@@ -34,7 +37,14 @@ impl Delat {
             if libc::ftruncate(fd.as_raw_fd(), n as i64) < 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
-            let p = libc::mmap(std::ptr::null_mut(), n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), 0);
+            let p = libc::mmap(
+                std::ptr::null_mut(),
+                n,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            );
             if p == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error().into());
             }
@@ -64,12 +74,17 @@ impl Fangst for Fanga {
     fn ny() -> Result<Self, Fel> {
         let (c, nr) = x11rb::connect(None)?;
         let sk = &c.setup().roots[nr];
-        let (rot, b, h, djup) = (sk.root, sk.width_in_pixels as usize, sk.height_in_pixels as usize, sk.root_depth);
+        let (rot, b, h, djup) =
+            (sk.root, sk.width_in_pixels as usize, sk.height_in_pixels as usize, sk.root_depth);
         let bpp = c.setup().pixmap_formats.iter().find(|f| f.depth == djup).map(|f| f.bits_per_pixel);
         if bpp != Some(32) || c.setup().image_byte_order != xproto::ImageOrder::LSB_FIRST {
             return Err("skärmens färgformat stöds inte".into());
         }
-        for (e, namn) in [(damage::X11_EXTENSION_NAME, "DAMAGE"), (shm::X11_EXTENSION_NAME, "MIT-SHM"), (xfixes::X11_EXTENSION_NAME, "XFIXES")] {
+        for (e, namn) in [
+            (damage::X11_EXTENSION_NAME, "DAMAGE"),
+            (shm::X11_EXTENSION_NAME, "MIT-SHM"),
+            (xfixes::X11_EXTENSION_NAME, "XFIXES"),
+        ] {
             c.extension_information(e)?.ok_or(format!("X-servern saknar {namn}"))?;
         }
         c.damage_query_version(1, 1)?.reply()?;
@@ -77,7 +92,11 @@ impl Fangst for Fanga {
         let skada = c.generate_id()?;
         c.damage_create(skada, rot, damage::ReportLevel::NON_EMPTY)?.check()?;
         c.xfixes_select_cursor_input(rot, xfixes::CursorNotifyMask::DISPLAY_CURSOR)?.check()?;
-        c.change_window_attributes(rot, &xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::STRUCTURE_NOTIFY))?.check()?;
+        c.change_window_attributes(
+            rot,
+            &xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::STRUCTURE_NOTIFY),
+        )?
+        .check()?;
         let (minne, fd) = Delat::ny(b * h * 4)?;
         let seg = c.generate_id()?;
         c.shm_attach_fd(seg, fd, false)?.check()?;
@@ -92,7 +111,9 @@ impl Fangst for Fanga {
             match e {
                 Event::DamageNotify(_) => ny = true,
                 Event::XfixesCursorNotify(_) => self.ny_pekare = true,
-                Event::ConfigureNotify(e) if e.window == self.rot && (e.width as usize, e.height as usize) != (self.b, self.h) => {
+                Event::ConfigureNotify(e)
+                    if e.window == self.rot && (e.width as usize, e.height as usize) != (self.b, self.h) =>
+                {
                     return Err("skärmen bytte storlek".into());
                 }
                 Event::Error(e) => return Err(format!("X: {e:?}").into()),
@@ -107,7 +128,19 @@ impl Fangst for Fanga {
         Ok(ny)
     }
     fn hamta(&mut self) -> Result<(&[u8], usize), Fel> {
-        self.c.shm_get_image(self.rot, 0, 0, self.b as u16, self.h as u16, !0, ImageFormat::Z_PIXMAP.into(), self.seg, 0)?.reply()?;
+        self.c
+            .shm_get_image(
+                self.rot,
+                0,
+                0,
+                self.b as u16,
+                self.h as u16,
+                !0,
+                ImageFormat::Z_PIXMAP.into(),
+                self.seg,
+                0,
+            )?
+            .reply()?;
         // Säkert: servern skriver bara medan den svarar på frågan ovan.
         let px = unsafe { std::slice::from_raw_parts(self.minne.p, self.minne.n) };
         for (u, p) in self.ut.chunks_exact_mut(4).zip(px.chunks_exact(4)) {
@@ -120,12 +153,22 @@ impl Fangst for Fanga {
             return None;
         }
         let r = self.c.xfixes_get_cursor_image().ok()?.reply().ok()?;
-        let px = r.cursor_image.iter().flat_map(|p| {
-            let [b, g, r, a] = p.to_le_bytes();
-            let hel = |v: u8| if a == 0 { 0 } else { (v as u32 * 255 / a as u32).min(255) as u8 };
-            [hel(r), hel(g), hel(b), a]
-        }).collect();
-        (r.width > 0 && r.height > 0).then_some(Pekarform { b: r.width as usize, h: r.height as usize, x: r.xhot, y: r.yhot, px })
+        let px = r
+            .cursor_image
+            .iter()
+            .flat_map(|p| {
+                let [b, g, r, a] = p.to_le_bytes();
+                let hel = |v: u8| if a == 0 { 0 } else { (v as u32 * 255 / a as u32).min(255) as u8 };
+                [hel(r), hel(g), hel(b), a]
+            })
+            .collect();
+        (r.width > 0 && r.height > 0).then_some(Pekarform {
+            b: r.width as usize,
+            h: r.height as usize,
+            x: r.xhot,
+            y: r.yhot,
+            px,
+        })
     }
 }
 
@@ -151,7 +194,8 @@ impl Styr {
         let (min, max) = (c.setup().min_keycode, c.setup().max_keycode);
         let k = c.get_keyboard_mapping(min, max - min + 1)?.reply()?;
         let per = k.keysyms_per_keycode;
-        let ledig = k.keysyms.chunks(per as usize).rposition(|k| k.iter().all(|s| *s == 0)).map(|n| min + n as u8);
+        let ledig =
+            k.keysyms.chunks(per as usize).rposition(|k| k.iter().all(|s| *s == 0)).map(|n| min + n as u8);
         Ok(Styr { c, rot, nere: BTreeSet::new(), rull: (0.0, 0.0), ledig, per, stopp })
     }
     fn mata(&self, typ: u8, vad: u8, x: i16, y: i16) {
@@ -159,7 +203,11 @@ impl Styr {
         let _ = self.c.flush();
     }
     fn tryck(&mut self, typ: u8, vad: u8, ner: bool) {
-        if ner { self.nere.insert((typ, vad)); } else { self.nere.remove(&(typ, vad)); }
+        if ner {
+            self.nere.insert((typ, vad));
+        } else {
+            self.nere.remove(&(typ, vad));
+        }
         self.mata(if ner { typ } else { typ + 1 }, vad, 0, 0);
     }
     fn klick(&self, vad: u8) {
@@ -222,10 +270,22 @@ impl Dator for Styr {
         self.rull = (self.rull.0 + dx.clamp(-500.0, 500.0), self.rull.1 + dy.clamp(-500.0, 500.0));
         for _ in 0..50 {
             let k = match self.rull {
-                (_, y) if y >= KLICK => { self.rull.1 -= KLICK; 5 }
-                (_, y) if y <= -KLICK => { self.rull.1 += KLICK; 4 }
-                (x, _) if x >= KLICK => { self.rull.0 -= KLICK; 7 }
-                (x, _) if x <= -KLICK => { self.rull.0 += KLICK; 6 }
+                (_, y) if y >= KLICK => {
+                    self.rull.1 -= KLICK;
+                    5
+                }
+                (_, y) if y <= -KLICK => {
+                    self.rull.1 += KLICK;
+                    4
+                }
+                (x, _) if x >= KLICK => {
+                    self.rull.0 -= KLICK;
+                    7
+                }
+                (x, _) if x <= -KLICK => {
+                    self.rull.0 += KLICK;
+                    6
+                }
                 _ => return,
             };
             self.klick(k);

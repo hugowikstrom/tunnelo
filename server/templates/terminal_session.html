@@ -246,10 +246,8 @@ const tr = (sv, en) => LANG === 'en' ? en : sv;   // enkel tvåspråkighet
 const NYCKEL = 'tunnelo_ssh';
 let sock = null, term = null, fit = null, aktivtAuth = null;
 let startKommando = '', startSkickat = false;  // körs automatiskt vid anslutning
-// Sant när startkommandot är ett tmux/screen-anrop. De är återanslutande till
-// sin natur ("new -A", "-DR") och fäster vid sessionen som redan finns, så de
-// är ofarliga att köra om vid varje återanslutning. Ett eget kommando kan ha
-// sidoeffekter och körs därför bara första gången.
+// Sant för tmux och screen, som fäster vid en session som redan finns och därför kan
+// köras om vid varje återanslutning. Ett eget kommando körs bara första gången.
 let startAterupptagbart = false;
 
 // Sparade anslutningar hämtas från servern (sanningen), inte localStorage
@@ -262,19 +260,12 @@ async function laddaMina(){
 function minPost(){ return MINA.find(c => c.user===USER && c.host===HOST && String(c.port)===String(PORT)); }
 let avsiktligStang = false, aterBackoff = 1000;  // för auto-återanslutning
 let aterForsok = 0;
-// Taket finns för att en portal som är nere på riktigt inte ska ha en flik
-// hamrande på sig i evighet. Med backofftaket på 30 s är 60 försök ungefär en
-// halvtimmes tålamod — det täcker en omstartad tjänst, ett nätbyte eller en
-// tågtunnel utan att kräva omladdning av sidan. Räknaren nollställs dessutom
-// varje gång fliken blir synlig, så budgeten är alltid hel när man kommer
-// tillbaka till datorn.
+// Med högst 30 s mellan försöken är 60 försök ungefär en halvtimme. Räknaren börjar om
+// när fliken blir synlig.
 const MAX_ATERFORSOK = 60;
 
-// Vakthund. Servern svarar på varje ping, och tystnad längre än så här betyder
-// att anslutningen är död även om webbläsaren inte sagt till. Det är den
-// vanligaste formen av avbrott här: TCP-anslutningen överlever i det tysta
-// medan andra änden är borta, onclose dröjer i minuter, och skärmen står svart
-// utan att någon återanslutning startar.
+// Servern svarar på varje ping. Är det tyst längre än så här är anslutningen död, även
+// om webbläsaren inte märkt det än: en bruten TCP-förbindelse kan se levande ut i minuter.
 const PING_INTERVALL = 20000;   // ping var 20:e sekund
 const TYSTNADSGRANS = 70000;    // tre missade svar → riv och koppla om
 let senasteMottaget = 0;
@@ -300,19 +291,10 @@ function skicka(d){
   if(term && (!PEKSKARM || document.activeElement === term.textarea)) term.focus();
 }
 // ---- Urklipp ------------------------------------------------------------
-// Kopiering får inte hänga på navigator.clipboard. API:t finns bara i secure
-// context, och portalen kan nås över vanlig HTTP på ett eget nät — där är
-// navigator.clipboard undefined. Den gamla koden anropade writeText rakt av, så
-// det blev ett TypeError innan .catch() ens hann kopplas in: kopieraknappen
-// gjorde ingenting alls, och undantaget slog dessutom ut tangentbordshanteraren
-// så att Ctrl+C slutade fungera som avbryt.
-//
-// Tre lager, i tur och ordning tills ett håller:
-//   1. navigator.clipboard.writeText — https, det normala
-//   2. execCommand('copy')           — fungerar över http, kräver användargest
-//   3. kopiepanelen                  — texten visas, användaren kopierar själv
-// Alla anropsställen är knapp- eller tangenttryck, så gesten finns när lager 2
-// behövs. Lager 3 kan inte misslyckas: det är webbläsarens egen markering.
+// Tre sätt, i tur och ordning tills ett fungerar:
+//   1. navigator.clipboard   finns bara över https
+//   2. execCommand('copy')   fungerar även över http
+//   3. kopiepanelen          texten visas och användaren kopierar själv
 async function kopieraText(text){
   if(!text) return false;
   if(navigator.clipboard && navigator.clipboard.writeText){
@@ -322,9 +304,7 @@ async function kopieraText(text){
   try {
     const ta = document.createElement('textarea');
     ta.value = text;
-    // Utanför bild, men fortfarande renderad. display:none eller
-    // visibility:hidden gör att markeringen inte går att sätta, och då
-    // kopierar execCommand tomt utan att säga ifrån.
+    // Utanför bilden. Ett dolt fält går inte att markera, och då kopieras ingenting.
     ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0';
     document.body.appendChild(ta);
@@ -440,10 +420,7 @@ function anslutMed(auth){
     if(e.type !== 'keydown') return true;
     const kopiera = () => { const s = term.getSelection();
       if(!s) return false;
-      // kopieraText kastar aldrig — går urklippet inte att skriva till visas
-      // texten i panelen i stället. Tidigare stod här ett rakt anrop på
-      // navigator.clipboard, och över http slog det TypeError härifrån, mitt
-      // i xterms tangenthanterare. Då dog även ^C-vägen nedan.
+      // kopieraText kastar aldrig. Ett fel här skulle stänga av tangenterna.
       kopieraText(s).then(ok => { if(!ok) oppnaKopiepanel('kopiera', s); });
       term.clearSelection(); return true; };
     if(e.ctrlKey && !e.shiftKey && (e.code === 'KeyC' || e.code === 'Insert')){
@@ -463,10 +440,8 @@ function anslutMed(auth){
   term.onSelectionChange(() => sparaMarkering(term.getSelection()));
   window.addEventListener('resize', skickaResize);
   if(window.visualViewport) window.visualViewport.addEventListener('resize', skickaResize);
-  // Återanslut direkt när fliken blir synlig igen (mobil: skärm låst/upp).
-  // Räknaren nollställs: en flik som legat vilande i timmar ska inte möta ett
-  // uttömt försökskonto, och en gömd flik hinner aldrig pinga (webbläsaren
-  // strypter timers i bakgrunden) så tystnaden säger ingenting om nätet.
+  // Återanslut direkt när fliken blir synlig igen. En dold flik får inte pinga, så
+  // tystnaden dit säger ingenting om nätet.
   document.addEventListener('visibilitychange', () => {
     if(document.hidden) return;
     aterForsok = 0;
@@ -499,17 +474,10 @@ function kopplaSocket(){
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   sock = new WebSocket(proto + '://' + location.host + '/terminal/ws');
   sock.onopen = () => {
-    // Backoff återställs INTE här. Websocketen öppnas alltid — det är
-    // SSH-anslutningen bakom den som kan fallera, efter att socketen
-    // etablerats. Nollställer man här växer fördröjningen aldrig, och ett
-    // ihållande SSH-fel blir en loop på en sekund som hamrar sshd tills
-    // den slår i MaxStartups. Återställningen sker i onmessage istället,
-    // när sessionen bevisligen fungerar.
-    // Starta vakthundens klocka här, inte vid första utdatan: en socket som
-    // öppnas men vars SSH-sida aldrig svarar ska också rivas och provas om.
+    // Väntetiden nollställs inte här utan i onmessage. Websocketen öppnas alltid, det
+    // är SSH-anslutningen bakom den som kan fallera. Annars provas den varje sekund.
     senasteMottaget = Date.now();
-    // pong:true = "jag känner igen sentineln och ritar inte ut den". Utan
-    // flaggan svarar servern inte på pingen — se webapp.py.
+    // pong: den här sidan känner igen svaret på ping, se terminal_ws() i ssh.py.
     sock.send(JSON.stringify(Object.assign(
       {host:HOST, port:PORT, user:USER, cols:term.cols, rows:term.rows, pong:true},
       aktivtAuth)));
@@ -517,9 +485,7 @@ function kopplaSocket(){
     if(!PEKSKARM) term.focus();  // på mobil: öppna inte tangentbordet automatiskt
   };
   sock.onmessage = (ev) => {
-    // Servern markerar permanenta fel med en sentinel. Utan den kan klienten
-    // inte skilja ett felmeddelande från skaldata — båda kommer över samma
-    // socket — och skulle tolka felet som en levande session.
+    // Ett permanent fel. Det går i samma ström som texten på skärmen, därav märket.
     if(typeof ev.data === 'string' && ev.data.startsWith('\x00TUNNELO-STOPP\x00')){
       avsiktligStang = true;              // ingen återanslutning
       term.write(ev.data.slice(15));
@@ -528,20 +494,14 @@ function kopplaSocket(){
         'Fix the error above and reload the page.') + ']\x1b[0m\r\n');
       return;
     }
-    // Först nu vet vi att SSH-sessionen lever. Nolla räknarna.
-    // Pongen räknas: servern skickar den först efter att skalet öppnats, så
-    // den är lika giltigt livstecken som skaldata — och under en session där
-    // man läser utan att skriva är den det enda som kommer.
+    // Först nu är det säkert att skalet lever. Pongen räknas, den kommer bara då.
     aterBackoff = 1000;
     aterForsok = 0;
     senasteMottaget = Date.now();
     if(ev.data === PONG) return;   // livstecken, inget att rita ut
     term.write(ev.data);
-    // Kör startkommandot en kort stund efter första skal-utdatan. Vid
-    // återanslutning körs det om för tmux/screen (se startAterupptagbart) —
-    // annars landar man på ett naket skal efter varje nätavbrott och får
-    // fästa vid sessionen för hand, vilket är precis det den beständiga
-    // sessionen skulle slippa.
+    // Startkommandot väntar på första texten från skalet. För tmux och screen körs det
+    // även vid återanslutning, se startAterupptagbart.
     if(startKommando && !startSkickat){
       startSkickat = true;
       setTimeout(() => skicka(startKommando + '\r'), 500);
@@ -575,11 +535,8 @@ function byggStart(klient, cmd, mus, sess){
   if(klient === 'tmux'){
     // "tmux set -g mouse on \; new …" slår på mus globalt före anslutning
     const pre = mus ? 'tmux set -g mouse on \\; ' : 'tmux ';
-    // -D kopplar bort klienter som redan hänger på sessionen, precis som -D i
-    // "screen -DR" nedan. Efter ett nätavbrott sitter den gamla klienten kvar
-    // tills sshd märker att den är död, och tmux storleksanpassar fönstret
-    // efter den minsta anslutna klienten — den döda skärmen krymper alltså
-    // den levande. Med -D äger den nya anslutningen sessionen ensam.
+    // -D kopplar bort fönster som redan är anslutna. Efter ett avbrott ligger det
+    // gamla kvar en stund, och tmux krymper annars till det minsta fönstret.
     const nytt = `new -A -D -s ${s}`;
     return cmd ? `${pre}${nytt} -- bash -lc '${cmd}; exec bash'` : `${pre}${nytt}`;
   }
@@ -700,14 +657,9 @@ function ritaTbar(){
 }
 // --- Tal-till-text: källa, modell och språk ------------------------------
 //
-// Två källor med olika avvägning:
-//   server      — whisper.cpp i stacken. Ljudet lämnar aldrig maskinen, och
-//                 modellvalet är ett val av vilken instans som svarar.
-//   webblasare  — webbläsarens egen taligenkänning. Ingen modell att ladda
-//                 och inget att vänta på, men i Chrome skickas ljudet till
-//                 Google för igenkänning. Safari på iOS kan göra det på
-//                 enheten. Det är alltså ett medvetet undantag från att allt
-//                 annat i stacken körs lokalt — därför inte förvalt.
+// Två källor:
+//   server      whisper på servern. Ljudet lämnar den aldrig.
+//   webblasare  webbläsarens egen. Chrome skickar då ljudet till Google.
 const TALIGENKANNING = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 // Web Speech vill ha BCP-47 med region, whisper använder ISO 639-1. De vanliga
@@ -807,10 +759,8 @@ kopKn.addEventListener('click', async () => {
   // (mobilen släcker markeringen redan när man trycker på knappen)
   const sel = (term && term.getSelection()) || hamtaMarkering();
   if(!sel){
-    // Ingen markering är normaltillståndet, inte ett undantag: med mouse-mode
-    // på i tmux går dragningen dit och xterm ser aldrig någon markering. Den
-    // gamla röda blinken lämnade användaren utan väg vidare — öppna panelen,
-    // där texten går att markera utan att musen är inblandad.
+    // Med musen på i tmux ser sidan aldrig markeringen. Panelen visar texten så att
+    // den går att markera ändå.
     oppnaKopiepanel('kopiera');
     return;
   }

@@ -72,7 +72,11 @@ impl Flode {
     /// På en snabb lina beror en kö på att webbläsaren är upptagen. Sämre film
     /// hjälper inte mot det. Är linan inte mätt än gissas ingenting.
     fn golv(&self) -> u32 {
-        if self.lina.is_empty() { LAGST } else { (self.lina() / 5).clamp(LAGST, HOGST) }
+        if self.lina.is_empty() {
+            LAGST
+        } else {
+            (self.lina() / 5).clamp(LAGST, HOGST)
+        }
     }
 
     /// Filmen börjar: gå direkt till det linan bär, i stället för att visa
@@ -94,7 +98,9 @@ impl Flode {
         if self.lina.len() == LINA_MINNS {
             self.lina.pop_front();
         }
-        self.lina.push_back((byte as f64 * 0.008 / tid.as_secs_f64()).clamp(LAGST as f64, LINA_HOGST as f64) as u32);
+        self.lina.push_back(
+            (byte as f64 * 0.008 / tid.as_secs_f64()).clamp(LAGST as f64, LINA_HOGST as f64) as u32
+        );
     }
 
     fn svarstid(&mut self, rtt: Duration, nu: Instant) {
