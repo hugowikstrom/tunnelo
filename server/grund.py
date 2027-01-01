@@ -14,6 +14,7 @@ from datetime import timedelta
 
 from flask import Flask, redirect, request, session, url_for
 from flask_sock import Sock
+from wsproto.events import Ping
 
 import sprak
 
@@ -127,6 +128,53 @@ app.config["SESSION_COOKIE_SECURE"] = os.environ.get("TUNNELO_OSAKER_KAKA") != "
 app.logger.setLevel(logging.INFO)
 app.wsgi_app = Underlag(app.wsgi_app)
 sock = Sock(app)
+
+
+class HelaSkrivningar:
+    """Socketen under en websocket, med ett lås runt varje skrivning.
+
+    simple-websocket skriver från två trådar: vår, och dess egen som pingar och
+    svarar på ping. Är linan full delar kärnan upp en stor skrivning, och den
+    andra trådens byte kan då hamna mitt i ett meddelande."""
+    def __init__(self, inre):
+        self._inre, self._las = inre, threading.Lock()
+
+    def send(self, data):
+        with self._las:
+            self._inre.sendall(data)
+        return len(data)
+
+    def __getattr__(self, namn):
+        return getattr(self._inre, namn)
+
+
+# Sekunder mellan serverns livstecken på en websocket. Noll stänger av dem.
+WS_PING = int(os.environ.get("TUNNELO_WS_PING", "25"))
+
+
+def hall_vaken(ws):
+    """Pinga webbläsaren så länge anslutningen finns.
+
+    En dold flik får knappt köra sina egna klockor, och en lina där inget går på
+    en kvart glöms av routrar och brandväggar på vägen: terminalen i en
+    bakgrundsflik kopplades om var 15–50:e minut. Webbläsaren svarar på pingen
+    även när sidan sover, och det räcker att paketen går.
+
+    Ett uteblivet svar river ingenting. En telefon som sover en stund ska hitta
+    sitt skal när den vaknar; är den borta på riktigt märker TCP det till slut.
+    Därför inte simple-websockets egen ping, som stänger efter ett missat varv."""
+    if not WS_PING:
+        return
+
+    def slinga():
+        while ws.connected:
+            time.sleep(WS_PING)
+            try:
+                ws.sock.send(ws.ws.send(Ping()))
+            except Exception:
+                return   # stängd under tiden
+
+    threading.Thread(target=slinga, daemon=True).start()
 
 
 # --- Språk -------------------------------------------------------------------

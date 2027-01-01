@@ -146,6 +146,40 @@ class SkarmTests(unittest.TestCase):
         self.assertEqual(s.recv(1), b"")
         s.close()
 
+    def test_servern_pingar_och_river_inget_nar_svaret_uteblir(self):
+        """Pingen håller linan vid liv genom routrar. Den är inget dödsbud."""
+        hall_vaken, sov = self.w.hall_vaken, time.sleep
+        from wsproto import ConnectionType, WSConnection
+        from wsproto.events import AcceptConnection, Ping, Request
+        a, b = socket.socketpair()
+        b.settimeout(3)
+        # En öppen wsproto-anslutning på serversidan, utan nät.
+        srv, kli = WSConnection(ConnectionType.SERVER), WSConnection(ConnectionType.CLIENT)
+        srv.receive_data(kli.send(Request(host="x", target="/")))
+        kli.receive_data(srv.send(AcceptConnection()))
+
+        class Ws:
+            connected, sock, ws = True, self.w._HelaSkrivningar(a), srv
+        with mock.patch.object(hall_vaken.__globals__["time"], "sleep", lambda s: sov(0.02 if s > 1 else s)):
+            hall_vaken(Ws)
+            # Ingen svarar, och pingarna fortsätter ändå att komma.
+            for _ in range(3):
+                kli.receive_data(b.recv(64))
+            self.assertGreaterEqual(sum(isinstance(e, Ping) for e in kli.events()), 3)
+            self.assertTrue(Ws.connected)
+            Ws.connected = False
+            sov(0.1)
+        b.setblocking(False)
+        try:
+            while b.recv(4096):
+                pass
+        except BlockingIOError:
+            pass
+        time.sleep(0.1)
+        with self.assertRaises(BlockingIOError):   # slingan har slutat
+            b.recv(64)
+        a.close(), b.close()
+
     def test_samtidiga_skrivningar_flatas_inte(self):
         a, b = socket.socketpair()
         s = self.w._HelaSkrivningar(a)

@@ -15,7 +15,7 @@ import time
 import paramiko
 from flask import render_template, request, send_file, session
 
-from grund import app, DATA, rakna_oppen, sock
+from grund import app, DATA, HelaSkrivningar, hall_vaken, rakna_oppen, sock
 from inloggning import ar_admin, bevaka_central_socket, inloggad
 
 # Servrarna som får användas. Fylls på i webbläsaren, se anslutningar.py, eller med
@@ -169,6 +169,8 @@ def terminal_ws(ws):
     """
     if not inloggad():
         return
+    ws.sock = HelaSkrivningar(ws.sock)
+    hall_vaken(ws)
     bevaka_central_socket(ws)
     init = json.loads(ws.receive())
     # Flikar från en äldre version känner inte igen svaret och skulle skriva ut det.

@@ -843,6 +843,12 @@ for(const h of ['pointermove', 'pointerdown']) window.addEventListener(h, (e) =>
 // Staplarna i helskärm: fyra är snabbt svar, noll är ingen kontakt.
 function laget(niva, text){ $('installningar').dataset.niva = niva; $('lage').textContent = text; }
 laget(0, T('Ansluter…', 'Connecting…'));
+// En stor bild på en långsam lina kan ta flera sekunder, och under tiden hörs
+// inget: webbläsaren lämnar bara ut hela meddelanden. Åtta sekunder rev sådana
+// anslutningar, och varje ny början kostar en hel bild till.
+const TYST_GRANS = 15000;
+let pulsFore = performance.now(), vaken = pulsFore;
+document.addEventListener('visibilitychange', () => { vaken = performance.now(); });
 setInterval(() => {
   if(!ansluten) matpunkt(null, 0, 0);
   if(!ansluten) return laget(0, stoppad ? T('Frånkopplad', 'Disconnected') : T('Ansluter…', 'Connecting…'));
@@ -855,7 +861,14 @@ setInterval(() => {
   // Ett uteblivet svar syns inte i den senast mätta tiden.
   if(tyst > 3000) laget(0, T('Inget svar', 'No response'));
   else laget(svar < 50 ? 4 : svar < 100 ? 3 : svar < 200 ? 2 : 1, `${svar} ms · ${bilder} ${T('b/s', 'fps')} · ${mbit} Mbit/s`);
-  if(tyst > 8000 && !document.hidden){ skarm.koppla_ner(); igen(); }
+  // Tystnad medan sidan sov säger inget om linan. En dold flik får pinga högst
+  // en gång i minuten, och en dator i vila inte alls, så den första pulsen efter
+  // uppvaknandet såg alltid minst åtta tysta sekunder och rev en frisk anslutning.
+  // Därför räknas tystnaden först från att pulsen åter går i takt.
+  const nu = performance.now();
+  if(document.hidden || nu - pulsFore > 3000) vaken = nu;
+  pulsFore = nu;
+  if(Math.min(tyst, nu - vaken) > TYST_GRANS){ skarm.koppla_ner(); igen(); }
 }, 1000);
 
 if(!('VideoDecoder' in window)) status(T('Webbläsaren saknar WebCodecs. Använd en aktuell Chrome, Edge, Safari eller Firefox på datorn.', 'The browser lacks WebCodecs. Use a current Chrome, Edge, Safari or Firefox on a computer.'));

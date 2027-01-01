@@ -15,7 +15,7 @@ import time
 
 from flask import redirect, render_template, request, session, url_for
 
-from grund import app, rakna_oppen, sock
+from grund import app, HelaSkrivningar as _HelaSkrivningar, hall_vaken, rakna_oppen, sock
 from inloggning import ar_admin, bevaka_central_socket, inloggad
 
 
@@ -208,24 +208,6 @@ def skarm_statistik_data():
     return skarm_sammanstall(las(fran, till), fran, till)
 
 
-class _HelaSkrivningar:
-    """Socketen under en websocket, med ett lås runt varje skrivning.
-
-    simple-websocket skriver från två trådar: vår, och dess egen som svarar på
-    ping. Är linan full delar kärnan upp en stor skrivning, och den andra
-    trådens byte kan då hamna mitt i en bild."""
-    def __init__(self, inre):
-        self._inre, self._las = inre, threading.Lock()
-
-    def send(self, data):
-        with self._las:
-            self._inre.sendall(data)
-        return len(data)
-
-    def __getattr__(self, namn):
-        return getattr(self._inre, namn)
-
-
 @sock.route("/skarm/ws")
 def skarm_ws(ws):
     """Brygga: webbläsaren ↔ agenten. En websocketram motsvarar ett
@@ -235,6 +217,7 @@ def skarm_ws(ws):
     if not _skarm_ta_token(request.args.get("token", ""), session.get("epost")):
         return
     ws.sock = _HelaSkrivningar(ws.sock)
+    hall_vaken(ws)
     bevaka_central_socket(ws)
     # Utan detta väntar kärnan på att fylla paket, och en musrörelse eller en
     # liten bild kan bli liggande i tiotals millisekunder.
