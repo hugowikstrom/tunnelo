@@ -323,6 +323,7 @@ finns inget att visa.
 | `TUNNELO_SKARM` | | `nej` döljer serverns eget skrivbord |
 | `TUNNELO_STT_URL` | | whisper-server för tal till text. Utan den används webbläsarens egen |
 | `TUNNELO_STT_MODELLER`, `TUNNELO_STT_SPRAK` | , `auto` | val av modell, `namn=url\|etikett,…` där adressen får utelämnas, och språk |
+| `TUNNELO_WS_PING` | `25` | sekunder mellan serverns livstecken på terminalens och skrivbordets anslutningar, så att routrar på vägen inte glömmer en tyst lina. `0` stänger av |
 | `TUNNELO_KNOWN_HOSTS` | `known_hosts` i datakatalogen | godkända SSH-servrar |
 | `TUNNELO_RESEND_KEY` | | nyckel för utskick av inloggningslänkar |
 | `TUNNELO_SMTP_HOST/PORT/USER/PASS/FROM` | | SMTP i stället för Resend. Utan båda skrivs länken i loggen |
