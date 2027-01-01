@@ -14,6 +14,7 @@ use crate::bildlage::Bildlage;
 use crate::farg;
 use crate::flode::Flode;
 use crate::rutor::{foton_i_band, Rutminne, Svar, FILM_SLUT};
+use crate::snabb;
 use crate::statistik::{self, Lage, Logg, Sekund, Tid};
 use crate::Fel;
 use protokoll::rutor::{Ram, LITET, RUTA, STORT};
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 /// Så lång tid får en portion rutor ta på linan, och att räkna fram.
 const PORTION: Duration = Duration::from_millis(120);
 const RAKNETID: f64 = 60.0;
-/// Trådar som kopierar skärmbilden från grafikkortet.
+/// Trådar som läser skärmbilden från grafikkortet när färgerna ska räknas om.
 const LASTRADAR: usize = 4;
 /// Så länge får grafikkortet på sig att lämna ifrån sig en skärmbild.
 const LASTID: Duration = Duration::from_millis(250);
@@ -92,7 +93,8 @@ struct Inre {
     kodad: Instant,
     /// Skärmen på väg till `rutor`.
     /// Med rutorna som var foton innan färgerna minskades.
-    ram: Option<(Ram, Vec<bool>)>,
+    /// Sist rutornas avtryck, när avläsningen kunde räkna dem. Se `snabb`.
+    ram: Option<(Ram, Vec<bool>, Option<Vec<u64>>)>,
     /// Storleken på rutmeddelanden som klienten inte kvitterat.
     /// Med tiden den skickades och allt som då var på väg.
     rut_ute: VecDeque<(usize, Instant, usize)>,
@@ -394,25 +396,30 @@ impl Strom {
         let (mut px, farger) = self.med(|i| (std::mem::take(&mut i.ledig), i.bild.farger().tabell()));
         px.resize(br * ho, 0);
         // Hela rader av rutor till varje tråd.
-        let del = ho.div_ceil(LASTRADAR).next_multiple_of(RUTA);
-        let foton = std::thread::scope(|t| {
+        // Med alla färger är avläsningen en ren kopiering, och då är det minnet
+        // som sätter takten: uppmätt går två trådar lika fort som fyra, och de
+        // övriga står bara och väntar.
+        let tradar = if farger.is_some() { LASTRADAR } else { LASTRADAR.min(2) };
+        let del = ho.div_ceil(tradar).next_multiple_of(RUTA);
+        let band: Vec<(Vec<bool>, Option<Vec<u64>>)> = std::thread::scope(|t| {
             let mut tradar = Vec::new();
             for (ut, in_) in px.chunks_mut(del * br).zip(data.chunks(del * steg)) {
                 tradar.push(t.spawn(move || {
-                    for (ut, rad) in ut.chunks_mut(br).zip(in_.chunks(steg)) {
-                        let rad = rad[..br * 4]
-                            .chunks_exact(4)
-                            .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255]));
-                        ut.iter_mut().zip(rad).for_each(|(u, p)| *u = p);
-                    }
-                    let Some(t) = farger else { return Vec::new() };
+                    // Avtrycken gäller bildpunkterna som de lästes. Med färre
+                    // färger är det inte de som visas, och då får rutminnet
+                    // jämföra själv.
+                    let avtryck = snabb::las_band(ut, in_, br, steg, farger.is_none());
+                    let Some(t) = farger else { return (Vec::new(), avtryck) };
                     let foton = ut.chunks(br * RUTA).flat_map(|b| foton_i_band(b, br)).collect();
                     ut.iter_mut().for_each(|p| *p = farg::byt(t, *p));
-                    foton
+                    (foton, None)
                 }));
             }
-            tradar.into_iter().flat_map(|t| t.join().expect("lästråden")).collect()
+            tradar.into_iter().map(|t| t.join().expect("lästråden")).collect()
         });
+        let avtryck: Option<Vec<u64>> =
+            band.iter().map(|b| b.1.as_deref()).collect::<Option<Vec<_>>>().map(|a| a.concat());
+        let foton = band.into_iter().flat_map(|b| b.0).collect();
         self.med(|i| {
             if i.slakt != slakt {
                 return;
@@ -421,7 +428,7 @@ impl Strom {
             if let Some(t) = i.laser.take() {
                 i.sek.tid(Tid::Las, t.elapsed());
             }
-            i.ram = Some((Ram { b: br, h: ho, px }, foton));
+            i.ram = Some((Ram { b: br, h: ho, px }, foton, avtryck));
         });
     }
 
@@ -431,10 +438,10 @@ impl Strom {
         let mut takt = Takt { byte: 3000.0, ms: 0.2 };
         loop {
             let mut i = cv.wait_while(m.lock().unwrap(), |i| i.ram.is_none() && !i.vill_facit).unwrap();
-            if let Some((ram, foton)) = i.ram.take() {
+            if let Some((ram, foton, avtryck)) = i.ram.take() {
                 drop(i);
                 cv.notify_all(); // nästa bild kan läsas medan den här räknas
-                if let Err(e) = self.visa(&mut minne, &mut takt, &ram, foton) {
+                if let Err(e) = self.visa(&mut minne, &mut takt, &ram, foton, avtryck.as_deref()) {
                     eprintln!("rutor: {e}");
                     self.glom_rutor();
                 }
@@ -453,7 +460,14 @@ impl Strom {
     }
 
     /// Skickar en skärmbild, i portioner om den är stor.
-    fn visa(&self, minne: &mut Rutminne, takt: &mut Takt, ram: &Ram, foton: Vec<bool>) -> Result<(), Fel> {
+    fn visa(
+        &self,
+        minne: &mut Rutminne,
+        takt: &mut Takt,
+        ram: &Ram,
+        foton: Vec<bool>,
+        avtryck: Option<&[u64]>,
+    ) -> Result<(), Fel> {
         let (m, cv) = &*self.0;
         let borjan = Instant::now();
         let (mut forsta, mut tvinga) = (true, false);
@@ -477,7 +491,7 @@ impl Strom {
             minne.film_efter = film_efter;
             minne.foton.clone_from(&foton);
             let start = Instant::now();
-            let plan = minne.planera(ram, forsta);
+            let plan = minne.planera_med(ram, forsta, avtryck);
             let film = minne.film();
             if plan.tom() && !tvinga {
                 self.med(|i| i.klar = true);

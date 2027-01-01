@@ -7,6 +7,7 @@ pub mod farg;
 pub mod flode;
 pub mod rutor;
 pub mod session;
+pub mod snabb;
 pub mod statistik;
 pub mod strom;
 pub mod tecken;

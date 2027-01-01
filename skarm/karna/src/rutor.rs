@@ -91,6 +91,8 @@ pub struct Rutminne {
     /// Klientens senaste stillbild, så långt den är känd.
     forra: Ram,
     forra_karta: Vec<u16>,
+    /// Avtrycket av varje ruta i `forra`, eller 0 när det inte är känt. Se `snabb`.
+    forra_avtryck: Vec<u64>,
     /// Filmrutornas ytor som klienten har dem.
     forra_film: Vec<Yta>,
     /// Plats → ruta.
@@ -165,6 +167,8 @@ pub struct Plan {
     saknas: Vec<Saknad>,
     film: Vec<Yta>,
     lika: bool,
+    /// Avtrycken av bildens rutor, om avläsningen räknade dem.
+    avtryck: Option<Vec<u64>>,
     /// Bildpunkter som måste skickas, utöver fotona.
     #[cfg(test)]
     punkter: usize,
@@ -194,6 +198,7 @@ impl Rutminne {
             lediga: (0..storlek.platser as u16).rev().collect(),
             forra: Ram::default(),
             forra_karta: Vec::new(),
+            forra_avtryck: Vec::new(),
             forra_film: Vec::new(),
             nycklar: vec![0; storlek.platser],
             flytt: Vec::new(),
@@ -253,9 +258,19 @@ impl Rutminne {
     /// minns. `sok` letar efter flyttat innehåll och film, och ska vara sant en
     /// gång per bild.
     pub fn planera(&mut self, ram: &Ram, sok: bool) -> Plan {
+        self.planera_med(ram, sok, None)
+    }
+
+    /// Som `planera`, med rutornas avtryck från `snabb::las_band`. En ruta vars
+    /// avtryck är detsamma som förra gången är oförändrad, och då behöver varken
+    /// den nya eller den förra bilden läsas för att få veta det. På en skärm där
+    /// lite händer är det nästan alla.
+    pub fn planera_med(&mut self, ram: &Ram, sok: bool, avtryck: Option<&[u64]>) -> Plan {
+        let avtryck = avtryck.filter(|a| a.len() == ram.antal());
         if (self.forra.b, self.forra.h) != (ram.b, ram.h) {
             self.forra = Ram::svart(ram.b, ram.h);
             self.forra_karta = vec![TOM; ram.antal()];
+            self.forra_avtryck = vec![0; ram.antal()];
             self.vantat = vec![0; ram.antal()];
             self.rorelse = vec![Rorelse::default(); ram.antal()];
         }
@@ -266,15 +281,18 @@ impl Rutminne {
         let mut sedda: HashMap<u64, usize> = HashMap::new();
         let mut bit: Bitar = [0; RUTA * RUTA];
         let nu = self.nu();
-        let (forra, forra_karta) = (&self.forra, &self.forra_karta);
+        let (forra, forra_karta, forra_avtryck) = (&self.forra, &self.forra_karta, &self.forra_avtryck);
         let mut andrade = delat(ram.antal(), DELA_RUTOR, |i| {
             let (x, y) = xy(i);
             let n = RUTA.min(ram.b - x);
-            // Det mesta har inte ändrats: jämför med förra bilden på plats.
-            if forra_karta[i] < FILM
-                && (y..(y + RUTA).min(ram.h))
-                    .all(|r| ram.px[r * ram.b + x..][..n] == forra.px[r * ram.b + x..][..n])
-            {
+            // Det mesta har inte ändrats: jämför med förra bilden på plats. Med
+            // avtryck från båda räcker de, annars bildpunkterna.
+            let oandrad = || match avtryck {
+                Some(a) if forra_avtryck[i] != 0 => a[i] == forra_avtryck[i],
+                _ => (y..(y + RUTA).min(ram.h))
+                    .all(|r| ram.px[r * ram.b + x..][..n] == forra.px[r * ram.b + x..][..n]),
+            };
+            if forra_karta[i] < FILM && oandrad() {
                 return None;
             }
             let mut bit: Box<Bitar> = Box::new([0; RUTA * RUTA]);
@@ -442,6 +460,7 @@ impl Rutminne {
             saknas,
             film,
             lika,
+            avtryck: avtryck.map(<[u64]>::to_vec),
             #[cfg(test)]
             punkter,
         }
@@ -513,7 +532,9 @@ impl Rutminne {
 
     /// Meddelandet som visar bilden, med högst `max` nya rutor.
     pub fn utfor(&mut self, ram: &Ram, plan: Plan, max: usize) -> io::Result<Svar> {
-        let Plan { mut karta, film, saknas, .. } = plan;
+        let Plan { mut karta, film, saknas, avtryck, .. } = plan;
+        // Det som läggs i `forra` nedan är bildens egna rutor.
+        let avtryck = |i: usize| avtryck.as_ref().map_or(0, |a| a[i]);
         self.serie += 1;
         let nu = self.nu();
         for (_, f) in karta.iter().zip(&self.forra_karta).filter(|(k, f)| k != f && **f < FILM) {
@@ -620,6 +641,7 @@ impl Rutminne {
         for s in &saknas {
             for &i in s.var.iter().filter(|&&i| karta[i] < FILM) {
                 self.forra.lagg(i % kol * RUTA, i / kol * RUTA, &s.bit);
+                self.forra_avtryck[i] = avtryck(i);
             }
         }
         // Kända rutor som bytt plats på skärmen.
@@ -633,6 +655,7 @@ impl Rutminne {
                 let (x, y) = (i % kol * RUTA, i / kol * RUTA);
                 ram.ruta(x, y, &mut bit);
                 self.forra.lagg(x, y, &bit);
+                self.forra_avtryck[i] = avtryck(i);
             }
         }
 
@@ -1141,6 +1164,71 @@ mod prov {
         (nya, kopior)
     }
 
+    /// Avtrycken får inte ändra något av det som skickas. Två minnen får samma
+    /// bilder, det ena med avtryck och det andra utan, och ska svara lika varje
+    /// gång: även när en bild bara hinner skickas till en del innan nästa kommer.
+    #[test]
+    fn avtryck_ger_samma_svar_som_att_jamfora_bildpunkter() {
+        if crate::snabb::avtryck(&[0xff00_0000], 1).is_none() {
+            return; // den här processorn räknar inga avtryck
+        }
+        for (b, h) in [(1000, 700), (333, 210), (640, 384)] {
+            let (mut m1, mut k1) = (Rutminne::ny(LITET), Mottagare::default());
+            let (mut m2, mut k2) = (Rutminne::ny(LITET), Mottagare::default());
+            let mut r = brus(b, h, 1);
+            let (mut portioner, mut avbrutna) = (0, 0);
+            for steg in 0..60usize {
+                match steg % 6 {
+                    0 => klistra(
+                        &mut r,
+                        &brus(200, 100, steg as u32 + 7),
+                        steg * 37 % (b - 200),
+                        steg * 53 % (h - 100),
+                    ),
+                    1 => r.px[steg * 7919 % (b * h)] ^= 1,
+                    2 => {}
+                    // Ett fönster som rullar sju rader.
+                    3 => r.px.copy_within(20 * b..(h - 7) * b, 27 * b),
+                    // Bildens kanter, där rutorna sticker ut.
+                    4 => {
+                        (r.px[b * (steg % h) + b - 1], r.px[b * (h - 1) + steg % b]) =
+                            (0xff12_3456, 0xff65_4321)
+                    }
+                    _ => r.px[..b * 64].reverse(),
+                }
+                let avtryck = crate::snabb::avtryck(&r.px, b).unwrap();
+                let max = [usize::MAX, 2, 6, 3][steg % 4];
+                (m1.tid, m2.tid) = (Some(steg as u64 * 2000), Some(steg as u64 * 2000));
+                let mut sok = true;
+                loop {
+                    let (p1, p2) = (m1.planera(&r, sok), m2.planera_med(&r, sok, Some(&avtryck)));
+                    assert!(p1.karta == p2.karta && p1.tom() == p2.tom(), "{b} × {h}, steg {steg}");
+                    assert_eq!(p1.saknas.len(), p2.saknas.len());
+                    let (s1, s2) = (m1.utfor(&r, p1, max).unwrap(), m2.utfor(&r, p2, max).unwrap());
+                    assert_eq!((s1.nya, s1.kopior, s1.kvar), (s2.nya, s2.kopior, s2.kvar), "steg {steg}");
+                    assert_eq!(s1.m.koda().len(), s2.m.koda().len());
+                    skicka(&mut k1, &s1.m).unwrap();
+                    skicka(&mut k2, &s2.m).unwrap();
+                    assert!(k1.bild.px == k2.bild.px, "steg {steg}");
+                    portioner += 1;
+                    sok = false;
+                    // Ibland kommer nästa bild innan den här är färdig.
+                    if s1.kvar > 0 && steg % 4 == 1 {
+                        avbrutna += 1;
+                        break;
+                    }
+                    if s1.kvar == 0 {
+                        assert!(k2.bild.px == r.px, "steg {steg}: klienten visar inte samma bild");
+                        assert!(m2.planera_med(&r, false, Some(&avtryck)).tom());
+                        break;
+                    }
+                }
+            }
+            assert!(portioner > 80 && avbrutna > 3, "{portioner} portioner, {avbrutna} avbrutna");
+            assert!(m2.forra_avtryck.iter().filter(|a| **a != 0).count() > m2.forra_avtryck.len() / 2);
+        }
+    }
+
     #[test]
     fn exakt_bild_och_inget_i_onodan() {
         let (mut m, mut k) = (Rutminne::ny(LITET), Mottagare::default());
@@ -1429,7 +1517,8 @@ mod prov {
     #[ignore]
     fn tid() {
         // Ett textfönster som rullar på en stor skärm med foto som bakgrund.
-        for (b, h) in [(1920, 1200), (3840, 2400)] {
+        for (b, h, med) in [(1920, 1200, false), (1920, 1200, true), (3840, 2400, false), (3840, 2400, true)]
+        {
             let (bakgrund, sida) = (brus(b, h, 1), brus(900, 3000, 3));
             let mut m = Rutminne::ny(STORT);
             let (mut plan, mut ut, n) = (0.0, 0.0, 40);
@@ -1439,8 +1528,10 @@ mod prov {
                 fonster.px.copy_from_slice(&sida.px[900 * i * 7..900 * (i * 7 + 560)]);
                 klistra(&mut r, &fonster, 501, 303);
                 m.tid = Some(i as u64 * 16);
+                // Avtrycken räknas i verkligheten medan bilden läses, inte här.
+                let avtryck = med.then(|| crate::snabb::avtryck(&r.px, b)).flatten();
                 let t = Instant::now();
-                let p = m.planera(&r, true);
+                let p = m.planera_med(&r, true, avtryck.as_deref());
                 let t2 = Instant::now();
                 m.utfor(&r, p, usize::MAX).unwrap();
                 if i > 0 {
@@ -1450,7 +1541,12 @@ mod prov {
                     println!("{b} × {h} allt nytt: {:?}", t.elapsed());
                 }
             }
-            println!("{b} × {h} rullning: planera {:.1} ms, utföra {:.1} ms", plan / n as f64, ut / n as f64);
+            let hur = if med { "med avtryck" } else { "utan avtryck" };
+            println!(
+                "{b} × {h} rullning {hur}: planera {:.1} ms, utföra {:.1} ms",
+                plan / n as f64,
+                ut / n as f64
+            );
         }
     }
 
